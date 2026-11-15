@@ -529,6 +529,15 @@ unsafe fn try_dock(hwnd: HWND) -> bool {
         if mode == Mode::Classical { "classical" } else { "win11" }
     ));
     position(hwnd, true);
+    if let Some(r) = win_rect(hwnd) {
+        log_line(&format!(
+            "dock rect after positioning: ({},{}) {}x{}",
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top
+        ));
+    }
     true
 }
 
@@ -538,7 +547,7 @@ unsafe fn try_dock(hwnd: HWND) -> bool {
 /// the dock hugs the tray at idle and widens on its own when
 /// the numbers grow.
 unsafe fn position(hwnd: HWND, force: bool) {
-    use windows::Win32::UI::WindowsAndMessaging::{GetParent, MoveWindow, ShowWindow, SW_SHOW};
+    use windows::Win32::UI::WindowsAndMessaging::{MoveWindow, ShowWindow, SW_SHOW};
     let Some(tray) = find_tray() else { return };
     let Some(tray_rect) = win_rect(tray) else { return };
     let Some(notify) = find_child(tray, "TrayNotifyWnd") else {
@@ -580,7 +589,15 @@ unsafe fn position(hwnd: HWND, force: bool) {
         return;
     }
 
-    let parent = GetParent(hwnd).unwrap_or_default();
+    // GA_PARENT, not GetParent: for a WS_POPUP window that
+    // was SetParent'd (the TrafficMonitor recipe), GetParent
+    // returns the OWNER (usually null), not the tree parent.
+    // Using GetParent here made position() bail out silently
+    // and the watchdog below re-dock forever.
+    let parent = windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+        hwnd,
+        windows::Win32::UI::WindowsAndMessaging::GA_PARENT,
+    );
     let parent_rect = if is_popup {
         RECT::default()
     } else {
@@ -752,10 +769,10 @@ unsafe fn adjust(hwnd: HWND, shared: &DockShared) {
             _ => {}
         }
     } else {
-        use windows::Win32::UI::WindowsAndMessaging::GetParent;
+        use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_PARENT};
         let parent_ok = RT.with(|rt| {
             let rt = rt.borrow();
-            GetParent(hwnd).map(|p| p == rt.parent).unwrap_or(false)
+            GetAncestor(hwnd, GA_PARENT) == rt.parent
         });
         if !parent_ok {
             restore_tasklist();
