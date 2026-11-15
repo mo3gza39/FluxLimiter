@@ -7,17 +7,22 @@
 //! user's machine entirely. This rewrite keeps only what was
 //! proven on real hardware and structures it defensively:
 //!
-//! * Windows 11 (registry build >= 22000): the dock is a
-//!   CHILD of Shell_TrayWnd, glued just left of
-//!   TrayNotifyWnd and painted classically. A topmost
-//!   layered popup was tried first and, on the user's
-//!   25H2 machine, verified geometrically (correct rect,
-//!   visible flag, UpdateLayeredWindow Ok, even a fully
-//!   opaque diagnostic surface) yet never composited to
-//!   the screen — the tray's own surface outranks it.
-//!   A child window lives inside the tray's surface and
-//!   cannot lose that fight; this was also the original
-//!   v1 approach that demonstrably worked for him.
+//! * Windows 11 (registry build >= 22000): the dock
+//!   follows TrafficMonitor's proven recipe exactly
+//!   (dissected from its source, CWin11TaskbarDlg +
+//!   CTaskBarDlg::OnInitDialog): a plain WS_POPUP window
+//!   with WS_EX_TOOLWINDOW, SetParent'd to Shell_TrayWnd
+//!   WITHOUT flipping the style to WS_CHILD, painted
+//!   classically with GDI, positioned in parent coords
+//!   at notify.left - width + 2. Two earlier attempts
+//!   failed on the user's 25H2 machine: a topmost layered
+//!   popup (verified geometrically, ULW Ok, even a fully
+//!   opaque surface — never composited), and a true
+//!   WS_CHILD of the tray (renders into the tray's own
+//!   surface, under the XAML content bridge). The
+//!   parented-but-still-POPUP window keeps its own DWM
+//!   surface while following the tray — that hybrid is
+//!   the whole trick.
 //! * Windows 10 and earlier: a child of ReBarWindow32, with
 //!   room made by shrinking MSTaskSwWClass (restored on
 //!   hide/exit), painted classically.
@@ -171,6 +176,7 @@ unsafe fn run(shared: Arc<DockShared>) {
         SetTimer, TranslateMessage, IDC_ARROW, MSG, WINDOW_EX_STYLE, WNDCLASSEXW, WS_POPUP,
         WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
+    // (WS_EX_TOOLWINDOW is used for the dock window itself.)
 
     // Stash the shared state where the dock's window procedure
     // can reach it (the dock lives for the process lifetime).
@@ -227,7 +233,7 @@ unsafe fn run(shared: Arc<DockShared>) {
     // docks it (Win11: it stays a popup; classical: it is
     // reparented into the rebar on the first tick).
     let hwnd = CreateWindowExW(
-        WINDOW_EX_STYLE::default(),
+        WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0),
         dock_class,
         PCWSTR::null(),
         WS_POPUP,
@@ -414,7 +420,6 @@ unsafe fn measure_lines(a: &str, b: &str, font_h: i32) -> i32 {
 /// keeps the caller retrying on later ticks (Explorer may
 /// still be starting) without ever marking the dock active.
 unsafe fn try_dock(hwnd: HWND) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::SetParent;
     let Some(tray) = find_tray() else {
         log_line("Shell_TrayWnd not found");
         return false;
@@ -465,23 +470,38 @@ unsafe fn try_dock(hwnd: HWND) -> bool {
             }
         }
     };
-    // Both modes are children of the tray (or its rebar):
-    // a child cannot be out-composited by its own parent.
     let is_popup = false;
-    if SetParent(hwnd, parent).is_err() {
-        log_line("SetParent failed");
-        return false;
-    }
-    {
+    if mode == Mode::Win11 {
+        // TrafficMonitor's recipe: SetParent to the tray and
+        // leave the window's style ALONE — it stays WS_POPUP.
+        // Flipping it to WS_CHILD (tried in ea19b73) makes it
+        // render into the tray's own surface, underneath the
+        // XAML content bridge, and it never appears.
+        use windows::Win32::UI::WindowsAndMessaging::SetParent;
+        match SetParent(hwnd, parent) {
+            Ok(prev) => log_line(&format!(
+                "win11: SetParent to Shell_TrayWnd ok (prev parent null={})",
+                prev.0.is_null()
+            )),
+            Err(e) => {
+                log_line(&format!("win11: SetParent failed: {e}"));
+                return false;
+            }
+        }
+    } else {
+        // Classical (Win10-): a true child of the rebar,
+        // with the style flipped to WS_CHILD.
+        use windows::Win32::UI::WindowsAndMessaging::SetParent;
+        if SetParent(hwnd, parent).is_err() {
+            log_line("SetParent failed");
+            return false;
+        }
         use windows::Win32::UI::WindowsAndMessaging::{
             GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_CHILD, WS_POPUP,
         };
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
         let child_style = (style & !(WS_POPUP.0 as isize)) | WS_CHILD.0 as isize;
         SetWindowLongPtrW(hwnd, GWL_STYLE, child_style);
-    }
-    if mode == Mode::Win11 {
-        log_line("win11: child of Shell_TrayWnd mode");
     }
 
     let mut tasklist = HWND::default();
@@ -764,7 +784,7 @@ unsafe fn adjust(hwnd: HWND, shared: &DockShared) {
             0,
             SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
         );
-    } else {
+    } else if RT.with(|rt| rt.borrow().mode) == Mode::Classical {
         let _ = BringWindowToTop(hwnd);
     }
 
