@@ -451,6 +451,34 @@ impl FluxApp {
     }
 
     /// Sparkline of one history component (0 = down, 1 = up).
+    /// A modern on/off toggle switch: a pill track with a
+    /// sliding knob (animated), used instead of checkboxes.
+    fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+        let (rect, mut response) =
+            ui.allocate_exact_size(Vec2::new(38.0, 21.0), egui::Sense::click());
+        if response.clicked() {
+            *on = !*on;
+            response.mark_changed();
+        }
+        let t = ui.ctx().animate_bool(response.id, *on);
+        let track = if *on { BLUE } else { Color32::from_rgb(38, 60, 79) };
+        let painter = ui.painter();
+        painter.rect_filled(rect, 10.5, track);
+        let knob_x = rect.min.x + 10.5 + t * (rect.width() - 21.0);
+        painter.circle_filled(egui::pos2(knob_x, rect.center().y), 7.5, Color32::WHITE);
+        response
+    }
+
+    /// A settings row: label on the left, toggle on the right.
+    fn toggle_row(ui: &mut egui::Ui, label: &str, on: &mut bool) {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                Self::toggle_switch(ui, on);
+            });
+        });
+    }
+
     fn sparkline(ui: &mut egui::Ui, history: &[(f32, f32)], idx: usize, color: Color32) {
         let w = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 30.0), egui::Sense::hover());
@@ -896,7 +924,7 @@ impl FluxApp {
                         .size(10.5),
                 );
                 ui.add_space(6.0);
-                ui.checkbox(&mut q.blocked, "Block internet");
+                Self::toggle_row(ui, "Block internet", &mut q.blocked);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.add_sized([86.0, 24.0], egui::Button::new("Apply")).clicked() {
@@ -1006,8 +1034,9 @@ impl FluxApp {
         Self::card(ui, |ui| {
             ui.label(RichText::new("General").size(14.0).strong().color(TEXT));
             ui.add_space(6.0);
-            ui.checkbox(&mut self.show_strip, "Taskbar speed strip");
-            ui.checkbox(&mut self.use_bits, "Show speeds in bits");
+            Self::toggle_row(ui, "Taskbar speed strip", &mut self.show_strip);
+            ui.add_space(4.0);
+            Self::toggle_row(ui, "Show speeds in bits", &mut self.use_bits);
             ui.add_space(4.0);
             ui.label(
                 RichText::new("The speed strip docks next to the system tray clock. Speeds are binary KB/s unless bits are selected.")
