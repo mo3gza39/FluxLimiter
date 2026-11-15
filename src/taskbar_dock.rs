@@ -679,6 +679,7 @@ unsafe fn adjust(hwnd: HWND, shared: &DockShared) {
     };
     if !shared.visible.load(Ordering::Relaxed) {
         if shared.active.swap(false, Ordering::Relaxed) {
+            log_line("dock deactivated: strip toggled off");
             restore_tasklist();
             RT.with(|rt| rt.borrow_mut().docked = false);
         }
@@ -891,10 +892,16 @@ unsafe fn render_layered(hwnd: HWND) {
         let _ = ReleaseDC(None, screen);
         return;
     }
-    // Fully transparent start: the surface is cleared so the
-    // old (possibly wider) text cannot linger.
+    // DIAGNOSTIC BUILD (2026-11-15 night): the dock docks and
+    // self-verifies on the user's machine but he sees nothing,
+    // so this build fills the surface OPAQUE dark instead of
+    // transparent. If he then sees a solid rectangle, geometry
+    // and composition are right and the per-pixel alpha path
+    // is the culprit; if he still sees nothing, it is
+    // placement/composition. Remove once diagnosed.
+    const DIAG_FILL: u32 = 0x0020_2020; // RGB(32,32,32), alpha set later
     let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
-    px.fill(0);
+    px.fill(DIAG_FILL);
     let old_bmp = SelectObject(mem, dib);
 
     let font_h = -((h / 2) as f32 * 0.56) as i32;
@@ -917,22 +924,21 @@ unsafe fn render_layered(hwnd: HWND) {
     let _ = SelectObject(mem, old_font);
     let _ = DeleteObject(font);
 
-    // GDI drew grayscale-antialiased white text: RGB=white and
-    // the AA coverage sits in each pixel's luminance. Convert
-    // that to a proper alpha mask and premultiply by the
-    // theme text color.
-    let light = taskbar_light_theme();
-    let (tr, tg, tb): (u32, u32, u32) = if light { (0, 0, 0) } else { (255, 255, 255) };
+    // Diagnostic: count the text pixels GDI actually drew
+    // (anything that differs from the flat fill), then force
+    // every pixel fully opaque.
+    let text_px = px.iter().filter(|&&p| (p & 0x00FF_FFFF) != DIAG_FILL).count();
     for p in px.iter_mut() {
-        let v = *p & 0x00FF_FFFF;
-        if v != 0 {
-            let lum = v & 0xFF;
-            let a = lum;
-            let r = (tr * a) / 255;
-            let g = (tg * a) / 255;
-            let b = (tb * a) / 255;
-            *p = (a << 24) | (r << 16) | (g << 8) | b;
-        }
+        *p = 0xFF00_0000 | (*p & 0x00FF_FFFF);
+    }
+    static DIAG_LOGGED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    let diag_first = !DIAG_LOGGED.swap(true, Ordering::Relaxed);
+    if diag_first {
+        log_line(&format!(
+            "diag render: rect=({},{} {}x{}) text_px={text_px}",
+            rect.left, rect.top, w, h
+        ));
     }
 
     let dst = POINT { x: rect.left, y: rect.top };
@@ -944,7 +950,7 @@ unsafe fn render_layered(hwnd: HWND) {
         SourceConstantAlpha: 255,
         AlphaFormat: AC_SRC_ALPHA as u8,
     };
-    let _ = UpdateLayeredWindow(
+    let ulw = UpdateLayeredWindow(
         hwnd,
         screen,
         Some(&dst),
@@ -955,6 +961,9 @@ unsafe fn render_layered(hwnd: HWND) {
         Some(&blend),
         ULW_ALPHA,
     );
+    if diag_first {
+        log_line(&format!("diag ULW result: {ulw:?}"));
+    }
     let _ = SelectObject(mem, old_bmp);
     let _ = DeleteObject(dib);
     let _ = DeleteDC(mem);
