@@ -115,6 +115,10 @@ struct DockRt {
     last_sig: (i32, i32, i32, i32),
     verified_ticks: u32,
     logged_waiting: bool,
+    /// Tick (ms) when the mouse entered the dock; 0 = not hovering.
+    hover_since: u64,
+    /// Whether the hover balloon is currently shown.
+    hover_shown: bool,
 }
 
 impl DockRt {
@@ -130,6 +134,8 @@ impl DockRt {
             last_sig: (0, 0, 0, 0),
             verified_ticks: 0,
             logged_waiting: false,
+            hover_since: 0,
+            hover_shown: false,
         }
     }
 }
@@ -149,6 +155,7 @@ unsafe fn run(shared: Arc<DockShared>) {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DispatchMessageW, GetMessageW, LoadCursorW, RegisterClassExW,
         SetTimer, TranslateMessage, IDC_ARROW, MSG, WINDOW_EX_STYLE, WNDCLASSEXW, WS_POPUP,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
 
     // Stash the shared state where the window procedure can reach
@@ -199,6 +206,34 @@ unsafe fn run(shared: Arc<DockShared>) {
         log_line("CreateWindowExW failed");
         return;
     };
+    // The hover balloon: a second layered popup (topmost,
+    // click-through, never activates), created now and
+    // shown/hidden by the hover logic in the window proc.
+    let balloon = CreateWindowExW(
+        WINDOW_EX_STYLE(
+            WS_EX_LAYERED.0
+                | WS_EX_TOOLWINDOW.0
+                | WS_EX_NOACTIVATE.0
+                | WS_EX_TRANSPARENT.0
+                | WS_EX_TOPMOST.0,
+        ),
+        class_name,
+        PCWSTR::null(),
+        WS_POPUP,
+        -100,
+        -100,
+        10,
+        10,
+        HWND::default(),
+        None,
+        hinstance,
+        None,
+    );
+    if let Ok(b) = balloon {
+        if let Ok(mut s) = HOVER_WIN.lock() {
+            *s = b.0 as isize;
+        }
+    }
     SetTimer(hwnd, 1, 500, None);
     log_line("dock thread started");
 
@@ -664,6 +699,7 @@ unsafe fn adjust(hwnd: HWND, shared: &DockShared) {
             restore_tasklist();
             RT.with(|rt| rt.borrow_mut().docked = false);
         }
+        hide_balloon();
         let _ = ShowWindow(hwnd, SW_HIDE);
         return;
     }
@@ -695,6 +731,7 @@ unsafe fn adjust(hwnd: HWND, shared: &DockShared) {
                     rt.is_popup = false;
                 });
                 shared.active.store(false, Ordering::Relaxed);
+                hide_balloon();
                 log_line("tray lost (Explorer restart?); will re-dock");
                 return;
             }
@@ -778,84 +815,193 @@ unsafe fn adjust(hwnd: HWND, shared: &DockShared) {
     });
 }
 
-unsafe fn make_tooltip(hwnd: HWND, shared: &DockShared) -> HWND {
-    use windows::core::w;
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::UI::Controls::{
-        InitCommonControlsEx, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, TTTOOLINFOW, TTF_IDISHWND,
-        TTF_SUBCLASS, TTM_ADDTOOLW,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, SendMessageW, WINDOW_EX_STYLE, WINDOW_STYLE,
-    };
-    let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
-        dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-        dwICC: ICC_WIN95_CLASSES,
-    });
-    let tip = CreateWindowExW(
-        WINDOW_EX_STYLE::default(),
-        w!("tooltips_class32"),
-        None,
-        WINDOW_STYLE::default(),
-        0,
-        0,
-        0,
-        0,
-        hwnd,
-        None,
-        None,
-        None,
-    );
-    let Ok(tip) = tip else { return HWND::default() };
-    let text = shared.hover.lock().map(|s| s.clone()).unwrap_or_default();
-    let mut wide_text = wide(&text);
-    let info = TTTOOLINFOW {
-        cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
-        uFlags: TTF_SUBCLASS | TTF_IDISHWND,
-        hwnd,
-        uId: hwnd.0 as usize,
-        lpszText: windows::core::PWSTR(wide_text.as_mut_ptr()),
-        ..Default::default()
-    };
-    SendMessageW(
-        tip,
-        TTM_ADDTOOLW,
-        WPARAM(0),
-        LPARAM(&info as *const TTTOOLINFOW as isize),
-    );
-    tip
+unsafe fn hover_hwnd() -> HWND {
+    let v = HOVER_WIN.lock().map(|g| *g).unwrap_or(0);
+    HWND(v as *mut std::ffi::c_void)
 }
 
-unsafe fn update_tooltip(hwnd: HWND, tip: HWND, shared: &DockShared) {
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::UI::Controls::{TTTOOLINFOW, TTF_IDISHWND, TTM_UPDATETIPTEXTW};
-    use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
-    if tip.0.is_null() {
+unsafe fn hide_balloon() {
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    let b = hover_hwnd();
+    if !b.0.is_null() {
+        let _ = ShowWindow(b, SW_HIDE);
+    }
+}
+
+/// Draw and show the hover balloon above the dock: a small
+/// rounded card carrying today's and this month's usage.
+/// This replaces the standard Windows tooltip control, which
+/// never appeared on the layered dock window; drawing our own
+/// balloon with the same layered-window technique as the dock
+/// itself is deterministic and matches the app's look.
+unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
+    use windows::Win32::Foundation::{COLORREF, POINT, SIZE};
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, GetDC,
+        GetTextExtentPoint32W, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TextOutW,
+        BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, AC_SRC_ALPHA, AC_SRC_OVER,
+        DIB_RGB_COLORS, FW_BOLD, TRANSPARENT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, ShowWindow, UpdateLayeredWindow, SW_SHOWNOACTIVATE, ULW_ALPHA,
+    };
+    let b = hover_hwnd();
+    if b.0.is_null() {
         return;
     }
     let text = shared.hover.lock().map(|s| s.clone()).unwrap_or_default();
-    let mut wide_text = wide(&text);
-    let info = TTTOOLINFOW {
-        cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
-        // TTF_IDISHWND is required here: without it the update
-        // addresses the tool by rect id instead of by window
-        // handle, silently fails, and the tooltip keeps the
-        // empty text it was created with — it never showed.
-        uFlags: TTF_IDISHWND,
-        hwnd,
-        uId: hwnd.0 as usize,
-        lpszText: windows::core::PWSTR(wide_text.as_mut_ptr()),
+    if text.is_empty() {
+        return;
+    }
+    let Some(dock_rect) = win_rect(dock) else { return };
+    let tray = {
+        let cls = wide("Shell_TrayWnd");
+        FindWindowW(windows::core::PCWSTR(cls.as_ptr()), None)
+            .ok()
+            .filter(|h| !h.0.is_null())
+    };
+    let Some(tray) = tray else { return };
+    let Some(tray_rect) = win_rect(tray) else { return };
+
+    let lines: Vec<&str> = text.lines().collect();
+    let title = "FluxLimiter";
+    let screen = GetDC(None);
+    if screen.is_invalid() {
+        return;
+    }
+    let mem = CreateCompatibleDC(screen);
+    if mem.is_invalid() {
+        let _ = ReleaseDC(None, screen);
+        return;
+    }
+    let face = wide("Segoe UI");
+    let mk_font = |hgt: i32, wgt: i32| {
+        CreateFontW(
+            hgt, 0, 0, 0, wgt, 0, 0, 0, 0, 0, 0, 0, 0,
+            windows::core::PCWSTR(face.as_ptr()),
+        )
+    };
+    let title_font = mk_font(-17, FW_BOLD.0 as i32);
+    let body_font = mk_font(-15, 400);
+    let measure = |font: windows::Win32::Graphics::Gdi::HFONT, s: &str| -> i32 {
+        let old = SelectObject(mem, font);
+        let wtext = wide(s);
+        let mut sz = SIZE::default();
+        let _ = GetTextExtentPoint32W(mem, &wtext[..wtext.len().saturating_sub(1)], &mut sz);
+        let _ = SelectObject(mem, old);
+        sz.cx
+    };
+    let mut content_w = measure(title_font, title);
+    for l in &lines {
+        content_w = content_w.max(measure(body_font, l));
+    }
+    let (w, h) = (content_w + 26, 12 + 21 + lines.len() as i32 * 20 + 10);
+
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
         ..Default::default()
     };
-    SendMessageW(
-        tip,
-        TTM_UPDATETIPTEXTW,
-        WPARAM(0),
-        LPARAM(&info as *const TTTOOLINFOW as isize),
+    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+    let Ok(dib) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+        let _ = DeleteObject(title_font);
+        let _ = DeleteObject(body_font);
+        let _ = DeleteDC(mem);
+        let _ = ReleaseDC(None, screen);
+        return;
+    };
+    if bits.is_null() {
+        let _ = DeleteObject(dib);
+        let _ = DeleteObject(title_font);
+        let _ = DeleteObject(body_font);
+        let _ = DeleteDC(mem);
+        let _ = ReleaseDC(None, screen);
+        return;
+    }
+    let px = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+    let light = taskbar_light_theme();
+    let (bg, fg): ([u8; 3], COLORREF) = if light {
+        ([242, 242, 242], COLORREF(0x00141414))
+    } else {
+        ([34, 34, 34], COLORREF(0x00FFFFFF))
+    };
+    // DIB pixels are BGRA; the fill is opaque (alpha 255).
+    for chunk in px.chunks_exact_mut(4) {
+        chunk[0] = bg[2];
+        chunk[1] = bg[1];
+        chunk[2] = bg[0];
+        chunk[3] = 255;
+    }
+    let old_bmp = SelectObject(mem, dib);
+    let _ = SetBkMode(mem, TRANSPARENT);
+    let _ = SetTextColor(mem, fg);
+    let old_font = SelectObject(mem, title_font);
+    let wt = wide(title);
+    let _ = TextOutW(mem, 13, 9, &wt[..wt.len().saturating_sub(1)]);
+    let _ = SelectObject(mem, body_font);
+    for (i, l) in lines.iter().enumerate() {
+        let wl = wide(l);
+        let _ = TextOutW(mem, 13, 9 + 23 + i as i32 * 20, &wl[..wl.len().saturating_sub(1)]);
+    }
+    let _ = SelectObject(mem, old_font);
+    // Rounded-corner cut: fade the alpha across the corner
+    // radius using the rounded-box distance field.
+    let radius = 9.0f32;
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    for yy in 0..h {
+        for xx in 0..w {
+            let qx = (xx as f32 + 0.5 - cx).abs() - (cx - radius);
+            let qy = (yy as f32 + 0.5 - cy).abs() - (cy - radius);
+            let dx = qx.max(0.0);
+            let dy = qy.max(0.0);
+            let dist = (dx * dx + dy * dy).sqrt() + qx.max(qy).min(0.0) - radius;
+            let a = (-dist + 0.5).clamp(0.0, 1.0);
+            if a < 1.0 {
+                let idx = ((yy * w + xx) * 4) as usize;
+                px[idx] = (px[idx] as f32 * a) as u8;
+                px[idx + 1] = (px[idx + 1] as f32 * a) as u8;
+                px[idx + 2] = (px[idx + 2] as f32 * a) as u8;
+                px[idx + 3] = (px[idx + 3] as f32 * a) as u8;
+            }
+        }
+    }
+    let dst = POINT { x: dock_rect.right - w, y: tray_rect.top - h - 4 };
+    let size = SIZE { cx: w, cy: h };
+    let src_pt = POINT { x: 0, y: 0 };
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    let _ = UpdateLayeredWindow(
+        b,
+        screen,
+        Some(&dst),
+        Some(&size),
+        mem,
+        Some(&src_pt),
+        COLORREF(0),
+        Some(&blend),
+        ULW_ALPHA,
     );
+    let _ = ShowWindow(b, SW_SHOWNOACTIVATE);
+    let _ = SelectObject(mem, old_bmp);
+    let _ = DeleteObject(title_font);
+    let _ = DeleteObject(body_font);
+    let _ = DeleteObject(dib);
+    let _ = DeleteDC(mem);
+    let _ = ReleaseDC(None, screen);
 }
 
-static TOOLTIP: std::sync::Mutex<isize> = std::sync::Mutex::new(0);
+static HOVER_WIN: std::sync::Mutex<isize> = std::sync::Mutex::new(0);
 
 unsafe fn dock_wnd_proc(
     hwnd: HWND,
@@ -864,35 +1010,64 @@ unsafe fn dock_wnd_proc(
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::UI::Controls::WM_MOUSELEAVE;
     use windows::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, PostQuitMessage, WM_CREATE, WM_DESTROY, WM_PAINT, WM_RBUTTONUP, WM_TIMER,
+        DefWindowProcW, PostQuitMessage, WM_CREATE, WM_DESTROY, WM_MOUSEMOVE, WM_PAINT,
+        WM_RBUTTONUP, WM_TIMER,
     };
+    if hwnd == hover_hwnd() {
+        // The balloon is display-only (and click-through);
+        // it must never run the dock's own message handling
+        // (its WM_CREATE carries no DockShared pointer).
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
     match msg {
         x if x == WM_CREATE => {
             use windows::Win32::UI::WindowsAndMessaging::{
                 SetWindowLongPtrW, CREATESTRUCTW, GWLP_USERDATA,
             };
             let cs = &*(lparam.0 as *const CREATESTRUCTW);
+            if cs.lpCreateParams.is_null() {
+                // The hover balloon window: created with no
+                // parameter, it has no shared state to stash.
+                // (Its handle is only stored in HOVER_WIN after
+                // CreateWindowExW returns, so this null check —
+                // not the handle comparison — is what protects
+                // its WM_CREATE.)
+                return LRESULT(0);
+            }
             let shared = &*(cs.lpCreateParams as *const DockShared);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, shared as *const DockShared as isize);
-            let tip = make_tooltip(hwnd, shared);
-            if let Ok(mut t) = TOOLTIP.lock() {
-                *t = tip.0 as isize;
-            }
             LRESULT(0)
         }
         x if x == WM_TIMER => {
             if let Some(shared) = shared_of(hwnd) {
                 adjust(hwnd, shared);
                 if shared.visible.load(Ordering::Relaxed) {
-                    let tip = TOOLTIP.lock().map(|t| HWND(*t as *mut _)).unwrap_or_default();
-                    update_tooltip(hwnd, tip, shared);
+                    // Hover balloon: appears after ~0.6 s of
+                    // hovering the dock, refreshed while shown.
+                    let (since, shown) = RT.with(|rt| {
+                        let rt = rt.borrow();
+                        (rt.hover_since, rt.hover_shown)
+                    });
+                    if since != 0
+                        && !shown
+                        && windows::Win32::System::SystemInformation::GetTickCount64() - since
+                            >= 600
+                    {
+                        RT.with(|rt| rt.borrow_mut().hover_shown = true);
+                        render_balloon(hwnd, shared);
+                    } else if shown {
+                        render_balloon(hwnd, shared);
+                    }
                     if RT.with(|rt| rt.borrow().is_popup) {
                         render_layered(hwnd);
                     } else {
                         use windows::Win32::Graphics::Gdi::InvalidateRect;
                         let _ = InvalidateRect(hwnd, None, false);
                     }
+                } else {
+                    hide_balloon();
                 }
             }
             LRESULT(0)
@@ -912,6 +1087,34 @@ unsafe fn dock_wnd_proc(
             } else {
                 paint(hwnd);
             }
+            LRESULT(0)
+        }
+        x if x == WM_MOUSEMOVE => {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                TrackMouseEvent, TRACKMOUSEEVENT, TME_LEAVE,
+            };
+            if RT.with(|rt| rt.borrow().hover_since) == 0 {
+                RT.with(|rt| {
+                    rt.borrow_mut().hover_since =
+                        windows::Win32::System::SystemInformation::GetTickCount64()
+                });
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
+            LRESULT(0)
+        }
+        x if x == WM_MOUSELEAVE => {
+            RT.with(|rt| {
+                let mut rt = rt.borrow_mut();
+                rt.hover_since = 0;
+                rt.hover_shown = false;
+            });
+            hide_balloon();
             LRESULT(0)
         }
         x if x == WM_RBUTTONUP => {
@@ -982,8 +1185,13 @@ unsafe fn paint(hwnd: HWND) {
         let w = wide(text);
         let _ = TextOutW(hdc, 5, y, &w[..w.len().saturating_sub(1)]);
     };
-    let half = height / 2;
-    let ty = |slot: i32| slot * half + ((half + font_h) / 2);
+    // Tight line spacing: the two lines sit close together as
+    // one block centered in the bar (splitting the height in
+    // half spread them uncomfortably far apart).
+    let fh = -font_h;
+    let step = (fh as f32 * 1.22) as i32;
+    let block_top = (height - step * 2) / 2;
+    let ty = |slot: i32| block_top + slot * step + (step - fh) / 2;
     // Compact labels (arrows instead of words) keep the dock
     // narrow; the floating egui strip keeps the full words.
     line(&format!("\u{2193} {down}"), ty(0));
@@ -1081,8 +1289,12 @@ unsafe fn render_layered(hwnd: HWND) {
     let old_font = SelectObject(mem, font);
     let _ = SetBkMode(mem, TRANSPARENT);
     let _ = SetTextColor(mem, COLORREF(0x00FF_FFFF));
-    let half = h / 2;
-    let ty = |slot: i32| slot * half + ((half + font_h) / 2);
+    // Tight line spacing, same as the classical paint path:
+    // the two lines form one block centered in the bar.
+    let fh = -font_h;
+    let step = (fh as f32 * 1.22) as i32;
+    let block_top = (h - step * 2) / 2;
+    let ty = |slot: i32| block_top + slot * step + (step - fh) / 2;
     for (slot, text) in [(0, format!("\u{2193} {down}")), (1, format!("\u{2191} {up}"))] {
         let wtext = wide(&text);
         let _ = TextOutW(mem, 5, ty(slot), &wtext[..wtext.len().saturating_sub(1)]);

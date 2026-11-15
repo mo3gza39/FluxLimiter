@@ -382,6 +382,9 @@ struct FluxApp {
     /// Per-executable icon textures (Explorer's icon for each
     /// app), loaded lazily and cached; `None` = no icon found.
     icon_cache: std::collections::HashMap<String, Option<egui::TextureHandle>>,
+    /// Whether the user dismissed the floating "limits are
+    /// not enforced yet" notice (persisted in settings.json).
+    notice_dismissed: bool,
 }
 
 impl Default for FluxApp {
@@ -415,7 +418,43 @@ impl Default for FluxApp {
             page: Page::Dashboard,
             logo: None,
             icon_cache: std::collections::HashMap::new(),
+            notice_dismissed: load_notice_dismissed(),
         }
+    }
+}
+
+/// The one-key settings file (alongside the rules): whether
+/// the floating enforcement notice was dismissed.
+fn load_notice_dismissed() -> bool {
+    let path = fluxlimiter::rules::user_data_dir().join("settings.json");
+    std::fs::read_to_string(path)
+        .map(|s| s.contains("\"notice_dismissed\": true") || s.contains("\"notice_dismissed\":true"))
+        .unwrap_or(false)
+}
+
+fn save_notice_dismissed() {
+    let dir = fluxlimiter::rules::user_data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(
+        dir.join("settings.json"),
+        "{\n  \"notice_dismissed\": true\n}\n",
+    );
+}
+
+/// "System" for executables inside the Windows directory —
+/// and for path-less protected processes, which are always
+/// system ones; "User" for everything else.
+fn app_category(app: &AppTraffic) -> &'static str {
+    if app.exe_path.is_empty() {
+        return "System";
+    }
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let p = app.exe_path.replace('/', "\\").to_lowercase();
+    let r = root.replace('/', "\\").to_lowercase();
+    if p.starts_with(&r) {
+        "System"
+    } else {
+        "User"
     }
 }
 
@@ -658,49 +697,11 @@ impl FluxApp {
             },
         );
     }
-    fn dashboard_body(&mut self, ui: &mut egui::Ui) {
-        // ---- stat cards ----
-        let (d_down, d_up) = self.stats.today();
-        let (m_down, m_up) = self.stats.current_month();
-        let month_total = m_down + m_up;
-        let quota = MONTHLY_QUOTA_GB * 1024 * 1024 * 1024;
-        let month_frac = month_total as f32 / quota as f32;
-        ui.columns(4, |cols| {
-            Self::card(&mut cols[0], |ui| {
-                ui.set_min_height(88.0);
-                Self::card_label(ui, "Download", GREEN);
-                ui.label(RichText::new(format_speed(self.snap.down_bps, self.use_bits)).size(21.0).strong().color(TEXT));
-                ui.add_space(4.0);
-                Self::sparkline(ui, &self.history, 0, GREEN);
-            });
-            Self::card(&mut cols[1], |ui| {
-                ui.set_min_height(88.0);
-                Self::card_label(ui, "Upload", BLUE);
-                ui.label(RichText::new(format_speed(self.snap.up_bps, self.use_bits)).size(21.0).strong().color(TEXT));
-                ui.add_space(4.0);
-                Self::sparkline(ui, &self.history, 1, BLUE);
-            });
-            Self::card(&mut cols[2], |ui| {
-                ui.set_min_height(88.0);
-                Self::card_label(ui, "Daily Usage", MUTED);
-                ui.label(RichText::new(format_bytes(d_down + d_up)).size(21.0).strong().color(TEXT));
-                ui.label(RichText::new(format!("Down {}   Up {}", format_bytes(d_down), format_bytes(d_up))).color(MUTED).size(11.0));
-                ui.add_space(6.0);
-                Self::progress_bar(ui, (d_down + d_up) as f32 / quota as f32, BLUE);
-                ui.label(RichText::new("Share of the monthly quota").color(MUTED).size(10.0));
-            });
-            Self::card(&mut cols[3], |ui| {
-                ui.set_min_height(88.0);
-                Self::card_label(ui, "Monthly Usage", MUTED);
-                ui.label(RichText::new(format!("{} / {} GB", format_bytes(month_total), MONTHLY_QUOTA_GB)).size(21.0).strong().color(TEXT));
-                ui.add_space(2.0);
-                let bar_color = if month_frac >= 0.9 { RED } else if month_frac >= 0.7 { AMBER } else { GREEN };
-                Self::progress_bar(ui, month_frac, bar_color);
-                ui.label(RichText::new(format!("{:.0}% of monthly quota", month_frac * 100.0)).color(MUTED).size(11.0));
-            });
-        });
-        ui.add_space(12.0);
-
+    /// Top Applications + the 7-day usage chart. These
+    /// used to sit on the Dashboard; the user moved them to
+    /// the Statistics page so the Dashboard is the stat
+    /// cards plus the active applications table.
+    fn usage_overview_cards(&mut self, ui: &mut egui::Ui) {
         // ---- middle row ----
         ui.columns(2, |cols| {
             Self::card(&mut cols[0], |ui| {
@@ -806,6 +807,51 @@ impl FluxApp {
         });
         ui.add_space(12.0);
 
+    }
+
+    fn dashboard_body(&mut self, ui: &mut egui::Ui) {
+        // ---- stat cards ----
+        let (d_down, d_up) = self.stats.today();
+        let (m_down, m_up) = self.stats.current_month();
+        let month_total = m_down + m_up;
+        let quota = MONTHLY_QUOTA_GB * 1024 * 1024 * 1024;
+        let month_frac = month_total as f32 / quota as f32;
+        ui.columns(4, |cols| {
+            Self::card(&mut cols[0], |ui| {
+                ui.set_min_height(88.0);
+                Self::card_label(ui, "Download", GREEN);
+                ui.label(RichText::new(format_speed(self.snap.down_bps, self.use_bits)).size(21.0).strong().color(TEXT));
+                ui.add_space(4.0);
+                Self::sparkline(ui, &self.history, 0, GREEN);
+            });
+            Self::card(&mut cols[1], |ui| {
+                ui.set_min_height(88.0);
+                Self::card_label(ui, "Upload", BLUE);
+                ui.label(RichText::new(format_speed(self.snap.up_bps, self.use_bits)).size(21.0).strong().color(TEXT));
+                ui.add_space(4.0);
+                Self::sparkline(ui, &self.history, 1, BLUE);
+            });
+            Self::card(&mut cols[2], |ui| {
+                ui.set_min_height(88.0);
+                Self::card_label(ui, "Daily Usage", MUTED);
+                ui.label(RichText::new(format_bytes(d_down + d_up)).size(21.0).strong().color(TEXT));
+                ui.label(RichText::new(format!("Down {}   Up {}", format_bytes(d_down), format_bytes(d_up))).color(MUTED).size(11.0));
+                ui.add_space(6.0);
+                Self::progress_bar(ui, (d_down + d_up) as f32 / quota as f32, BLUE);
+                ui.label(RichText::new("Share of the monthly quota").color(MUTED).size(10.0));
+            });
+            Self::card(&mut cols[3], |ui| {
+                ui.set_min_height(88.0);
+                Self::card_label(ui, "Monthly Usage", MUTED);
+                ui.label(RichText::new(format!("{} / {} GB", format_bytes(month_total), MONTHLY_QUOTA_GB)).size(21.0).strong().color(TEXT));
+                ui.add_space(2.0);
+                let bar_color = if month_frac >= 0.9 { RED } else if month_frac >= 0.7 { AMBER } else { GREEN };
+                Self::progress_bar(ui, month_frac, bar_color);
+                ui.label(RichText::new(format!("{:.0}% of monthly quota", month_frac * 100.0)).color(MUTED).size(11.0));
+            });
+        });
+        ui.add_space(12.0);
+
         self.apps_table_card(ui);
     }
 
@@ -857,7 +903,7 @@ impl FluxApp {
             // column headers
             ui.horizontal(|ui| {
                 ui.add_sized([240.0, 16.0], egui::Label::new(RichText::new("APPLICATION").color(MUTED).size(10.0).strong()));
-                ui.add_sized([90.0, 16.0], egui::Label::new(RichText::new("STATUS").color(MUTED).size(10.0).strong()));
+                ui.add_sized([90.0, 16.0], egui::Label::new(RichText::new("TYPE").color(MUTED).size(10.0).strong()));
                 ui.add_sized([90.0, 16.0], egui::Label::new(RichText::new("CONNECTIONS").color(MUTED).size(10.0).strong()));
                 ui.add_sized([218.0, 16.0], egui::Label::new(RichText::new("LIMIT DOWN / UP (KB/s)").color(MUTED).size(10.0).strong()));
                 ui.add_sized([52.0, 16.0], egui::Label::new(RichText::new("RULE").color(MUTED).size(10.0).strong()));
@@ -906,7 +952,13 @@ impl FluxApp {
                             )
                             .on_hover_text("Click to set this app's limit instantly"),
                         );
-                        ui.add_sized([90.0, 20.0], egui::Label::new(RichText::new("Active").color(GREEN)));
+                        let cat = app_category(&app);
+                        ui.add_sized([90.0, 20.0], egui::Label::new(
+                            RichText::new(cat)
+                                .color(if cat == "System" { MUTED } else { GREEN })
+                                .size(11.5)
+                                .strong(),
+                        ));
                         ui.add_sized([90.0, 20.0], egui::Label::new(format!("{} conn", app.connections)));
                         if !has_path {
                             // No executable path could be read
@@ -1204,6 +1256,7 @@ impl FluxApp {
 
     /// Statistics page: totals over recorded history.
     fn statistics_page(&mut self, ui: &mut egui::Ui) {
+        self.usage_overview_cards(ui);
         let all = self.stats.last_days(3650);
         let total_all: u64 = all.iter().map(|d| d.1 + d.2).sum();
         let (td, tu) = self.stats.today();
@@ -1369,6 +1422,35 @@ impl eframe::App for FluxApp {
         }
         self.taskbar_strip(ctx);
         self.quick_limit_window(ctx);
+
+        // The honest enforcement note, as a floating window the
+        // user can dismiss with its X (the dismissal persists)
+        // instead of a permanent banner eating page space.
+        if !self.notice_dismissed {
+            let mut open = true;
+            egui::Window::new("Please note")
+                .open(&mut open)
+                .anchor(egui::Align2::RIGHT_TOP, [-16.0, 64.0])
+                .collapsible(false)
+                .resizable(false)
+                .frame(
+                    egui::Frame::window(&ctx.style())
+                        .fill(AMBER_BG)
+                        .stroke(Stroke::new(1.0_f32, AMBER)),
+                )
+                .show(ctx, |ui| {
+                    ui.set_max_width(320.0);
+                    ui.label(
+                        RichText::new("Limits are saved, not enforced yet - the driver engine is the next milestone. Blocking applies a Windows Firewall rule; you will be asked for admin approval.")
+                            .color(AMBER)
+                            .size(12.0),
+                    );
+                });
+            if !open {
+                self.notice_dismissed = true;
+                save_notice_dismissed();
+            }
+        }
 
         // Load the real app icon as a texture once (same RGBA bytes
         // as the window icon); the sidebar shows it instead of a
@@ -1605,19 +1687,6 @@ impl eframe::App for FluxApp {
             });
             ui.add_space(10.0);
 
-            // Honest enforcement banner.
-            egui::Frame::none()
-                .fill(AMBER_BG)
-                .stroke(Stroke::new(1.0_f32, AMBER))
-                .rounding(10.0)
-                .inner_margin(egui::Margin::symmetric(12.0, 8.0))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new("Limits are saved, not enforced yet - the driver engine is the next milestone. Blocking applies a Windows Firewall rule; you will be asked for admin approval.")
-                            .color(AMBER)
-                            .size(12.0),
-                    );
-                });
             if let Some((note, is_error)) = &self.fw_note {
                 ui.add_space(6.0);
                 ui.label(
