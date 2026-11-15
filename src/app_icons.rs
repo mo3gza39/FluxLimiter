@@ -9,23 +9,46 @@
 /// fall back to an empty slot so rows stay aligned.
 #[cfg(windows)]
 pub fn load_icon_rgba(exe_path: &str) -> Option<(Vec<u8>, u32, u32)> {
+    if !exe_path.is_empty() {
+        if let Some(icon) = load_icon_inner(exe_path, false) {
+            return Some(icon);
+        }
+    }
+    // No path (a protected system process) or no icon of its
+    // own: use the standard executable icon Explorer shows for
+    // unknown programs. An empty path must never reach
+    // SHGetFileInfo directly — it answers with the FOLDER icon,
+    // which is how system rows ended up looking like folders.
+    load_icon_inner("app.exe", true)
+}
+
+#[cfg(windows)]
+fn load_icon_inner(exe_path: &str, use_attributes: bool) -> Option<(Vec<u8>, u32, u32)> {
     use windows::core::PCWSTR;
     use windows::Win32::Graphics::Gdi::{
         DeleteObject, GetDIBits, GetDC, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO,
         BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
     };
-    use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
+    use windows::Win32::UI::Shell::{
+        SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
 
     unsafe {
         let wpath: Vec<u16> = exe_path.encode_utf16().chain(std::iter::once(0)).collect();
         let mut info = SHFILEINFOW::default();
+        let (attrs, flags) = if use_attributes {
+            (FILE_ATTRIBUTE_NORMAL, SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES)
+        } else {
+            (Default::default(), SHGFI_ICON | SHGFI_LARGEICON)
+        };
         let res = SHGetFileInfoW(
             PCWSTR(wpath.as_ptr()),
-            Default::default(),
+            attrs,
             Some(&mut info as *mut SHFILEINFOW),
             std::mem::size_of::<SHFILEINFOW>() as u32,
-            SHGFI_ICON | SHGFI_LARGEICON,
+            flags,
         );
         if res == 0 || info.hIcon.is_invalid() {
             return None;

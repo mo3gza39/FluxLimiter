@@ -110,8 +110,9 @@ struct DockRt {
     tasklist_orig: Option<RECT>,
     tasklist_shrunk: bool,
     docked: bool,
-    /// (notify_left, notify_width, tasklist_width) last positioned for.
-    last_sig: (i32, i32, i32),
+    /// (notify_left, notify_width, tasklist_width, dock_width)
+    /// last positioned for.
+    last_sig: (i32, i32, i32, i32),
     verified_ticks: u32,
     logged_waiting: bool,
 }
@@ -126,7 +127,7 @@ impl DockRt {
             tasklist_orig: None,
             tasklist_shrunk: false,
             docked: false,
-            last_sig: (0, 0, 0),
+            last_sig: (0, 0, 0, 0),
             verified_ticks: 0,
             logged_waiting: false,
         }
@@ -251,6 +252,51 @@ unsafe fn taskbar_light_theme() -> bool {
         }
     }
     false
+}
+
+/// Pixel width of the widest of two text lines in the dock's
+/// own font (Segoe UI bold at the given height), measured with
+/// GDI so the dock can reserve exactly the room its text needs.
+unsafe fn measure_lines(a: &str, b: &str, font_h: i32) -> i32 {
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::Graphics::Gdi::{
+        CreateFontW, DeleteObject, GetDC, GetTextExtentPoint32W, ReleaseDC, SelectObject,
+        FW_BOLD,
+    };
+    let dc = GetDC(None);
+    if dc.is_invalid() {
+        return 0;
+    }
+    let face = wide("Segoe UI");
+    let font = CreateFontW(
+        font_h,
+        0,
+        0,
+        0,
+        FW_BOLD.0 as i32,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        windows::core::PCWSTR(face.as_ptr()),
+    );
+    let old = SelectObject(dc, font);
+    let mut widest = 0;
+    for text in [a, b] {
+        let w = wide(text);
+        let mut sz = SIZE::default();
+        if GetTextExtentPoint32W(dc, &w[..w.len().saturating_sub(1)], &mut sz).as_bool() {
+            widest = widest.max(sz.cx);
+        }
+    }
+    let _ = SelectObject(dc, old);
+    let _ = DeleteObject(font);
+    let _ = ReleaseDC(None, dc);
+    widest
 }
 
 unsafe fn win_rect(hwnd: HWND) -> Option<RECT> {
@@ -395,7 +441,7 @@ unsafe fn try_dock(hwnd: HWND) -> bool {
         rt.parent = parent;
         rt.tasklist = tasklist;
         rt.docked = true;
-        rt.last_sig = (0, 0, 0);
+        rt.last_sig = (0, 0, 0, 0);
         rt.verified_ticks = 0;
     });
     log_line(&format!(
@@ -428,9 +474,26 @@ unsafe fn position(hwnd: HWND, force: bool) {
         return;
     };
     let bar_h = tray_rect.bottom - tray_rect.top;
-    // Compact: about two bar-heights wide (was three — the user
-    // found the old rectangle too big).
-    let width = (bar_h * 2).clamp(104, 124);
+    // Dynamic width: measure the two speed lines in the dock's
+    // own font and reserve exactly that much room (+ padding).
+    // At idle the dock shrinks and hugs the tray; longer numbers
+    // widen it on their own. (It used to reserve a fixed slab
+    // with dead space inside it.)
+    let (down_s, up_s) = shared_of(hwnd)
+        .map(|s| {
+            (
+                s.down.lock().map(|v| v.clone()).unwrap_or_default(),
+                s.up.lock().map(|v| v.clone()).unwrap_or_default(),
+            )
+        })
+        .unwrap_or_default();
+    let font_h = -((bar_h / 2) as f32 * 0.56) as i32;
+    let text_w = measure_lines(
+        &format!("\u{2193} {down_s}"),
+        &format!("\u{2191} {up_s}"),
+        font_h,
+    );
+    let width = (text_w + 12).clamp(56, 220);
 
     // Layout signature: notification area geometry plus (in
     // classical mode) the task-list width, whose changes mean
@@ -447,6 +510,7 @@ unsafe fn position(hwnd: HWND, force: bool) {
         notify_rect.left,
         notify_rect.right - notify_rect.left,
         tasklist_w,
+        width,
     );
     let need = RT.with(|rt| {
         let rt = rt.borrow();
@@ -764,7 +828,7 @@ unsafe fn make_tooltip(hwnd: HWND, shared: &DockShared) -> HWND {
 
 unsafe fn update_tooltip(hwnd: HWND, tip: HWND, shared: &DockShared) {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::UI::Controls::{TTTOOLINFOW, TTM_UPDATETIPTEXTW};
+    use windows::Win32::UI::Controls::{TTTOOLINFOW, TTF_IDISHWND, TTM_UPDATETIPTEXTW};
     use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
     if tip.0.is_null() {
         return;
@@ -773,6 +837,11 @@ unsafe fn update_tooltip(hwnd: HWND, tip: HWND, shared: &DockShared) {
     let mut wide_text = wide(&text);
     let info = TTTOOLINFOW {
         cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
+        // TTF_IDISHWND is required here: without it the update
+        // addresses the tool by rect id instead of by window
+        // handle, silently fails, and the tooltip keeps the
+        // empty text it was created with — it never showed.
+        uFlags: TTF_IDISHWND,
         hwnd,
         uId: hwnd.0 as usize,
         lpszText: windows::core::PWSTR(wide_text.as_mut_ptr()),

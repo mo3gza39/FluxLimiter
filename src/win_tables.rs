@@ -98,7 +98,13 @@ pub fn active_apps() -> Vec<AppTraffic> {
     // Showing one row per PID made multi-process apps (browsers!)
     // appear several times and made a single Block look like it
     // "spread" across the list when all its rows flipped at once.
-    let mut by_exe: std::collections::HashMap<String, AppTraffic> = std::collections::HashMap::new();
+    struct Entry {
+        pid: u32,
+        name: String,
+        exe_path: String,
+        connections: u32,
+    }
+    let mut entries: Vec<Entry> = Vec::with_capacity(counts.len());
     for (pid, connections) in counts {
         let (name, exe_path) = sys
             .process(sysinfo::Pid::from_u32(pid))
@@ -109,22 +115,67 @@ pub fn active_apps() -> Vec<AppTraffic> {
                 )
             })
             .unwrap_or_else(|| (format!("PID {pid}"), String::new()));
-        // Unresolved paths stay per-PID: merging unknowns by an
-        // empty key would fuse unrelated processes into one row.
-        let key = if exe_path.is_empty() {
-            format!("pid:{pid}")
-        } else {
-            exe_path.to_ascii_lowercase()
-        };
+        entries.push(Entry { pid, name, exe_path, connections });
+    }
+    let mut by_exe: std::collections::HashMap<String, AppTraffic> = std::collections::HashMap::new();
+    let mut pathless: Vec<Entry> = Vec::new();
+    for e in entries {
+        if e.exe_path.is_empty() {
+            pathless.push(e);
+            continue;
+        }
+        let key = e.exe_path.to_ascii_lowercase();
         match by_exe.get_mut(&key) {
             Some(existing) => {
-                if connections > existing.connections {
-                    existing.pid = pid;
+                if e.connections > existing.connections {
+                    existing.pid = e.pid;
                 }
-                existing.connections += connections;
+                existing.connections += e.connections;
             }
             None => {
-                by_exe.insert(key, AppTraffic { pid, name, exe_path, connections });
+                by_exe.insert(
+                    key,
+                    AppTraffic { pid: e.pid, name: e.name, exe_path: e.exe_path, connections: e.connections },
+                );
+            }
+        }
+    }
+    // Path-less entries are protected system processes whose
+    // path an unelevated query cannot read (most svchost.exe
+    // instances). They join the same-named entry that HAS a path
+    // when there is exactly one; the rest merge among themselves
+    // by name. Before this pass, each became its own row and
+    // svchost.exe appeared three times in the list.
+    for e in pathless {
+        let lname = e.name.to_ascii_lowercase();
+        let mut found: Option<&mut AppTraffic> = None;
+        let mut n_matches = 0usize;
+        for a in by_exe.values_mut() {
+            if a.name.to_ascii_lowercase() == lname {
+                n_matches += 1;
+                if found.is_none() {
+                    found = Some(a);
+                } else {
+                    found = None;
+                }
+            }
+        }
+        if n_matches == 1 {
+            if let Some(a) = found {
+                a.connections += e.connections;
+                continue;
+            }
+        }
+        let key = format!("name:{lname}");
+        match by_exe.get_mut(&key) {
+            Some(existing) => {
+                existing.connections += e.connections;
+            }
+            None => {
+                by_exe.insert(
+                    key,
+                    AppTraffic { pid: e.pid, name: e.name, exe_path: String::new(), connections: e.connections },
+                );
             }
         }
     }
