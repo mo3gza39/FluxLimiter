@@ -1478,7 +1478,7 @@ impl eframe::App for FluxApp {
                 }
                 let target = nav_rects[self.page.index()];
                 let now = ctx.input(|i| i.time);
-                let pill_y = ctx.data_mut(|d| {
+                let (pill_y, pill_animating) = ctx.data_mut(|d| {
                     let anim = d.get_temp_mut_or_default::<PillAnim>(egui::Id::new("nav-pill-anim"));
                     if !anim.init {
                         anim.from = target.min.y;
@@ -1496,11 +1496,16 @@ impl eframe::App for FluxApp {
                     }
                     let t = ((now - anim.start) / 0.16).clamp(0.0, 1.0) as f32;
                     let e = 1.0 - (1.0 - t).powi(3);
-                    if t < 1.0 {
-                        ctx.request_repaint();
-                    }
-                    anim.from + (anim.to - anim.from) * e
+                    (anim.from + (anim.to - anim.from) * e, t < 1.0)
                 });
+                // Repaint AFTER data_mut returns: calling
+                // ctx.request_repaint() from inside the closure
+                // re-locks the context that data_mut already
+                // write-locks — a self-deadlock that froze the
+                // whole UI the first time the pill animated.
+                if pill_animating {
+                    ctx.request_repaint();
+                }
                 let pill = egui::Rect::from_min_size(
                     egui::pos2(target.min.x, pill_y),
                     Vec2::new(target.width(), 37.0),
