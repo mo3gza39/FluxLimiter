@@ -271,10 +271,9 @@ const HISTORY_LEN: usize = 40;
 fn setup_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     if let Ok(bytes) = std::fs::read("C:\\Windows\\Fonts\\segoeui.ttf") {
-        fonts.font_data.insert(
-            "segoe".to_owned(),
-            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-        );
+        fonts
+            .font_data
+            .insert("segoe".to_owned(), egui::FontData::from_owned(bytes));
         fonts
             .families
             .entry(egui::FontFamily::Proportional)
@@ -282,10 +281,9 @@ fn setup_fonts(ctx: &egui::Context) {
             .insert(0, "segoe".to_owned());
     }
     if let Ok(bytes) = std::fs::read("C:\\Windows\\Fonts\\consola.ttf") {
-        fonts.font_data.insert(
-            "consolas".to_owned(),
-            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-        );
+        fonts
+            .font_data
+            .insert("consolas".to_owned(), egui::FontData::from_owned(bytes));
         fonts
             .families
             .entry(egui::FontFamily::Monospace)
