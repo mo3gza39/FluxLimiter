@@ -26,11 +26,18 @@ pub struct StatsStore {
     file: DailyFile,
 }
 
+#[cfg(windows)]
 fn today_string() -> String {
-    // Days are local calendar days; the OS date is taken through the
-    // system clock converted by the `date` of the host at runtime.
-    // (Kept dependency-free: on Windows the service supplies local time,
-    // here we use the UTC date as a fallback in the library tests.)
+    // Days are LOCAL calendar days: ask the OS for its local date so
+    // day/month rollovers follow the user's timezone, not UTC.
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    let t = unsafe { GetLocalTime() };
+    format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
+}
+
+#[cfg(not(windows))]
+fn today_string() -> String {
+    // Non-Windows fallback (library tests on other hosts): UTC date.
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

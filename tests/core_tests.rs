@@ -47,6 +47,18 @@ fn pacer_schedules_beyond_capacity() {
 }
 
 #[test]
+fn pacer_zero_limit_blocks_and_never_schedules() {
+    let mut lim = SharedRateLimiter::new();
+    // zero limit: try_consume refuses, schedule has no finite time -
+    // both entry points must agree (schedule used to divide by the
+    // zero rate here)
+    assert!(!lim.try_consume("app", true, 0, 1, 0.0));
+    assert_eq!(lim.schedule("app", true, 0, 1, 0.0), f64::INFINITY);
+    // raising the limit afterwards works on a fresh, sane bucket
+    assert!(lim.try_consume("app", true, 100, 1_000, 0.0));
+}
+
+#[test]
 fn protocol_framing_roundtrip() {
     let req = Request { version: 1, id: 42, command: "getSnapshot".into(), body: serde_json::json!({}) };
     let bytes = encode_request(&req);

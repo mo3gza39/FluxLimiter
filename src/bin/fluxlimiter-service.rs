@@ -123,11 +123,14 @@ fn run_pipe(service: &mut Service) {
                 sa_ptr,
             )
         };
-        first_instance = false;
         if pipe == INVALID_HANDLE_VALUE {
+            // Creation failed: keep first_instance set so the retry
+            // still asks for FILE_FLAG_FIRST_PIPE_INSTANCE protection
+            // instead of silently dropping it.
             std::thread::sleep(std::time::Duration::from_secs(1));
             continue;
         }
+        first_instance = false;
         if unsafe { ConnectNamedPipe(pipe, None) }.is_err() {
             unsafe { CloseHandle(pipe).ok() };
             continue;

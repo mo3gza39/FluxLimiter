@@ -76,6 +76,12 @@ impl SharedRateLimiter {
     /// the TrafficPacer.Schedule semantics, for the packet loop's queue.
     pub fn schedule(&mut self, scope: &str, download: bool, limit_kbps: u32,
                     bytes: usize, now: f64) -> f64 {
+        if limit_kbps == 0 {
+            // Same semantics as try_consume: a zero limit allows no
+            // traffic at all, so no finite send time exists. (This
+            // also keeps the division below away from a zero rate.)
+            return f64::INFINITY;
+        }
         let rate = limit_kbps as f64 * 1024.0;
         let key = direction_key(scope, download);
         let b = self.bucket(&key, limit_kbps, now);
