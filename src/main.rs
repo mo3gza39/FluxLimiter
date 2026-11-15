@@ -81,9 +81,23 @@ enum Page {
     Rules,
     Monthly,
     Statistics,
+    Settings,
 }
 
 impl Page {
+    /// Position in the sidebar menu (drives the sliding
+    /// selection pill's target row).
+    fn index(self) -> usize {
+        match self {
+            Page::Dashboard => 0,
+            Page::Applications => 1,
+            Page::Rules => 2,
+            Page::Monthly => 3,
+            Page::Statistics => 4,
+            Page::Settings => 5,
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             Page::Dashboard => "Dashboard",
@@ -91,6 +105,7 @@ impl Page {
             Page::Rules => "Rules",
             Page::Monthly => "Monthly Usage",
             Page::Statistics => "Statistics",
+            Page::Settings => "Settings",
         }
     }
 
@@ -101,6 +116,7 @@ impl Page {
             Page::Rules => "Saved limits and blocks - one rule per executable",
             Page::Monthly => "Day-by-day totals for the current month",
             Page::Statistics => "Totals across everything FluxLimiter has recorded",
+            Page::Settings => "Preferences, data location and about",
         }
     }
 }
@@ -125,6 +141,7 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: C
         Page::Rules => AMBER,
         Page::Monthly => Color32::from_rgb(248, 113, 113),
         Page::Statistics => BLUE,
+        Page::Settings => Color32::from_rgb(167, 139, 250),
     };
     match page {
         Page::Dashboard => {
@@ -203,6 +220,19 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: C
                     if i == 2 { accent } else { color },
                 );
             }
+        }
+        Page::Settings => {
+            // Gear: eight teeth around a ring with an accent hub.
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                painter.circle_filled(
+                    egui::pos2(x + 8.0 + 6.1 * a.cos(), y + 8.0 + 6.1 * a.sin()),
+                    1.7,
+                    color,
+                );
+            }
+            painter.circle_filled(egui::pos2(x + 8.0, y + 8.0), 4.4, color);
+            painter.circle_filled(egui::pos2(x + 8.0, y + 8.0), 2.0, accent);
         }
     }
 }
@@ -969,6 +999,49 @@ impl FluxApp {
         }
     }
 
+    /// Settings page: the display toggles that used to live in
+    /// the sidebar's View section, plus where the app's data is
+    /// stored and an About block.
+    fn settings_page(&mut self, ui: &mut egui::Ui) {
+        Self::card(ui, |ui| {
+            ui.label(RichText::new("General").size(14.0).strong().color(TEXT));
+            ui.add_space(6.0);
+            ui.checkbox(&mut self.show_strip, "Taskbar speed strip");
+            ui.checkbox(&mut self.use_bits, "Show speeds in bits");
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("The speed strip docks next to the system tray clock. Speeds are binary KB/s unless bits are selected.")
+                    .color(MUTED)
+                    .size(11.0),
+            );
+        });
+        ui.add_space(12.0);
+        Self::card(ui, |ui| {
+            ui.label(RichText::new("Data").size(14.0).strong().color(TEXT));
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!(
+                    "Rules and usage statistics are stored in {}",
+                    fluxlimiter::rules::user_data_dir().display()
+                ))
+                .color(MUTED)
+                .size(12.0),
+            );
+        });
+        ui.add_space(12.0);
+        Self::card(ui, |ui| {
+            ui.label(RichText::new("About").size(14.0).strong().color(TEXT));
+            ui.add_space(6.0);
+            ui.label(RichText::new(format!("FluxLimiter v{}", env!("CARGO_PKG_VERSION"))).color(TEXT));
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new("A modern NetLimiter-like traffic monitor and limiter for Windows, written entirely in Rust. Limits are saved, not enforced yet; blocking applies a Windows Firewall rule.")
+                    .color(MUTED)
+                    .size(12.0),
+            );
+        });
+    }
+
     /// Monthly Usage page: per-day totals for the current month.
     fn monthly_page(&mut self, ui: &mut egui::Ui) {
         let days = self.stats.last_days(62);
@@ -1230,42 +1303,76 @@ impl eframe::App for FluxApp {
                         ui.label(RichText::new("Network control").color(MUTED).size(11.0));
                     });
                 });
-                ui.add_space(20.0);
-                Self::card_label(ui, "Menu", MUTED);
-                ui.add_space(8.0);
-                for (page, name) in [
+                // The menu block is vertically centered between
+                // the logo and the status card pinned at the
+                // bottom, and its selection pill slides between
+                // items when the page changes.
+                let center_pad =
+                    ((ui.available_height() - 118.0 - 300.0) / 2.0).max(6.0);
+                ui.allocate_space(Vec2::new(1.0, center_pad));
+                let nav_items: [(Page, &str); 6] = [
                     (Page::Dashboard, "Dashboard"),
                     (Page::Applications, "Applications"),
                     (Page::Rules, "Rules"),
                     (Page::Monthly, "Monthly Usage"),
                     (Page::Statistics, "Statistics"),
-                ] {
-                    let selected = self.page == page;
+                    (Page::Settings, "Settings"),
+                ];
+                let mut nav_rects: Vec<egui::Rect> = Vec::with_capacity(6);
+                let mut nav_resps: Vec<egui::Response> = Vec::with_capacity(6);
+                for i in 0..nav_items.len() {
+                    if i == 0 {
+                        Self::card_label(ui, "Menu", MUTED);
+                        ui.add_space(8.0);
+                    }
+                    if i == 5 {
+                        ui.add_space(16.0);
+                        Self::card_label(ui, "System", MUTED);
+                        ui.add_space(8.0);
+                    }
                     let (rect, resp) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), 37.0),
                         egui::Sense::click(),
                     );
-                    let painter = ui.painter();
-                    if selected {
-                        painter.rect_filled(rect, 9.0, NAV_SEL);
-                        // Accent bar on the pill's left edge.
-                        painter.rect_filled(
-                            egui::Rect::from_min_max(
-                                egui::pos2(rect.min.x, rect.min.y + 8.0),
-                                egui::pos2(rect.min.x + 3.0, rect.max.y - 8.0),
-                            ),
-                            1.5,
-                            BLUE,
-                        );
-                    } else if resp.hovered() {
-                        painter.rect_filled(rect, 9.0, NAV_HOV);
+                    if resp.hovered() && self.page != nav_items[i].0 {
+                        ui.painter().rect_filled(rect, 9.0, NAV_HOV);
                     }
+                    nav_rects.push(rect);
+                    nav_resps.push(resp);
+                    ui.add_space(3.0);
+                }
+                // Animated selection pill: it slides to the
+                // selected item's row whenever the page changes.
+                let target = nav_rects[self.page.index()];
+                let pill_y = ctx.animate_value_with_time(
+                    egui::Id::new("nav-pill-y"),
+                    target.min.y,
+                    0.22,
+                );
+                let pill = egui::Rect::from_min_size(
+                    egui::pos2(target.min.x, pill_y),
+                    Vec2::new(target.width(), 37.0),
+                );
+                let painter = ui.painter();
+                painter.rect_filled(pill, 9.0, NAV_SEL);
+                // Accent bar on the pill's left edge.
+                painter.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(pill.min.x, pill.min.y + 8.0),
+                        egui::pos2(pill.min.x + 3.0, pill.max.y - 8.0),
+                    ),
+                    1.5,
+                    BLUE,
+                );
+                for (i, (page, name)) in nav_items.iter().enumerate() {
+                    let rect = nav_rects[i];
+                    let selected = self.page == *page;
                     let fg = if selected { TEXT } else { NAV_TEXT };
                     let icon_rect = egui::Rect::from_min_size(
                         egui::pos2(rect.min.x + 12.0, rect.center().y - 8.0),
                         Vec2::splat(16.0),
                     );
-                    draw_nav_icon(painter, icon_rect, page, if selected { BLUE } else { MUTED });
+                    draw_nav_icon(painter, icon_rect, *page, if selected { BLUE } else { MUTED });
                     painter.text(
                         egui::pos2(rect.min.x + 38.0, rect.center().y),
                         egui::Align2::LEFT_CENTER,
@@ -1273,16 +1380,10 @@ impl eframe::App for FluxApp {
                         egui::FontId::proportional(13.5),
                         fg,
                     );
-                    if resp.clicked() {
-                        self.page = page;
+                    if nav_resps[i].clicked() {
+                        self.page = *page;
                     }
-                    ui.add_space(3.0);
                 }
-                ui.add_space(16.0);
-                Self::card_label(ui, "View", MUTED);
-                ui.add_space(6.0);
-                ui.checkbox(&mut self.show_strip, RichText::new("Taskbar speed strip").color(NAV_TEXT));
-                ui.checkbox(&mut self.use_bits, RichText::new("Show speeds in bits").color(NAV_TEXT));
 
                 // Status block pinned toward the bottom of the sidebar.
                 ui.allocate_space(Vec2::new(1.0, (ui.available_height() - 118.0).max(8.0)));
@@ -1376,6 +1477,7 @@ impl eframe::App for FluxApp {
                 Page::Rules => self.rules_page(ui),
                 Page::Monthly => self.monthly_page(ui),
                 Page::Statistics => self.statistics_page(ui),
+                Page::Settings => self.settings_page(ui),
             }
         });
     }
