@@ -263,6 +263,47 @@ const RED: Color32 = Color32::from_rgb(248, 113, 113);
 const MONTHLY_QUOTA_GB: u64 = 200;
 const HISTORY_LEN: usize = 40;
 
+/// Load the system UI font (Segoe UI on Windows) so the app
+/// looks native instead of using egui's bundled default face;
+/// Consolas becomes the monospace font. Missing files simply
+/// keep the defaults. Also sets a calmer base style: slightly
+/// larger body text and softer spacing, easier on the eyes.
+fn setup_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    if let Ok(bytes) = std::fs::read("C:\\Windows\\Fonts\\segoeui.ttf") {
+        fonts.font_data.insert(
+            "segoe".to_owned(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "segoe".to_owned());
+    }
+    if let Ok(bytes) = std::fs::read("C:\\Windows\\Fonts\\consola.ttf") {
+        fonts.font_data.insert(
+            "consolas".to_owned(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .insert(0, "consolas".to_owned());
+    }
+    ctx.set_fonts(fonts);
+    let mut style = (*ctx.style()).clone();
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(13.5));
+    style.spacing.item_spacing = Vec2::new(8.0, 5.0);
+    ctx.set_style(style);
+}
+
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -280,6 +321,7 @@ fn main() -> eframe::Result<()> {
             visuals.panel_fill = BG;
             visuals.window_fill = BG;
             cc.egui_ctx.set_visuals(visuals);
+            setup_fonts(&cc.egui_ctx);
             Ok(Box::new(FluxApp::default()))
         }),
     )
@@ -481,7 +523,7 @@ impl FluxApp {
 
     fn sparkline(ui: &mut egui::Ui, history: &[(f32, f32)], idx: usize, color: Color32) {
         let w = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 30.0), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 22.0), egui::Sense::hover());
         ui.painter().rect_filled(rect, 6.0, CARD_INNER);
         if history.len() < 2 {
             return;
@@ -627,21 +669,21 @@ impl FluxApp {
         let month_frac = month_total as f32 / quota as f32;
         ui.columns(4, |cols| {
             Self::card(&mut cols[0], |ui| {
-                ui.set_min_height(118.0);
+                ui.set_min_height(88.0);
                 Self::card_label(ui, "Download", GREEN);
                 ui.label(RichText::new(format_speed(self.snap.down_bps, self.use_bits)).size(21.0).strong().color(TEXT));
                 ui.add_space(4.0);
                 Self::sparkline(ui, &self.history, 0, GREEN);
             });
             Self::card(&mut cols[1], |ui| {
-                ui.set_min_height(118.0);
+                ui.set_min_height(88.0);
                 Self::card_label(ui, "Upload", BLUE);
                 ui.label(RichText::new(format_speed(self.snap.up_bps, self.use_bits)).size(21.0).strong().color(TEXT));
                 ui.add_space(4.0);
                 Self::sparkline(ui, &self.history, 1, BLUE);
             });
             Self::card(&mut cols[2], |ui| {
-                ui.set_min_height(118.0);
+                ui.set_min_height(88.0);
                 Self::card_label(ui, "Daily Usage", MUTED);
                 ui.label(RichText::new(format_bytes(d_down + d_up)).size(21.0).strong().color(TEXT));
                 ui.label(RichText::new(format!("Down {}   Up {}", format_bytes(d_down), format_bytes(d_up))).color(MUTED).size(11.0));
@@ -650,7 +692,7 @@ impl FluxApp {
                 ui.label(RichText::new("Share of the monthly quota").color(MUTED).size(10.0));
             });
             Self::card(&mut cols[3], |ui| {
-                ui.set_min_height(118.0);
+                ui.set_min_height(88.0);
                 Self::card_label(ui, "Monthly Usage", MUTED);
                 ui.label(RichText::new(format!("{} / {} GB", format_bytes(month_total), MONTHLY_QUOTA_GB)).size(21.0).strong().color(TEXT));
                 ui.add_space(2.0);
@@ -664,7 +706,7 @@ impl FluxApp {
         // ---- middle row ----
         ui.columns(2, |cols| {
             Self::card(&mut cols[0], |ui| {
-                ui.set_min_height(196.0);
+                ui.set_min_height(164.0);
                 ui.label(RichText::new("Top Applications").size(14.0).strong().color(TEXT));
                 ui.label(RichText::new("Ranked by active connections").color(MUTED).size(11.0));
                 ui.add_space(8.0);
@@ -695,7 +737,7 @@ impl FluxApp {
                     });
                     if let Some(resp) = &name_resp {
                         app_context_menu(resp, &app, &mut self.rules, &self.fw_result, &mut self.quick_limit);
-                        if resp.clicked() {
+                        if resp.clicked() && !app.exe_path.is_empty() {
                             let cur = self.rules.get_or_default(&app.exe_path, &app.name);
                             self.quick_limit = Some(QuickLimit::from_rule(&cur));
                         }
@@ -704,7 +746,7 @@ impl FluxApp {
                 }
             });
             Self::card(&mut cols[1], |ui| {
-                ui.set_min_height(196.0);
+                ui.set_min_height(164.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Usage - Last 7 Days").size(14.0).strong().color(TEXT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -777,7 +819,40 @@ impl FluxApp {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Active Applications").size(15.0).strong().color(TEXT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search applications...").desired_width(220.0));
+                    // The search box is a framed pill with a
+                    // drawn magnifier, not a bare text field.
+                    egui::Frame::none()
+                        .fill(CARD_INNER)
+                        .stroke(Stroke::new(1.0_f32, BORDER))
+                        .rounding(9.0)
+                        .inner_margin(egui::Margin::symmetric(9.0, 4.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (icon_rect, _) = ui.allocate_exact_size(
+                                    Vec2::splat(13.0),
+                                    egui::Sense::hover(),
+                                );
+                                let c = egui::pos2(
+                                    icon_rect.min.x + 5.5,
+                                    icon_rect.center().y - 0.5,
+                                );
+                                let p = ui.painter();
+                                p.circle_stroke(c, 4.2, Stroke::new(1.6_f32, MUTED));
+                                p.line_segment(
+                                    [
+                                        egui::pos2(c.x + 3.2, c.y + 3.2),
+                                        egui::pos2(c.x + 6.2, c.y + 6.2),
+                                    ],
+                                    Stroke::new(1.6_f32, MUTED),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.search)
+                                        .hint_text("Search applications...")
+                                        .desired_width(200.0)
+                                        .frame(false),
+                                );
+                            });
+                        });
                 });
             });
             ui.add_space(8.0);
@@ -817,7 +892,13 @@ impl FluxApp {
                     // app list changes, and a click can land on
                     // the wrong row (or several).
                     let tex = self.app_icon(ui.ctx(), &app.exe_path);
-                    ui.push_id(&app.exe_path, |ui| {
+                    let has_path = !app.exe_path.is_empty();
+                    let row_id = if has_path {
+                        app.exe_path.clone()
+                    } else {
+                        format!("pid:{}", app.pid)
+                    };
+                    ui.push_id(&row_id, |ui| {
                     ui.horizontal(|ui| {
                         Self::icon_slot(ui, &tex);
                         name_resp = Some(
@@ -829,6 +910,16 @@ impl FluxApp {
                         );
                         ui.add_sized([90.0, 20.0], egui::Label::new(RichText::new("Active").color(GREEN)));
                         ui.add_sized([90.0, 20.0], egui::Label::new(format!("{} conn", app.connections)));
+                        if !has_path {
+                            // No executable path could be read
+                            // (protected system process): there is
+                            // nothing a rule could attach to, so the
+                            // rule cells stay empty instead of
+                            // offering controls that cannot work.
+                            ui.add_sized([218.0, 20.0], egui::Label::new(RichText::new("—").color(MUTED)));
+                            ui.add_sized([52.0, 20.0], egui::Label::new(RichText::new("-").color(MUTED)));
+                            ui.add_sized([64.0, 20.0], egui::Label::new(RichText::new("—").color(MUTED)));
+                        } else {
                         // limit dropdowns (KB/s presets)
                         for is_down in [true, false] {
                             let current = if is_down { rule.limit_down_kbps } else { rule.limit_up_kbps };
@@ -857,6 +948,7 @@ impl FluxApp {
                             rule.blocked = !rule.blocked;
                             changed = true;
                         }
+                        }
                     });
                     });
                     if changed {
@@ -868,7 +960,7 @@ impl FluxApp {
                     }
                     if let Some(resp) = &name_resp {
                         app_context_menu(resp, &app, &mut self.rules, &self.fw_result, &mut self.quick_limit);
-                        if resp.clicked() {
+                        if resp.clicked() && !app.exe_path.is_empty() {
                             let cur = self.rules.get_or_default(&app.exe_path, &app.name);
                             self.quick_limit = Some(QuickLimit::from_rule(&cur));
                         }
@@ -1205,6 +1297,11 @@ fn app_context_menu(
     fw_result: &Arc<Mutex<Option<(String, bool)>>>,
     quick: &mut Option<QuickLimit>,
 ) {
+    // Every item in this menu needs the executable path; a
+    // path-less row (protected system process) gets no menu.
+    if app.exe_path.is_empty() {
+        return;
+    }
     let mut rule = rules.get_or_default(&app.exe_path, &app.name);
     let blocked = rule.blocked;
     let exe = app.exe_path.clone();
@@ -1371,13 +1468,41 @@ impl eframe::App for FluxApp {
                     ui.add_space(3.0);
                 }
                 // Animated selection pill: it slides to the
-                // selected item's row whenever the page changes.
+                // selected item's row whenever the page changes,
+                // eased out over ~0.16 s — it starts fast and
+                // settles softly instead of crawling linearly.
+                #[derive(Clone, Copy, Default)]
+                struct PillAnim {
+                    from: f32,
+                    to: f32,
+                    start: f64,
+                    init: bool,
+                }
                 let target = nav_rects[self.page.index()];
-                let pill_y = ctx.animate_value_with_time(
-                    egui::Id::new("nav-pill-y"),
-                    target.min.y,
-                    0.22,
-                );
+                let now = ctx.input(|i| i.time);
+                let pill_y = ctx.data_mut(|d| {
+                    let anim = d.get_temp_mut_or_default::<PillAnim>(egui::Id::new("nav-pill-anim"));
+                    if !anim.init {
+                        anim.from = target.min.y;
+                        anim.to = target.min.y;
+                        anim.init = true;
+                    }
+                    if (anim.to - target.min.y).abs() > 0.5 {
+                        // Retarget from the CURRENT eased position
+                        // so rapid page switches never jump.
+                        let t = ((now - anim.start) / 0.16).clamp(0.0, 1.0) as f32;
+                        let e = 1.0 - (1.0 - t).powi(3);
+                        anim.from += (anim.to - anim.from) * e;
+                        anim.to = target.min.y;
+                        anim.start = now;
+                    }
+                    let t = ((now - anim.start) / 0.16).clamp(0.0, 1.0) as f32;
+                    let e = 1.0 - (1.0 - t).powi(3);
+                    if t < 1.0 {
+                        ctx.request_repaint();
+                    }
+                    anim.from + (anim.to - anim.from) * e
+                });
                 let pill = egui::Rect::from_min_size(
                     egui::pos2(target.min.x, pill_y),
                     Vec2::new(target.width(), 37.0),
