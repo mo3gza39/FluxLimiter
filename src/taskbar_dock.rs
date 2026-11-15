@@ -8,12 +8,16 @@
 //! proven on real hardware and structures it defensively:
 //!
 //! * Windows 11 (registry build >= 22000): the dock is a
-//!   topmost, per-pixel-alpha LAYERED popup glued over the
-//!   tray just left of TrayNotifyWnd — only the text glyphs
-//!   are visible, the taskbar shows through (the tray's XAML
-//!   surface paints over plain child windows, so a popup is
-//!   the approach that actually shows; TrafficMonitor does
-//!   the same when it cannot insert into the bar).
+//!   CHILD of Shell_TrayWnd, glued just left of
+//!   TrayNotifyWnd and painted classically. A topmost
+//!   layered popup was tried first and, on the user's
+//!   25H2 machine, verified geometrically (correct rect,
+//!   visible flag, UpdateLayeredWindow Ok, even a fully
+//!   opaque diagnostic surface) yet never composited to
+//!   the screen — the tray's own surface outranks it.
+//!   A child window lives inside the tray's surface and
+//!   cannot lose that fight; this was also the original
+//!   v1 approach that demonstrably worked for him.
 //! * Windows 10 and earlier: a child of ReBarWindow32, with
 //!   room made by shrinking MSTaskSwWClass (restored on
 //!   hide/exit), painted classically.
@@ -429,6 +433,27 @@ unsafe fn try_dock(hwnd: HWND) -> bool {
         return false;
     }
 
+    log_line(&format!(
+        "tray rect: ({},{}) {}x{}",
+        tray_rect.left, tray_rect.top, bar_w, bar_h
+    ));
+    {
+        use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+        let cls = wide("Shell_SecondaryTrayWnd");
+        if let Ok(sec) = FindWindowW(windows::core::PCWSTR(cls.as_ptr()), None) {
+            if !sec.0.is_null() {
+                if let Some(r) = win_rect(sec) {
+                    log_line(&format!(
+                        "secondary tray rect: ({},{}) {}x{}",
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top
+                    ));
+                }
+            }
+        }
+    }
     let (mode, parent) = if is_windows_11() {
         (Mode::Win11, tray)
     } else {
@@ -440,32 +465,23 @@ unsafe fn try_dock(hwnd: HWND) -> bool {
             }
         }
     };
-    let is_popup = mode == Mode::Win11;
-    if is_popup {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-            WS_EX_TOOLWINDOW,
-        };
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(
-            hwnd,
-            GWL_EXSTYLE,
-            ex | WS_EX_TOOLWINDOW.0 as isize
-                | WS_EX_NOACTIVATE.0 as isize
-                | WS_EX_LAYERED.0 as isize,
-        );
-        log_line("win11: topmost layered popup mode (no SetParent)");
-    } else {
-        if SetParent(hwnd, parent).is_err() {
-            log_line("SetParent failed");
-            return false;
-        }
+    // Both modes are children of the tray (or its rebar):
+    // a child cannot be out-composited by its own parent.
+    let is_popup = false;
+    if SetParent(hwnd, parent).is_err() {
+        log_line("SetParent failed");
+        return false;
+    }
+    {
         use windows::Win32::UI::WindowsAndMessaging::{
             GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_CHILD, WS_POPUP,
         };
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
         let child_style = (style & !(WS_POPUP.0 as isize)) | WS_CHILD.0 as isize;
         SetWindowLongPtrW(hwnd, GWL_STYLE, child_style);
+    }
+    if mode == Mode::Win11 {
+        log_line("win11: child of Shell_TrayWnd mode");
     }
 
     let mut tasklist = HWND::default();
@@ -803,8 +819,15 @@ unsafe fn paint(hwnd: HWND) {
     let mut rect = RECT::default();
     let _ = GetClientRect(hwnd, &mut rect);
     let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
-    // The Win10 taskbar is always dark; paint its own color.
-    let brush = CreateSolidBrush(COLORREF(0x001F1F1F));
+    // The child paints a solid background, matched to the
+    // taskbar's own theme so it blends with the bar.
+    let light = taskbar_light_theme();
+    let (bg, fg) = if light {
+        (COLORREF(0x00F2F2F2), COLORREF(0x00141414))
+    } else {
+        (COLORREF(0x001F1F1F), COLORREF(0x00FFFFFF))
+    };
+    let brush = CreateSolidBrush(bg);
     let _ = FillRect(hdc, &rect, brush);
     let _ = DeleteObject(brush);
 
@@ -827,7 +850,7 @@ unsafe fn paint(hwnd: HWND) {
     let ty = |slot: i32| block_top + slot * step + (step - fh) / 2;
     let line = |text: &str, y: i32| {
         let wtext = wide(text);
-        let _ = SetTextColor(hdc, COLORREF(0x00FFFFFF));
+        let _ = SetTextColor(hdc, fg);
         let _ = TextOutW(hdc, 6, y, &wtext[..wtext.len().saturating_sub(1)]);
     };
     line(&format!("\u{2193} {down}"), ty(0));
@@ -892,16 +915,10 @@ unsafe fn render_layered(hwnd: HWND) {
         let _ = ReleaseDC(None, screen);
         return;
     }
-    // DIAGNOSTIC BUILD (2026-11-15 night): the dock docks and
-    // self-verifies on the user's machine but he sees nothing,
-    // so this build fills the surface OPAQUE dark instead of
-    // transparent. If he then sees a solid rectangle, geometry
-    // and composition are right and the per-pixel alpha path
-    // is the culprit; if he still sees nothing, it is
-    // placement/composition. Remove once diagnosed.
-    const DIAG_FILL: u32 = 0x0020_2020; // RGB(32,32,32), alpha set later
+    // Fully transparent start: the surface is cleared so the
+    // old (possibly wider) text cannot linger.
     let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
-    px.fill(DIAG_FILL);
+    px.fill(0);
     let old_bmp = SelectObject(mem, dib);
 
     let font_h = -((h / 2) as f32 * 0.56) as i32;
@@ -924,21 +941,22 @@ unsafe fn render_layered(hwnd: HWND) {
     let _ = SelectObject(mem, old_font);
     let _ = DeleteObject(font);
 
-    // Diagnostic: count the text pixels GDI actually drew
-    // (anything that differs from the flat fill), then force
-    // every pixel fully opaque.
-    let text_px = px.iter().filter(|&&p| (p & 0x00FF_FFFF) != DIAG_FILL).count();
+    // GDI drew grayscale-antialiased white text: RGB=white and
+    // the AA coverage sits in each pixel's luminance. Convert
+    // that to a proper alpha mask and premultiply by the
+    // theme text color.
+    let light = taskbar_light_theme();
+    let (tr, tg, tb): (u32, u32, u32) = if light { (0, 0, 0) } else { (255, 255, 255) };
     for p in px.iter_mut() {
-        *p = 0xFF00_0000 | (*p & 0x00FF_FFFF);
-    }
-    static DIAG_LOGGED: std::sync::atomic::AtomicBool =
-        std::sync::atomic::AtomicBool::new(false);
-    let diag_first = !DIAG_LOGGED.swap(true, Ordering::Relaxed);
-    if diag_first {
-        log_line(&format!(
-            "diag render: rect=({},{} {}x{}) text_px={text_px}",
-            rect.left, rect.top, w, h
-        ));
+        let v = *p & 0x00FF_FFFF;
+        if v != 0 {
+            let lum = v & 0xFF;
+            let a = lum;
+            let r = (tr * a) / 255;
+            let g = (tg * a) / 255;
+            let b = (tb * a) / 255;
+            *p = (a << 24) | (r << 16) | (g << 8) | b;
+        }
     }
 
     let dst = POINT { x: rect.left, y: rect.top };
@@ -950,7 +968,7 @@ unsafe fn render_layered(hwnd: HWND) {
         SourceConstantAlpha: 255,
         AlphaFormat: AC_SRC_ALPHA as u8,
     };
-    let ulw = UpdateLayeredWindow(
+    let _ = UpdateLayeredWindow(
         hwnd,
         screen,
         Some(&dst),
@@ -961,9 +979,6 @@ unsafe fn render_layered(hwnd: HWND) {
         Some(&blend),
         ULW_ALPHA,
     );
-    if diag_first {
-        log_line(&format!("diag ULW result: {ulw:?}"));
-    }
     let _ = SelectObject(mem, old_bmp);
     let _ = DeleteObject(dib);
     let _ = DeleteDC(mem);
