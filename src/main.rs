@@ -112,27 +112,41 @@ const NAV_SEL: Color32 = Color32::from_rgb(23, 50, 74);
 const NAV_HOV: Color32 = Color32::from_rgb(17, 37, 55);
 const NAV_TEXT: Color32 = Color32::from_rgb(196, 213, 226);
 
-/// Tiny hand-drawn navigation icons (16px box), one per page,
-/// drawn with the painter so they render identically
-/// everywhere - no dependence on symbol fonts.
+/// Hand-drawn navigation icons (16px box), one per page, drawn
+/// with the painter so they render identically everywhere - no
+/// dependence on symbol fonts. Each icon pairs the caller's base
+/// color with its own accent color, so the sidebar reads rich
+/// and colorful rather than flat single-tone shapes.
 fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: Color32) {
     let (x, y) = (rect.min.x, rect.min.y);
+    let accent = match page {
+        Page::Dashboard => Color32::from_rgb(56, 189, 248),
+        Page::Applications => GREEN,
+        Page::Rules => AMBER,
+        Page::Monthly => Color32::from_rgb(248, 113, 113),
+        Page::Statistics => BLUE,
+    };
     match page {
         Page::Dashboard => {
-            // 2x2 grid of rounded squares.
-            for (dx, dy) in [(0.0, 0.0), (9.0, 0.0), (0.0, 9.0), (9.0, 9.0)] {
+            // 2x2 grid of rounded squares; the leading tile is accented.
+            for (i, (dx, dy)) in [(0.0, 0.0), (9.0, 0.0), (0.0, 9.0), (9.0, 9.0)].iter().enumerate() {
                 painter.rect_filled(
                     egui::Rect::from_min_size(egui::pos2(x + dx, y + dy), Vec2::splat(6.5)),
                     1.8,
-                    color,
+                    if i == 0 { accent } else { color },
                 );
             }
         }
         Page::Applications => {
-            // Three list rows: dot + line.
+            // Three list rows: rounded-square bullet + line;
+            // the middle bullet is accented.
             for i in 0..3 {
                 let cy = y + 2.5 + i as f32 * 5.5;
-                painter.circle_filled(egui::pos2(x + 1.8, cy), 1.7, color);
+                painter.rect_filled(
+                    egui::Rect::from_min_size(egui::pos2(x + 0.2, cy - 1.8), Vec2::splat(3.6)),
+                    1.2,
+                    if i == 1 { accent } else { color },
+                );
                 painter.rect_filled(
                     egui::Rect::from_min_max(
                         egui::pos2(x + 6.0, cy - 1.1),
@@ -144,7 +158,7 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: C
             }
         }
         Page::Rules => {
-            // Two slider tracks with knobs at different spots.
+            // Two slider tracks; the knobs are accent rings.
             for (i, knob_x) in [(0, 10.5), (1, 5.0)] {
                 let cy = y + 4.5 + i as f32 * 7.0;
                 painter.rect_filled(
@@ -155,24 +169,29 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: C
                     1.0,
                     color,
                 );
-                painter.circle_filled(egui::pos2(x + knob_x, cy), 2.6, color);
+                painter.circle_filled(egui::pos2(x + knob_x, cy), 2.7, accent);
+                painter.circle_filled(egui::pos2(x + knob_x, cy), 1.2, BG);
             }
         }
         Page::Monthly => {
-            // Calendar: outline, header strip, two binder dots.
+            // Calendar: outline, accent header strip, day dots,
+            // two binder dots.
             let r = egui::Rect::from_min_max(egui::pos2(x + 1.0, y + 2.0), egui::pos2(x + 15.0, y + 15.0));
             painter.rect_stroke(r, 2.0, Stroke::new(1.4_f32, color));
             painter.rect_filled(
                 egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, r.min.y + 4.0)),
                 1.0,
-                color,
+                accent,
             );
+            for (dx, dy) in [(4.0, 9.5), (8.0, 9.5), (12.0, 9.5), (4.0, 13.0), (8.0, 13.0)] {
+                painter.circle_filled(egui::pos2(x + dx, y + dy), 1.1, color);
+            }
             for dx in [3.5, 12.5] {
                 painter.circle_filled(egui::pos2(x + dx, y + 1.8), 1.3, color);
             }
         }
         Page::Statistics => {
-            // Three ascending bars.
+            // Three ascending bars; the tallest is accented.
             for (i, h) in [5.0_f32, 9.0, 13.5].iter().enumerate() {
                 let bx = x + 1.0 + i as f32 * 5.2;
                 painter.rect_filled(
@@ -181,7 +200,7 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: C
                         egui::pos2(bx + 3.6, y + 15.0),
                     ),
                     1.0,
-                    color,
+                    if i == 2 { accent } else { color },
                 );
             }
         }
@@ -236,6 +255,30 @@ fn main() -> eframe::Result<()> {
     )
 }
 
+/// State of the quick-limit popup for one application: the
+/// limit fields are text (the same labels the rest of the app
+/// uses - "256 KB/s", "1 MB/s", "Unlimited") and are parsed
+/// only when Apply is pressed.
+struct QuickLimit {
+    exe_path: String,
+    name: String,
+    down_text: String,
+    up_text: String,
+    blocked: bool,
+}
+
+impl QuickLimit {
+    fn from_rule(rule: &Rule) -> Self {
+        Self {
+            exe_path: rule.exe_path.clone(),
+            name: rule.name.clone(),
+            down_text: limit_label(rule.limit_down_kbps),
+            up_text: limit_label(rule.limit_up_kbps),
+            blocked: rule.blocked,
+        }
+    }
+}
+
 struct FluxApp {
     monitor: NetworkMonitor,
     stats: StatsStore,
@@ -245,6 +288,8 @@ struct FluxApp {
     use_bits: bool,
     show_strip: bool,
     search: String,
+    /// The quick-limit popup's state, when it is open.
+    quick_limit: Option<QuickLimit>,
     /// Rolling per-second (down, up) samples for the card sparklines.
     history: Vec<(f32, f32)>,
     /// Pending request from the taskbar strip's context menu.
@@ -289,6 +334,7 @@ impl Default for FluxApp {
             use_bits: false,
             show_strip: true,
             search: String::new(),
+            quick_limit: None,
             history: Vec::new(),
             strip_action,
             strip_placed: false,
@@ -574,10 +620,13 @@ impl FluxApp {
                     let tex = self.app_icon(ui.ctx(), &app.exe_path);
                     ui.horizontal(|ui| {
                         Self::icon_slot(ui, &tex);
-                        name_resp = Some(ui.add_sized(
-                            [128.0, 18.0],
-                            egui::Label::new(&app.name).sense(egui::Sense::click()),
-                        ));
+                        name_resp = Some(
+                            ui.add_sized(
+                                [128.0, 18.0],
+                                egui::Label::new(&app.name).sense(egui::Sense::click()),
+                            )
+                            .on_hover_text("Click to set this app's limit instantly"),
+                        );
                         let w = 150.0 * app.connections as f32 / peak as f32;
                         let (rect, _) = ui.allocate_exact_size(Vec2::new(160.0, 9.0), egui::Sense::hover());
                         ui.painter().rect_filled(rect, 4.0, CARD_INNER);
@@ -587,7 +636,11 @@ impl FluxApp {
                         ui.label(RichText::new(format!("{} conn", app.connections)).color(MUTED).size(11.0));
                     });
                     if let Some(resp) = &name_resp {
-                        app_context_menu(resp, &app, &mut self.rules, &self.fw_result);
+                        app_context_menu(resp, &app, &mut self.rules, &self.fw_result, &mut self.quick_limit);
+                        if resp.clicked() {
+                            let cur = self.rules.get_or_default(&app.exe_path, &app.name);
+                            self.quick_limit = Some(QuickLimit::from_rule(&cur));
+                        }
                     }
                     ui.add_space(3.0);
                 }
@@ -709,10 +762,13 @@ impl FluxApp {
                     ui.push_id(&app.exe_path, |ui| {
                     ui.horizontal(|ui| {
                         Self::icon_slot(ui, &tex);
-                        name_resp = Some(ui.add_sized(
-                            [214.0, 20.0],
-                            egui::Label::new(&app.name).sense(egui::Sense::click()),
-                        ));
+                        name_resp = Some(
+                            ui.add_sized(
+                                [214.0, 20.0],
+                                egui::Label::new(&app.name).sense(egui::Sense::click()),
+                            )
+                            .on_hover_text("Click to set this app's limit instantly"),
+                        );
                         ui.add_sized([90.0, 20.0], egui::Label::new(RichText::new("Active").color(GREEN)));
                         ui.add_sized([90.0, 20.0], egui::Label::new(format!("{} conn", app.connections)));
                         // limit dropdowns (KB/s presets)
@@ -753,7 +809,11 @@ impl FluxApp {
                         }
                     }
                     if let Some(resp) = &name_resp {
-                        app_context_menu(resp, &app, &mut self.rules, &self.fw_result);
+                        app_context_menu(resp, &app, &mut self.rules, &self.fw_result, &mut self.quick_limit);
+                        if resp.clicked() {
+                            let cur = self.rules.get_or_default(&app.exe_path, &app.name);
+                            self.quick_limit = Some(QuickLimit::from_rule(&cur));
+                        }
                     }
                     if row_idx + 1 < row_count {
                         ui.add_space(3.0);
@@ -771,10 +831,71 @@ impl FluxApp {
     }
 
 
+    /// The quick-limit popup, anchored to the window's bottom
+    /// right: edit one application's limits in place and apply
+    /// them instantly (saved to the rules store; a block change
+    /// also queues the firewall apply) without leaving the page.
+    fn quick_limit_window(&mut self, ctx: &egui::Context) {
+        let Some(mut q) = self.quick_limit.take() else { return };
+        let mut open = true;
+        let mut apply = false;
+        let mut cancel = false;
+        egui::Window::new(format!("Quick limit - {}", q.name))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(268.0)
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-14.0, -14.0))
+            .show(ctx, |ui| {
+                for (label, text) in [
+                    ("Download limit", &mut q.down_text),
+                    ("Upload limit", &mut q.up_text),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.add_sized([104.0, 20.0], egui::Label::new(label));
+                        ui.add(egui::TextEdit::singleline(text).desired_width(82.0));
+                        if ui.button("Unlimited").clicked() {
+                            *text = "Unlimited".to_string();
+                        }
+                    });
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Type any value - e.g. 750 KB/s or 2 MB/s - or press Unlimited.")
+                        .color(MUTED)
+                        .size(10.5),
+                );
+                ui.add_space(6.0);
+                ui.checkbox(&mut q.blocked, "Block internet");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.add_sized([86.0, 24.0], egui::Button::new("Apply")).clicked() {
+                        apply = true;
+                    }
+                    if ui.add_sized([86.0, 24.0], egui::Button::new("Cancel")).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if apply {
+            let mut rule = self.rules.get_or_default(&q.exe_path, &q.name);
+            let prev_blocked = rule.blocked;
+            rule.limit_down_kbps = parse_limit_kbps(&q.down_text);
+            rule.limit_up_kbps = parse_limit_kbps(&q.up_text);
+            rule.blocked = q.blocked;
+            self.rules.set(rule);
+            if q.blocked != prev_blocked {
+                queue_firewall(&self.fw_result, &q.exe_path, &q.name, q.blocked);
+            }
+        } else if open && !cancel {
+            self.quick_limit = Some(q);
+        }
+    }
+
     /// Applications page: the full table on its own page.
     fn applications_page(&mut self, ui: &mut egui::Ui) {
         ui.label(
-            RichText::new("Every application with active connections. Right-click a row for Open file location, Properties, Copy path and Block.")
+            RichText::new("Every application with active connections. Click an app's name to set its limit instantly; right-click a row for Open file location, Properties, Copy path and Block.")
                 .color(MUTED)
                 .size(12.0),
         );
@@ -980,12 +1101,18 @@ fn app_context_menu(
     app: &AppTraffic,
     rules: &mut RulesStore,
     fw_result: &Arc<Mutex<Option<(String, bool)>>>,
+    quick: &mut Option<QuickLimit>,
 ) {
     let mut rule = rules.get_or_default(&app.exe_path, &app.name);
     let blocked = rule.blocked;
     let exe = app.exe_path.clone();
     resp.context_menu(|ui| {
         ui.set_min_width(190.0);
+        if ui.button("Set limit...").clicked() {
+            *quick = Some(QuickLimit::from_rule(&rule));
+            ui.close_menu();
+        }
+        ui.separator();
         if ui
             .add_enabled(
                 fluxlimiter::shell_actions::AVAILABLE,
@@ -1044,6 +1171,7 @@ impl eframe::App for FluxApp {
             }
         }
         self.taskbar_strip(ctx);
+        self.quick_limit_window(ctx);
 
         // Load the real app icon as a texture once (same RGBA bytes
         // as the window icon); the sidebar shows it instead of a
