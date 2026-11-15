@@ -1,0 +1,1254 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! FluxLimiter - entirely-Rust edition.
+//!
+//! Layout follows the approved dashboard design: dark sidebar, four
+//! stat cards, Top Applications, 7-day stacked chart, Active
+//! Applications table with per-app limit dropdowns. Plus the
+//! TrafficMonitor-style taskbar speed strip (plain text, no themes).
+//! Speeds and limits are KB/s by the user's decision (settings can
+//! switch the speed display to bits).
+//!
+//! Design language: one card style (fill + 1px border + 12px
+//! rounding), small muted labels over large values, real sparklines
+//! from the measured 1-second samples, an honest amber banner while
+//! limits are stored-but-not-enforced, and ASCII-only text (egui's
+//! default font has no arrows/emoji glyphs).
+
+use eframe::egui;
+use egui::{Color32, RichText, Stroke, Vec2};
+use fluxlimiter::format::{format_bytes, format_speed, limit_label, parse_limit_kbps, LIMIT_PRESETS_KBPS};
+use fluxlimiter::monitor::{AppTraffic, NetworkMonitor, Snapshot};
+use fluxlimiter::rules::{Rule, RulesStore};
+use fluxlimiter::stats::StatsStore;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+mod taskbar_dock;
+
+/// Decode base85 text (the project's sync channel carries text
+/// only, so binary assets travel as base85).
+fn b85_decode(text: &str) -> Vec<u8> {
+    // Python base64.b85 alphabet (index = digit value).
+    const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
+    let mut rev = [u8::MAX; 256];
+    for (i, &c) in ALPHABET.iter().enumerate() {
+        rev[c as usize] = i as u8;
+    }
+    let digits: Vec<u8> = text
+        .bytes()
+        .filter_map(|b| match rev[b as usize] {
+            u8::MAX => None,
+            v => Some(v),
+        })
+        .collect();
+    let mut out = Vec::with_capacity(digits.len() * 4 / 5 + 4);
+    for chunk in digits.chunks(5) {
+        let mut acc: u64 = 0;
+        for &d in chunk {
+            acc = acc * 85 + d as u64;
+        }
+        let nbytes = if chunk.len() == 5 {
+            4
+        } else {
+            for _ in chunk.len()..5 {
+                acc = acc * 85 + 84;
+            }
+            chunk.len() - 1
+        };
+        let be = (acc as u32).to_be_bytes();
+        out.extend_from_slice(&be[..nbytes]);
+    }
+    out
+}
+
+/// The application icon: the blue bars mark from the project's
+/// reference design, stored as 64x64 RGBA in base85.
+fn app_icon() -> egui::IconData {
+    let rgba = b85_decode(include_str!("../assets/icon_rgba.b85"));
+    if rgba.len() == 64 * 64 * 4 {
+        egui::IconData { rgba, width: 64, height: 64 }
+    } else {
+        egui::IconData::default()
+    }
+}
+
+/// The sidebar's main pages.
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Dashboard,
+    Applications,
+    Rules,
+    Monthly,
+    Statistics,
+}
+
+impl Page {
+    fn title(self) -> &'static str {
+        match self {
+            Page::Dashboard => "Dashboard",
+            Page::Applications => "Applications",
+            Page::Rules => "Rules",
+            Page::Monthly => "Monthly Usage",
+            Page::Statistics => "Statistics",
+        }
+    }
+
+    fn subtitle(self) -> &'static str {
+        match self {
+            Page::Dashboard => "Overview of your network usage and active applications",
+            Page::Applications => "Every application with active connections, and its rule",
+            Page::Rules => "Saved limits and blocks - one rule per executable",
+            Page::Monthly => "Day-by-day totals for the current month",
+            Page::Statistics => "Totals across everything FluxLimiter has recorded",
+        }
+    }
+}
+
+/// Sidebar navigation colors: a quiet tinted pill for the
+/// current page (not a loud solid block), a fainter one on
+/// hover, and a blue accent bar on the pill's left edge.
+const NAV_SEL: Color32 = Color32::from_rgb(23, 50, 74);
+const NAV_HOV: Color32 = Color32::from_rgb(17, 37, 55);
+const NAV_TEXT: Color32 = Color32::from_rgb(196, 213, 226);
+
+/// Tiny hand-drawn navigation icons (16px box), one per page,
+/// drawn with the painter so they render identically
+/// everywhere - no dependence on symbol fonts.
+fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: Color32) {
+    let (x, y) = (rect.min.x, rect.min.y);
+    match page {
+        Page::Dashboard => {
+            // 2x2 grid of rounded squares.
+            for (dx, dy) in [(0.0, 0.0), (9.0, 0.0), (0.0, 9.0), (9.0, 9.0)] {
+                painter.rect_filled(
+                    egui::Rect::from_min_size(egui::pos2(x + dx, y + dy), Vec2::splat(6.5)),
+                    1.8,
+                    color,
+                );
+            }
+        }
+        Page::Applications => {
+            // Three list rows: dot + line.
+            for i in 0..3 {
+                let cy = y + 2.5 + i as f32 * 5.5;
+                painter.circle_filled(egui::pos2(x + 1.8, cy), 1.7, color);
+                painter.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(x + 6.0, cy - 1.1),
+                        egui::pos2(x + 15.5, cy + 1.1),
+                    ),
+                    1.0,
+                    color,
+                );
+            }
+        }
+        Page::Rules => {
+            // Two slider tracks with knobs at different spots.
+            for (i, knob_x) in [(0, 10.5), (1, 5.0)] {
+                let cy = y + 4.5 + i as f32 * 7.0;
+                painter.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(x + 0.5, cy - 1.0),
+                        egui::pos2(x + 15.5, cy + 1.0),
+                    ),
+                    1.0,
+                    color,
+                );
+                painter.circle_filled(egui::pos2(x + knob_x, cy), 2.6, color);
+            }
+        }
+        Page::Monthly => {
+            // Calendar: outline, header strip, two binder dots.
+            let r = egui::Rect::from_min_max(egui::pos2(x + 1.0, y + 2.0), egui::pos2(x + 15.0, y + 15.0));
+            painter.rect_stroke(r, 2.0, Stroke::new(1.4_f32, color));
+            painter.rect_filled(
+                egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, r.min.y + 4.0)),
+                1.0,
+                color,
+            );
+            for dx in [3.5, 12.5] {
+                painter.circle_filled(egui::pos2(x + dx, y + 1.8), 1.3, color);
+            }
+        }
+        Page::Statistics => {
+            // Three ascending bars.
+            for (i, h) in [5.0_f32, 9.0, 13.5].iter().enumerate() {
+                let bx = x + 1.0 + i as f32 * 5.2;
+                painter.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(bx, y + 15.0 - h),
+                        egui::pos2(bx + 3.6, y + 15.0),
+                    ),
+                    1.0,
+                    color,
+                );
+            }
+        }
+    }
+}
+
+/// Actions the taskbar strip's context menu can request; the main
+/// window drains this once per frame.
+#[derive(Clone, Copy, PartialEq)]
+enum StripAction {
+    FocusMain,
+    ToggleBits,
+    HideStrip,
+    Exit,
+}
+
+const BG: Color32 = Color32::from_rgb(10, 22, 34);
+const SIDEBAR_BG: Color32 = Color32::from_rgb(12, 26, 41);
+const CARD: Color32 = Color32::from_rgb(16, 32, 47);
+const CARD_INNER: Color32 = Color32::from_rgb(21, 40, 58);
+const BORDER: Color32 = Color32::from_rgb(27, 52, 72);
+const ROW_LINE: Color32 = Color32::from_rgb(23, 44, 62);
+const MUTED: Color32 = Color32::from_rgb(138, 160, 179);
+const TEXT: Color32 = Color32::from_rgb(226, 238, 246);
+const GREEN: Color32 = Color32::from_rgb(34, 197, 94);
+const BLUE: Color32 = Color32::from_rgb(59, 130, 246);
+const AMBER: Color32 = Color32::from_rgb(245, 178, 66);
+const AMBER_BG: Color32 = Color32::from_rgb(46, 36, 16);
+const RED: Color32 = Color32::from_rgb(248, 113, 113);
+const MONTHLY_QUOTA_GB: u64 = 200;
+const HISTORY_LEN: usize = 40;
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1240.0, 800.0])
+            .with_min_inner_size([980.0, 640.0])
+            .with_icon(app_icon())
+            .with_title("FluxLimiter"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "FluxLimiter",
+        options,
+        Box::new(|cc| {
+            let mut visuals = egui::Visuals::dark();
+            visuals.panel_fill = BG;
+            visuals.window_fill = BG;
+            cc.egui_ctx.set_visuals(visuals);
+            Ok(Box::new(FluxApp::default()))
+        }),
+    )
+}
+
+struct FluxApp {
+    monitor: NetworkMonitor,
+    stats: StatsStore,
+    rules: RulesStore,
+    snap: Snapshot,
+    last_poll: Instant,
+    use_bits: bool,
+    show_strip: bool,
+    search: String,
+    /// Rolling per-second (down, up) samples for the card sparklines.
+    history: Vec<(f32, f32)>,
+    /// Pending request from the taskbar strip's context menu.
+    strip_action: Arc<Mutex<Option<StripAction>>>,
+    /// Whether the strip has been given its initial position
+    /// (bottom-right, next to the tray) yet.
+    strip_placed: bool,
+    /// TrafficMonitor-style taskbar dock (Windows only).
+    #[cfg(windows)]
+    dock: Option<Arc<taskbar_dock::DockShared>>,
+    /// Latest firewall-apply result from a worker thread:
+    /// (message, is_error). Shown under the banner.
+    fw_result: Arc<Mutex<Option<(String, bool)>>>,
+    fw_note: Option<(String, bool)>,
+    /// Currently shown sidebar page.
+    page: Page,
+    /// The real app icon as a GPU texture for the sidebar logo,
+    /// loaded once from the same RGBA bytes as the window icon.
+    logo: Option<egui::TextureHandle>,
+    /// Per-executable icon textures (Explorer's icon for each
+    /// app), loaded lazily and cached; `None` = no icon found.
+    icon_cache: std::collections::HashMap<String, Option<egui::TextureHandle>>,
+}
+
+impl Default for FluxApp {
+    fn default() -> Self {
+        let mut monitor = NetworkMonitor::new();
+        let snap = monitor.poll();
+        let strip_action = Arc::new(Mutex::new(None));
+        #[cfg(windows)]
+        let dock = {
+            let shared = Arc::new(taskbar_dock::DockShared::new(strip_action.clone()));
+            taskbar_dock::spawn(shared.clone());
+            Some(shared)
+        };
+        Self {
+            monitor,
+            stats: StatsStore::load_default(),
+            rules: RulesStore::load_default(),
+            snap,
+            last_poll: Instant::now(),
+            use_bits: false,
+            show_strip: true,
+            search: String::new(),
+            history: Vec::new(),
+            strip_action,
+            strip_placed: false,
+            #[cfg(windows)]
+            dock,
+            fw_result: Arc::new(Mutex::new(None)),
+            fw_note: None,
+            page: Page::Dashboard,
+            logo: None,
+            icon_cache: std::collections::HashMap::new(),
+        }
+    }
+}
+
+impl FluxApp {
+    /// The cached Explorer icon texture for an executable,
+    /// loaded on first use.
+    fn app_icon(&mut self, ctx: &egui::Context, exe_path: &str) -> Option<egui::TextureHandle> {
+        if let Some(t) = self.icon_cache.get(exe_path) {
+            return t.clone();
+        }
+        let tex = fluxlimiter::app_icons::load_icon_rgba(exe_path).map(|(rgba, w, h)| {
+            let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+            ctx.load_texture(
+                format!("app-icon-{exe_path}"),
+                image,
+                egui::TextureOptions::LINEAR,
+            )
+        });
+        self.icon_cache.insert(exe_path.to_string(), tex.clone());
+        tex
+    }
+
+    /// Draw an app's icon in a fixed 18px slot (empty when the
+    /// app has no icon, so rows stay aligned).
+    fn icon_slot(ui: &mut egui::Ui, tex: &Option<egui::TextureHandle>) {
+        match tex {
+            Some(t) => {
+                ui.add(egui::Image::new((t.id(), Vec2::splat(18.0))));
+            }
+            None => {
+                ui.allocate_space(Vec2::splat(18.0));
+            }
+        }
+    }
+
+    fn poll_if_due(&mut self) {
+        if self.last_poll.elapsed() >= Duration::from_secs(1) {
+            self.snap = self.monitor.poll();
+            self.stats.add(self.snap.down_delta, self.snap.up_delta);
+            self.stats.flush();
+            self.history.push((self.snap.down_bps as f32, self.snap.up_bps as f32));
+            if self.history.len() > HISTORY_LEN {
+                self.history.remove(0);
+            }
+            self.last_poll = Instant::now();
+        }
+    }
+
+    fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) {
+        egui::Frame::none()
+            .fill(CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .rounding(12.0)
+            .inner_margin(14.0)
+            .show(ui, add);
+    }
+
+    /// Small muted card label, the design's section voice.
+    fn card_label(ui: &mut egui::Ui, text: &str, color: Color32) {
+        ui.label(RichText::new(text.to_uppercase()).color(color).size(11.0).strong());
+    }
+
+    /// Thin rounded progress bar in the card style.
+    fn progress_bar(ui: &mut egui::Ui, frac: f32, color: Color32) {
+        let w = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 7.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 3.5, CARD_INNER);
+        if frac > 0.0 {
+            let mut fill = rect;
+            fill.max.x = rect.min.x + w * frac.clamp(0.0, 1.0);
+            ui.painter().rect_filled(fill, 3.5, color);
+        }
+    }
+
+    /// Sparkline of one history component (0 = down, 1 = up).
+    fn sparkline(ui: &mut egui::Ui, history: &[(f32, f32)], idx: usize, color: Color32) {
+        let w = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 30.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 6.0, CARD_INNER);
+        if history.len() < 2 {
+            return;
+        }
+        let peak = history
+            .iter()
+            .map(|s| if idx == 0 { s.0 } else { s.1 })
+            .fold(1.0_f32, f32::max);
+        let step = rect.width() / (HISTORY_LEN - 1) as f32;
+        let start_x = rect.min.x;
+        let points: Vec<egui::Pos2> = history
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let v = if idx == 0 { s.0 } else { s.1 };
+                let y = rect.max.y - 3.0 - (v / peak) * (rect.height() - 6.0);
+                egui::pos2(start_x + step * i as f32, y)
+            })
+            .collect();
+        ui.painter().add(egui::Shape::line(points, Stroke::new(1.5_f32, color)));
+    }
+
+    /// Mirror the live numbers and toggles into the taskbar dock
+    /// (Windows). Runs every frame; the dock thread paints on its
+    /// own 500 ms timer.
+    #[cfg(windows)]
+    fn sync_dock(&self) {
+        use std::sync::atomic::Ordering;
+        let Some(dock) = &self.dock else { return };
+        let (t_down, t_up) = self.stats.today();
+        let (m_down, m_up) = self.stats.current_month();
+        if let Ok(mut s) = dock.down.lock() {
+            *s = format_speed(self.snap.down_bps, self.use_bits);
+        }
+        if let Ok(mut s) = dock.up.lock() {
+            *s = format_speed(self.snap.up_bps, self.use_bits);
+        }
+        if let Ok(mut s) = dock.hover.lock() {
+            *s = format!(
+                "Today: Down {} / Up {}\nThis month: {}",
+                format_bytes(t_down),
+                format_bytes(t_up),
+                format_bytes(m_down + m_up)
+            );
+        }
+        dock.visible.store(self.show_strip, Ordering::Relaxed);
+        dock.use_bits.store(self.use_bits, Ordering::Relaxed);
+    }
+
+    fn taskbar_strip(&mut self, ctx: &egui::Context) {
+        if !self.show_strip {
+            return;
+        }
+        // While the real taskbar dock is alive it replaces the
+        // floating strip entirely.
+        #[cfg(windows)]
+        if let Some(dock) = &self.dock {
+            if dock.active.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+        }
+        let down = format_speed(self.snap.down_bps, self.use_bits);
+        let up = format_speed(self.snap.up_bps, self.use_bits);
+        let (t_down, t_up) = self.stats.today();
+        let (m_down, m_up) = self.stats.current_month();
+        let hover_text = format!(
+            "Today: Down {} / Up {}\nThis month: {}",
+            format_bytes(t_down),
+            format_bytes(t_up),
+            format_bytes(m_down + m_up)
+        );
+        let use_bits = self.use_bits;
+        let action_slot = self.strip_action.clone();
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title("FluxLimiter speed")
+            .with_inner_size([200.0, 46.0])
+            .with_decorations(false)
+            .with_always_on_top()
+            .with_taskbar(false);
+        if !self.strip_placed {
+            // First run only: start next to the tray (bottom-right
+            // of the monitor, above the taskbar) instead of the
+            // OS default spot. After that the user can drag it
+            // wherever they like and it stays there.
+            if let Some(monitor) = ctx.input(|i| i.viewport().monitor_size) {
+                builder = builder.with_position([
+                    (monitor.x - 216.0).max(0.0),
+                    (monitor.y - 100.0).max(0.0),
+                ]);
+            }
+            self.strip_placed = true;
+        }
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("taskbar_strip"),
+            builder,
+            move |vctx, _| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::none().fill(Color32::from_rgb(11, 21, 32)))
+                    .show(vctx, |ui| {
+                        let rect = ui.max_rect();
+                        let resp = ui.interact(rect, egui::Id::new("strip_area"), egui::Sense::click());
+                        ui.label(RichText::new(format!("Down {down}")).color(GREEN).size(13.0));
+                        ui.label(RichText::new(format!("Up {up}")).color(BLUE).size(13.0));
+                        resp.clone().on_hover_text(&hover_text);
+                        resp.context_menu(|ui| {
+                            ui.set_min_width(180.0);
+                            let set = |a: StripAction| {
+                                if let Ok(mut slot) = action_slot.lock() {
+                                    *slot = Some(a);
+                                }
+                            };
+                            if ui.button("Open FluxLimiter").clicked() {
+                                set(StripAction::FocusMain);
+                                ui.close_menu();
+                            }
+                            if ui.selectable_label(use_bits, "Show speeds in bits").clicked() {
+                                set(StripAction::ToggleBits);
+                                ui.close_menu();
+                            }
+                            if ui.button("Hide speed strip").clicked() {
+                                set(StripAction::HideStrip);
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            if ui.button("Exit FluxLimiter").clicked() {
+                                set(StripAction::Exit);
+                                ui.close_menu();
+                            }
+                        });
+                    });
+                if vctx.input(|i| i.viewport().close_requested()) {
+                    // strip is controlled from the main window checkbox
+                }
+            },
+        );
+    }
+    fn dashboard_body(&mut self, ui: &mut egui::Ui) {
+        // ---- stat cards ----
+        let (d_down, d_up) = self.stats.today();
+        let (m_down, m_up) = self.stats.current_month();
+        let month_total = m_down + m_up;
+        let quota = MONTHLY_QUOTA_GB * 1024 * 1024 * 1024;
+        let month_frac = month_total as f32 / quota as f32;
+        ui.columns(4, |cols| {
+            Self::card(&mut cols[0], |ui| {
+                ui.set_min_height(118.0);
+                Self::card_label(ui, "Download", GREEN);
+                ui.label(RichText::new(format_speed(self.snap.down_bps, self.use_bits)).size(21.0).strong().color(TEXT));
+                ui.add_space(4.0);
+                Self::sparkline(ui, &self.history, 0, GREEN);
+            });
+            Self::card(&mut cols[1], |ui| {
+                ui.set_min_height(118.0);
+                Self::card_label(ui, "Upload", BLUE);
+                ui.label(RichText::new(format_speed(self.snap.up_bps, self.use_bits)).size(21.0).strong().color(TEXT));
+                ui.add_space(4.0);
+                Self::sparkline(ui, &self.history, 1, BLUE);
+            });
+            Self::card(&mut cols[2], |ui| {
+                ui.set_min_height(118.0);
+                Self::card_label(ui, "Daily Usage", MUTED);
+                ui.label(RichText::new(format_bytes(d_down + d_up)).size(21.0).strong().color(TEXT));
+                ui.label(RichText::new(format!("Down {}   Up {}", format_bytes(d_down), format_bytes(d_up))).color(MUTED).size(11.0));
+                ui.add_space(6.0);
+                Self::progress_bar(ui, (d_down + d_up) as f32 / quota as f32, BLUE);
+                ui.label(RichText::new("Share of the monthly quota").color(MUTED).size(10.0));
+            });
+            Self::card(&mut cols[3], |ui| {
+                ui.set_min_height(118.0);
+                Self::card_label(ui, "Monthly Usage", MUTED);
+                ui.label(RichText::new(format!("{} / {} GB", format_bytes(month_total), MONTHLY_QUOTA_GB)).size(21.0).strong().color(TEXT));
+                ui.add_space(2.0);
+                let bar_color = if month_frac >= 0.9 { RED } else if month_frac >= 0.7 { AMBER } else { GREEN };
+                Self::progress_bar(ui, month_frac, bar_color);
+                ui.label(RichText::new(format!("{:.0}% of monthly quota", month_frac * 100.0)).color(MUTED).size(11.0));
+            });
+        });
+        ui.add_space(12.0);
+
+        // ---- middle row ----
+        ui.columns(2, |cols| {
+            Self::card(&mut cols[0], |ui| {
+                ui.set_min_height(196.0);
+                ui.label(RichText::new("Top Applications").size(14.0).strong().color(TEXT));
+                ui.label(RichText::new("Ranked by active connections").color(MUTED).size(11.0));
+                ui.add_space(8.0);
+                let top: Vec<AppTraffic> = self.snap.apps.iter().take(5).cloned().collect();
+                if top.is_empty() {
+                    ui.label(RichText::new("No active connections right now.").color(MUTED));
+                }
+                let peak = top.iter().map(|a| a.connections).max().unwrap_or(1).max(1);
+                for app in top {
+                    let mut name_resp: Option<egui::Response> = None;
+                    let tex = self.app_icon(ui.ctx(), &app.exe_path);
+                    ui.horizontal(|ui| {
+                        Self::icon_slot(ui, &tex);
+                        name_resp = Some(ui.add_sized(
+                            [128.0, 18.0],
+                            egui::Label::new(&app.name).sense(egui::Sense::click()),
+                        ));
+                        let w = 150.0 * app.connections as f32 / peak as f32;
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(160.0, 9.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 4.0, CARD_INNER);
+                        let mut fill = rect;
+                        fill.max.x = rect.min.x + w.max(6.0);
+                        ui.painter().rect_filled(fill, 4.0, GREEN);
+                        ui.label(RichText::new(format!("{} conn", app.connections)).color(MUTED).size(11.0));
+                    });
+                    if let Some(resp) = &name_resp {
+                        app_context_menu(resp, &app, &mut self.rules, &self.fw_result);
+                    }
+                    ui.add_space(3.0);
+                }
+            });
+            Self::card(&mut cols[1], |ui| {
+                ui.set_min_height(196.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Usage - Last 7 Days").size(14.0).strong().color(TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new("Upload").color(BLUE).strong().size(11.0));
+                        ui.label(RichText::new("Download").color(GREEN).strong().size(11.0));
+                    });
+                });
+                ui.add_space(6.0);
+                let days = self.stats.last_days(7);
+                let peak = days.iter().map(|(_, r, s)| r + s).max().unwrap_or(1).max(1) as f32;
+                let (peak_date, peak_down, peak_up) = days
+                    .iter()
+                    .max_by_key(|(_, r, s)| r + s)
+                    .map(|(d, r, s)| (d.clone(), *r, *s))
+                    .unwrap_or_default();
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 138.0), egui::Sense::hover());
+                let slot = rect.width() / days.len() as f32;
+                // baseline
+                ui.painter().line_segment(
+                    [egui::pos2(rect.min.x, rect.max.y - 18.0), egui::pos2(rect.max.x, rect.max.y - 18.0)],
+                    Stroke::new(1.0_f32, ROW_LINE),
+                );
+                for (i, (date, r, s)) in days.iter().enumerate() {
+                    let total_h = (*r + *s) as f32 / peak * 106.0;
+                    let down_h = *r as f32 / peak * 106.0;
+                    let cx = rect.min.x + slot * i as f32 + slot / 2.0;
+                    let bw = (slot * 0.5).min(42.0);
+                    let base = rect.max.y - 18.0;
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_max(
+                            egui::pos2(cx - bw / 2.0, base - down_h),
+                            egui::pos2(cx + bw / 2.0, base),
+                        ),
+                        3.0, GREEN);
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_max(
+                            egui::pos2(cx - bw / 2.0, base - total_h),
+                            egui::pos2(cx + bw / 2.0, base - down_h),
+                        ),
+                        3.0, BLUE);
+                    ui.painter().text(
+                        egui::pos2(cx, base + 3.0),
+                        egui::Align2::CENTER_TOP,
+                        &date[5..],
+                        egui::FontId::proportional(10.0),
+                        MUTED);
+                }
+                ui.label(
+                    RichText::new(format!(
+                        "Peak day {}: {} down / {} up",
+                        &peak_date[5..],
+                        format_bytes(peak_down),
+                        format_bytes(peak_up)
+                    ))
+                    .color(MUTED)
+                    .size(11.0),
+                );
+            });
+        });
+        ui.add_space(12.0);
+
+        self.apps_table_card(ui);
+    }
+
+    /// The Active Applications card (search + table), shared by
+    /// the Dashboard and the Applications page.
+    fn apps_table_card(&mut self, ui: &mut egui::Ui) {
+        // ---- active applications table ----
+        Self::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Active Applications").size(15.0).strong().color(TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search applications...").desired_width(220.0));
+                });
+            });
+            ui.add_space(8.0);
+            // column headers
+            ui.horizontal(|ui| {
+                ui.add_sized([240.0, 16.0], egui::Label::new(RichText::new("APPLICATION").color(MUTED).size(10.0).strong()));
+                ui.add_sized([90.0, 16.0], egui::Label::new(RichText::new("STATUS").color(MUTED).size(10.0).strong()));
+                ui.add_sized([90.0, 16.0], egui::Label::new(RichText::new("CONNECTIONS").color(MUTED).size(10.0).strong()));
+                ui.add_sized([218.0, 16.0], egui::Label::new(RichText::new("LIMIT DOWN / UP (KB/s)").color(MUTED).size(10.0).strong()));
+                ui.add_sized([52.0, 16.0], egui::Label::new(RichText::new("RULE").color(MUTED).size(10.0).strong()));
+                ui.add_sized([64.0, 16.0], egui::Label::new(RichText::new("ACTION").color(MUTED).size(10.0).strong()));
+            });
+            let header_bottom = ui.cursor().min.y;
+            let full = ui.available_rect_before_wrap();
+            ui.painter().line_segment(
+                [egui::pos2(full.min.x, header_bottom + 2.0), egui::pos2(full.max.x, header_bottom + 2.0)],
+                Stroke::new(1.0_f32, ROW_LINE),
+            );
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let query = self.search.to_lowercase();
+                let apps: Vec<_> = self.snap.apps.iter()
+                    .filter(|a| query.is_empty() || a.name.to_lowercase().contains(&query))
+                    .cloned()
+                    .collect();
+                if apps.is_empty() {
+                    ui.label(RichText::new("No applications with active connections.").color(MUTED));
+                }
+                let row_count = apps.len();
+                for (row_idx, app) in apps.into_iter().enumerate() {
+                    let mut rule: Rule = self.rules.get_or_default(&app.exe_path, &app.name);
+                    let prev_blocked = rule.blocked;
+                    let mut changed = false;
+                    let mut name_resp: Option<egui::Response> = None;
+                    // Stable per-row id scope: without it, egui's
+                    // auto ids in a loop can collide/shift as the
+                    // app list changes, and a click can land on
+                    // the wrong row (or several).
+                    let tex = self.app_icon(ui.ctx(), &app.exe_path);
+                    ui.push_id(&app.exe_path, |ui| {
+                    ui.horizontal(|ui| {
+                        Self::icon_slot(ui, &tex);
+                        name_resp = Some(ui.add_sized(
+                            [214.0, 20.0],
+                            egui::Label::new(&app.name).sense(egui::Sense::click()),
+                        ));
+                        ui.add_sized([90.0, 20.0], egui::Label::new(RichText::new("Active").color(GREEN)));
+                        ui.add_sized([90.0, 20.0], egui::Label::new(format!("{} conn", app.connections)));
+                        // limit dropdowns (KB/s presets)
+                        for is_down in [true, false] {
+                            let current = if is_down { rule.limit_down_kbps } else { rule.limit_up_kbps };
+                            let mut label = limit_label(current);
+                            egui::ComboBox::from_id_salt(format!("lim-{}-{is_down}", app.exe_path))
+                                .selected_text(label.clone())
+                                .width(105.0)
+                                .show_ui(ui, |ui| {
+                                    for preset in LIMIT_PRESETS_KBPS {
+                                        if ui.selectable_value(&mut label, preset.to_string(), preset).changed() {
+                                            let v = parse_limit_kbps(&label);
+                                            if is_down { rule.limit_down_kbps = v; } else { rule.limit_up_kbps = v; }
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                        }
+                        ui.add_sized([52.0, 20.0], egui::Label::new(if rule.blocked {
+                            RichText::new("Block").color(RED)
+                        } else if rule.has_limit() {
+                            RichText::new("Limit")
+                        } else {
+                            RichText::new("-").color(MUTED)
+                        }));
+                        if ui.add_sized([64.0, 22.0], egui::Button::new(if rule.blocked { "Unblock" } else { "Block" })).clicked() {
+                            rule.blocked = !rule.blocked;
+                            changed = true;
+                        }
+                    });
+                    });
+                    if changed {
+                        let now_blocked = rule.blocked;
+                        self.rules.set(rule);
+                        if now_blocked != prev_blocked {
+                            queue_firewall(&self.fw_result, &app.exe_path, &app.name, now_blocked);
+                        }
+                    }
+                    if let Some(resp) = &name_resp {
+                        app_context_menu(resp, &app, &mut self.rules, &self.fw_result);
+                    }
+                    if row_idx + 1 < row_count {
+                        ui.add_space(3.0);
+                        let r = ui.available_rect_before_wrap();
+                        let y = ui.cursor().min.y;
+                        ui.painter().line_segment(
+                            [egui::pos2(r.min.x, y), egui::pos2(r.max.x, y)],
+                            Stroke::new(1.0_f32, ROW_LINE),
+                        );
+                        ui.add_space(3.0);
+                    }
+                }
+            });
+        });
+    }
+
+
+    /// Applications page: the full table on its own page.
+    fn applications_page(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new("Every application with active connections. Right-click a row for Open file location, Properties, Copy path and Block.")
+                .color(MUTED)
+                .size(12.0),
+        );
+        ui.add_space(10.0);
+        self.apps_table_card(ui);
+    }
+
+    /// Rules page: every saved rule, with block toggles and delete.
+    fn rules_page(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new("Saved rules - one per executable, shared by all its processes. Limits are saved, not enforced yet; blocking applies a Windows Firewall rule.")
+                .color(MUTED)
+                .size(12.0),
+        );
+        ui.add_space(10.0);
+        let mut rules = self.rules.all();
+        rules.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        if rules.is_empty() {
+            Self::card(ui, |ui| {
+                ui.label(RichText::new("No saved rules yet. Set a limit or a block from the Applications table and it will appear here.").color(MUTED));
+            });
+            return;
+        }
+        let mut toggle: Option<(String, String, bool)> = None;
+        let mut delete: Option<Rule> = None;
+        let count = rules.len();
+        Self::card(ui, |ui| {
+            for (i, rule) in rules.iter().enumerate() {
+                let tex = self.app_icon(ui.ctx(), &rule.exe_path);
+                ui.push_id(&rule.exe_path, |ui| {
+                ui.horizontal(|ui| {
+                    Self::icon_slot(ui, &tex);
+                    ui.add_sized([174.0, 20.0], egui::Label::new(RichText::new(&rule.name).strong().color(TEXT)));
+                    ui.add_sized([150.0, 20.0], egui::Label::new(format!("Down {} / Up {}", limit_label(rule.limit_down_kbps.clone()), limit_label(rule.limit_up_kbps.clone()))));
+                    if rule.blocked {
+                        ui.add_sized([70.0, 20.0], egui::Label::new(RichText::new("Blocked").color(RED)));
+                    } else if rule.has_limit() {
+                        ui.add_sized([70.0, 20.0], egui::Label::new(RichText::new("Limited").color(AMBER)));
+                    } else {
+                        ui.add_sized([70.0, 20.0], egui::Label::new("-"));
+                    }
+                    if ui.add_sized([64.0, 22.0], egui::Button::new(if rule.blocked { "Unblock" } else { "Block" })).clicked() {
+                        toggle = Some((rule.exe_path.clone(), rule.name.clone(), !rule.blocked));
+                    }
+                    if ui.add_sized([58.0, 22.0], egui::Button::new("Delete")).clicked() {
+                        delete = Some(rule.clone());
+                    }
+                });
+                });
+                ui.label(RichText::new(&rule.exe_path).color(MUTED).size(10.5));
+                if i + 1 < count {
+                    ui.add_space(3.0);
+                    let r = ui.available_rect_before_wrap();
+                    let y = ui.cursor().min.y;
+                    ui.painter().line_segment([egui::pos2(r.min.x, y), egui::pos2(r.max.x, y)], Stroke::new(1.0_f32, ROW_LINE));
+                    ui.add_space(3.0);
+                }
+            }
+        });
+        if let Some((exe, name, blocked)) = toggle {
+            let mut rule = self.rules.get_or_default(&exe, &name);
+            rule.blocked = blocked;
+            self.rules.set(rule);
+            queue_firewall(&self.fw_result, &exe, &name, blocked);
+        }
+        if let Some(mut rule) = delete {
+            rule.limit_down_kbps = None;
+            rule.limit_up_kbps = None;
+            rule.blocked = false;
+            self.rules.set(rule);
+        }
+    }
+
+    /// Monthly Usage page: per-day totals for the current month.
+    fn monthly_page(&mut self, ui: &mut egui::Ui) {
+        let days = self.stats.last_days(62);
+        let prefix = days.last().map(|d| d.0[..7].to_string()).unwrap_or_default();
+        let month_days: Vec<_> = days.into_iter().filter(|d| d.0.starts_with(&prefix)).collect();
+        let (md, mu) = self.stats.current_month();
+        let total = md + mu;
+        let quota = MONTHLY_QUOTA_GB * 1024 * 1024 * 1024;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Month {prefix}")).color(MUTED));
+            ui.label(RichText::new(format!("Total {}", format_bytes(total))).strong().color(TEXT));
+            ui.label(RichText::new(format!("Down {} / Up {}", format_bytes(md), format_bytes(mu))).color(MUTED));
+        });
+        ui.add_space(6.0);
+        ui.add(egui::ProgressBar::new((total as f32 / quota as f32).min(1.0)).desired_width(360.0));
+        ui.label(RichText::new(format!("of the {MONTHLY_QUOTA_GB} GB monthly quota")).color(MUTED).size(11.0));
+        ui.add_space(12.0);
+        let max_day = month_days.iter().map(|d| d.1 + d.2).max().unwrap_or(1).max(1);
+        Self::card(ui, |ui| {
+            Self::card_label(ui, "Days", MUTED);
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for (date, down, up) in month_days.iter().rev() {
+                    let day_total = down + up;
+                    ui.horizontal(|ui| {
+                        ui.add_sized([86.0, 18.0], egui::Label::new(date.as_str()));
+                        let w = (ui.available_width() - 300.0).max(60.0);
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 10.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 3.0, CARD_INNER);
+                        let mut fill = rect;
+                        fill.max.x = fill.min.x + fill.width() * (day_total as f32 / max_day as f32);
+                        ui.painter().rect_filled(fill, 3.0, BLUE);
+                        ui.add_sized([96.0, 18.0], egui::Label::new(format_bytes(day_total)));
+                        ui.label(RichText::new(format!("D {} / U {}", format_bytes(*down), format_bytes(*up))).color(MUTED).size(11.0));
+                    });
+                    ui.add_space(4.0);
+                }
+            });
+        });
+    }
+
+    /// Statistics page: totals over recorded history.
+    fn statistics_page(&mut self, ui: &mut egui::Ui) {
+        let all = self.stats.last_days(3650);
+        let total_all: u64 = all.iter().map(|d| d.1 + d.2).sum();
+        let (td, tu) = self.stats.today();
+        let last7: u64 = self.stats.last_days(7).iter().map(|d| d.1 + d.2).sum();
+        let (md, mu) = self.stats.current_month();
+        ui.columns(4, |cols| {
+            for (i, (label, value)) in [
+                ("Today", td + tu),
+                ("Last 7 days", last7),
+                ("This month", md + mu),
+                ("All recorded", total_all),
+            ]
+            .iter()
+            .enumerate()
+            {
+                Self::card(&mut cols[i], |ui| {
+                    ui.set_min_height(64.0);
+                    Self::card_label(ui, label, MUTED);
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(format_bytes(*value)).size(19.0).strong().color(TEXT));
+                });
+            }
+        });
+        ui.add_space(12.0);
+        let days14 = self.stats.last_days(14);
+        let max_day = days14.iter().map(|d| d.1 + d.2).max().unwrap_or(1).max(1);
+        Self::card(ui, |ui| {
+            Self::card_label(ui, "Last 14 days", MUTED);
+            ui.add_space(6.0);
+            for (date, down, up) in days14.iter().rev() {
+                let day_total = down + up;
+                ui.horizontal(|ui| {
+                    ui.add_sized([86.0, 18.0], egui::Label::new(date.as_str()));
+                    let w = (ui.available_width() - 210.0).max(60.0);
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 10.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 3.0, CARD_INNER);
+                    let mut fill = rect;
+                    fill.max.x = fill.min.x + fill.width() * (day_total as f32 / max_day as f32);
+                    ui.painter().rect_filled(fill, 3.0, GREEN);
+                    ui.add_sized([96.0, 18.0], egui::Label::new(format_bytes(day_total)));
+                });
+                ui.add_space(4.0);
+            }
+        });
+    }
+
+}
+
+/// Queue a firewall apply for a block toggle on a worker thread
+/// (the UAC prompt must not freeze the UI thread). The outcome
+/// lands in `slot` as (message, is_error) for the banner area.
+fn queue_firewall(
+    slot: &Arc<Mutex<Option<(String, bool)>>>,
+    exe_path: &str,
+    name: &str,
+    blocked: bool,
+) {
+    let slot = slot.clone();
+    let exe = exe_path.to_string();
+    let name = name.to_string();
+    std::thread::spawn(move || {
+        let note = match fluxlimiter::firewall::set_blocked(&exe, blocked) {
+            Ok(path) => (
+                if blocked {
+                    format!("{name} blocked in Windows Firewall ({path}). Connections already open are not cut - test with a new site.")
+                } else {
+                    format!("{name} unblocked in Windows Firewall.")
+                },
+                false,
+            ),
+            Err(e) => (
+                format!("Firewall rule NOT applied for {name}: {e}. The rule itself is saved."),
+                true,
+            ),
+        };
+        if let Ok(mut s) = slot.lock() {
+            *s = Some(note);
+        }
+    });
+}
+
+/// Right-click menu for an application row (table and Top
+/// Applications alike), NetLimiter-style: jump to the file in
+/// Explorer, open its Properties sheet, copy its path, block it.
+fn app_context_menu(
+    resp: &egui::Response,
+    app: &AppTraffic,
+    rules: &mut RulesStore,
+    fw_result: &Arc<Mutex<Option<(String, bool)>>>,
+) {
+    let mut rule = rules.get_or_default(&app.exe_path, &app.name);
+    let blocked = rule.blocked;
+    let exe = app.exe_path.clone();
+    resp.context_menu(|ui| {
+        ui.set_min_width(190.0);
+        if ui
+            .add_enabled(
+                fluxlimiter::shell_actions::AVAILABLE,
+                egui::Button::new("Open file location"),
+            )
+            .clicked()
+        {
+            fluxlimiter::shell_actions::open_file_location(&exe);
+            ui.close_menu();
+        }
+        if ui
+            .add_enabled(
+                fluxlimiter::shell_actions::AVAILABLE,
+                egui::Button::new("Properties"),
+            )
+            .clicked()
+        {
+            fluxlimiter::shell_actions::file_properties(&exe);
+            ui.close_menu();
+        }
+        if ui.button("Copy path").clicked() {
+            ui.ctx().copy_text(exe.clone());
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui.button(if blocked { "Unblock" } else { "Block" }).clicked() {
+            rule.blocked = !blocked;
+            rules.set(rule.clone());
+            queue_firewall(fw_result, &app.exe_path, &app.name, !blocked);
+            ui.close_menu();
+        }
+    });
+}
+
+impl eframe::App for FluxApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_if_due();
+        ctx.request_repaint_after(Duration::from_millis(250));
+        #[cfg(windows)]
+        self.sync_dock();
+        // Pick up any finished firewall apply for the note line.
+        if let Some(note) = self.fw_result.lock().ok().and_then(|mut s| s.take()) {
+            self.fw_note = Some(note);
+        }
+        // Drain any request from the strip's right-click menu.
+        if let Some(action) = self.strip_action.lock().ok().and_then(|mut s| s.take()) {
+            match action {
+                StripAction::FocusMain => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                StripAction::ToggleBits => self.use_bits = !self.use_bits,
+                StripAction::HideStrip => self.show_strip = false,
+                StripAction::Exit => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        self.taskbar_strip(ctx);
+
+        // Load the real app icon as a texture once (same RGBA bytes
+        // as the window icon); the sidebar shows it instead of a
+        // hand-drawn copy of the mark.
+        if self.logo.is_none() {
+            let rgba = b85_decode(include_str!("../assets/icon_rgba.b85"));
+            if rgba.len() == 64 * 64 * 4 {
+                let image = egui::ColorImage::from_rgba_unmultiplied([64, 64], &rgba);
+                self.logo = Some(ctx.load_texture(
+                    "fluxlimiter-logo",
+                    image,
+                    egui::TextureOptions::default(),
+                ));
+            }
+        }
+        let logo = self.logo.clone();
+
+        // ---------- sidebar ----------
+        egui::SidePanel::left("sidebar")
+            .exact_width(208.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(SIDEBAR_BG)
+                    .inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 14.0, bottom: 0.0 }),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    // Logo mark: the project's real icon (blue tile,
+                    // three ascending white bars, from the reference
+                    // design in the repo). The drawn tile below is
+                    // only a fallback if the texture failed to load.
+                    match &logo {
+                        Some(tex) => {
+                            ui.add(egui::Image::new((tex.id(), Vec2::new(34.0, 34.0))));
+                        }
+                        None => {
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::new(34.0, 34.0), egui::Sense::hover());
+                            ui.painter().rect_filled(rect, 8.0, Color32::from_rgb(2, 124, 240));
+                            let base = rect.max.y - 7.0;
+                            for (i, h) in [8.0_f32, 13.0, 18.0].iter().enumerate() {
+                                let bx = rect.min.x + 7.0 + i as f32 * 8.0;
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(bx, base - h),
+                                        egui::pos2(bx + 5.0, base),
+                                    ),
+                                    1.5,
+                                    Color32::WHITE,
+                                );
+                            }
+                        }
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("FluxLimiter").size(16.0).strong().color(TEXT));
+                        ui.label(RichText::new("Network control").color(MUTED).size(11.0));
+                    });
+                });
+                ui.add_space(20.0);
+                Self::card_label(ui, "Menu", MUTED);
+                ui.add_space(8.0);
+                for (page, name) in [
+                    (Page::Dashboard, "Dashboard"),
+                    (Page::Applications, "Applications"),
+                    (Page::Rules, "Rules"),
+                    (Page::Monthly, "Monthly Usage"),
+                    (Page::Statistics, "Statistics"),
+                ] {
+                    let selected = self.page == page;
+                    let (rect, resp) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 37.0),
+                        egui::Sense::click(),
+                    );
+                    let painter = ui.painter();
+                    if selected {
+                        painter.rect_filled(rect, 9.0, NAV_SEL);
+                        // Accent bar on the pill's left edge.
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(
+                                egui::pos2(rect.min.x, rect.min.y + 8.0),
+                                egui::pos2(rect.min.x + 3.0, rect.max.y - 8.0),
+                            ),
+                            1.5,
+                            BLUE,
+                        );
+                    } else if resp.hovered() {
+                        painter.rect_filled(rect, 9.0, NAV_HOV);
+                    }
+                    let fg = if selected { TEXT } else { NAV_TEXT };
+                    let icon_rect = egui::Rect::from_min_size(
+                        egui::pos2(rect.min.x + 12.0, rect.center().y - 8.0),
+                        Vec2::splat(16.0),
+                    );
+                    draw_nav_icon(painter, icon_rect, page, if selected { BLUE } else { MUTED });
+                    painter.text(
+                        egui::pos2(rect.min.x + 38.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        name,
+                        egui::FontId::proportional(13.5),
+                        fg,
+                    );
+                    if resp.clicked() {
+                        self.page = page;
+                    }
+                    ui.add_space(3.0);
+                }
+                ui.add_space(16.0);
+                Self::card_label(ui, "View", MUTED);
+                ui.add_space(6.0);
+                ui.checkbox(&mut self.show_strip, RichText::new("Taskbar speed strip").color(NAV_TEXT));
+                ui.checkbox(&mut self.use_bits, RichText::new("Show speeds in bits").color(NAV_TEXT));
+
+                // Status block pinned toward the bottom of the sidebar.
+                ui.allocate_space(Vec2::new(1.0, (ui.available_height() - 118.0).max(8.0)));
+                egui::Frame::none()
+                    .fill(CARD)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .rounding(10.0)
+                    .inner_margin(10.0)
+                    .show(ui, |ui| {
+                        Self::card_label(ui, "Status", MUTED);
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Mode").color(MUTED));
+                            let (dot, _) = ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 3.5, GREEN);
+                            ui.label(RichText::new("Standalone").color(TEXT).strong());
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Enforcement").color(MUTED));
+                            let (dot, _) = ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 3.5, AMBER);
+                            ui.label(RichText::new("OFF").color(AMBER).strong());
+                        });
+                        ui.label(
+                            RichText::new("Driver engine is the next milestone.")
+                                .color(MUTED)
+                                .size(11.0),
+                        );
+                    });
+                ui.add_space(10.0);
+            });
+
+        // ---------- main column ----------
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(BG).inner_margin(18.0))
+            .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(self.page.title()).size(26.0).strong().color(TEXT));
+                    ui.label(RichText::new(self.page.subtitle()).color(MUTED));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Live pill: green dot + LIVE text.
+                    egui::Frame::none()
+                        .fill(CARD)
+                        .stroke(Stroke::new(1.0_f32, BORDER))
+                        .rounding(14.0)
+                        .inner_margin(egui::Margin::symmetric(10.0, 5.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), egui::Sense::hover());
+                                ui.painter().circle_filled(rect.center(), 4.0, GREEN);
+                                ui.label(RichText::new("LIVE").color(GREEN).size(11.0).strong());
+                                ui.label(
+                                    RichText::new(format!("{} apps active", self.snap.apps.len()))
+                                        .color(MUTED)
+                                        .size(11.0),
+                                );
+                            });
+                        });
+                });
+            });
+            ui.add_space(10.0);
+
+            // Honest enforcement banner.
+            egui::Frame::none()
+                .fill(AMBER_BG)
+                .stroke(Stroke::new(1.0_f32, AMBER))
+                .rounding(10.0)
+                .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Limits are saved, not enforced yet - the driver engine is the next milestone. Blocking applies a Windows Firewall rule; you will be asked for admin approval.")
+                            .color(AMBER)
+                            .size(12.0),
+                    );
+                });
+            if let Some((note, is_error)) = &self.fw_note {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(note)
+                        .color(if *is_error { RED } else { GREEN })
+                        .size(12.0),
+                );
+            }
+            ui.add_space(12.0);
+
+            match self.page {
+                Page::Dashboard => self.dashboard_body(ui),
+                Page::Applications => self.applications_page(ui),
+                Page::Rules => self.rules_page(ui),
+                Page::Monthly => self.monthly_page(ui),
+                Page::Statistics => self.statistics_page(ui),
+            }
+        });
+    }
+}
