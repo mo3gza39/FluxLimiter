@@ -15,6 +15,17 @@
 //! The final engine will live in the service; this probe runs
 //! in the GUI binary only because the CI artifact already
 //! ships it (no workflow change needed).
+//!
+//! Findings from run 1 (2026-11-16) + the provider manifest:
+//! the data events are TCP 10 (sent) / 11 (received) for
+//! IPv4, 26 / 27 for IPv6, UDP 42 / 43 (IPv4) and 58 / 59
+//! (IPv6); each carries a `size` property with the byte
+//! count. Attribution must use the PAYLOAD `PID` property,
+//! not the header ProcessId: receives complete in System
+//! context (header pid 4, payload PID = the real app).
+//! Run 1 decoded everything correctly but contained no bulk
+//! transfer (the test download never completed inside the
+//! window), so run 2 adds explicit per-PID data totals.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -58,6 +69,13 @@ struct EventAgg {
 /// (pid, event id, opcode) -> aggregate.
 type AggMap = HashMap<(u32, u16, u8), EventAgg>;
 
+/// Per-PID byte totals from the data events only:
+/// pid -> (down, up), summed from the `size` property.
+fn data_totals() -> &'static Mutex<HashMap<u32, (u64, u64)>> {
+    static TOTALS: OnceLock<Mutex<HashMap<u32, (u64, u64)>>> = OnceLock::new();
+    TOTALS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn agg() -> &'static Mutex<AggMap> {
     static AGG: OnceLock<Mutex<AggMap>> = OnceLock::new();
     AGG.get_or_init(|| Mutex::new(HashMap::new()))
@@ -70,9 +88,9 @@ struct PropDef {
     intype: u16,
 }
 
-/// (event id, opcode) -> property schema.
-fn schemas() -> &'static Mutex<HashMap<(u16, u8), Vec<PropDef>>> {
-    static SCHEMAS: OnceLock<Mutex<HashMap<(u16, u8), Vec<PropDef>>>> = OnceLock::new();
+/// (event id, opcode, version) -> property schema.
+fn schemas() -> &'static Mutex<HashMap<(u16, u8, u8), Vec<PropDef>>> {
+    static SCHEMAS: OnceLock<Mutex<HashMap<(u16, u8, u8), Vec<PropDef>>>> = OnceLock::new();
     SCHEMAS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -109,7 +127,7 @@ fn is_numeric_intype(t: u16) -> bool {
 
 unsafe fn schema_for(record: *mut EVENT_RECORD) -> Option<Vec<PropDef>> {
     let descriptor = (*record).EventHeader.EventDescriptor;
-    let key = (descriptor.Id, descriptor.Opcode);
+    let key = (descriptor.Id, descriptor.Opcode, descriptor.Version);
     if let Some(cached) = schemas().lock().unwrap().get(&key) {
         return Some(cached.clone());
     }
@@ -178,8 +196,7 @@ unsafe extern "system" fn on_event(record: *mut EVENT_RECORD) {
         return;
     }
     let header = &(*record).EventHeader;
-    let (pid, id, opcode) = (
-        header.ProcessId,
+    let (id, opcode) = (
         header.EventDescriptor.Id,
         header.EventDescriptor.Opcode,
     );
@@ -193,6 +210,24 @@ unsafe extern "system" fn on_event(record: *mut EVENT_RECORD) {
             if let Some(v) = prop_u64(record, def) {
                 sums.push((def.name.clone(), v));
             }
+        }
+    }
+    // Attribution: the payload PID property names the owning
+    // process; the header ProcessId is only the completing
+    // context (receives complete under pid 4 / System).
+    let pid = sums
+        .iter()
+        .find(|(name, _)| name == "PID")
+        .map(|(_, v)| *v as u32)
+        .unwrap_or(header.ProcessId);
+    if let Some((_, size)) = sums.iter().find(|(name, _)| name == "size") {
+        let size = *size;
+        let mut totals = data_totals().lock().unwrap();
+        let entry = totals.entry(pid).or_insert((0, 0));
+        match id {
+            11 | 27 | 43 | 59 => entry.0 += size, // received
+            10 | 26 | 42 | 58 => entry.1 += size, // sent
+            _ => {}
         }
     }
     let mut map = agg().lock().unwrap();
@@ -248,11 +283,29 @@ fn proc_name(pid: u32, cache: &mut HashMap<u32, String>) -> String {
 
 fn dump(elapsed: Duration, name_cache: &mut HashMap<u32, String>) {
     let snapshot = agg().lock().unwrap().clone();
+    let totals = data_totals().lock().unwrap().clone();
     let mut lines = vec![format!(
+        "=== t+{}s — DATA TOTALS from data events (size sums) ===",
+        elapsed.as_secs()
+    )];
+    let (mut all_down, mut all_up) = (0u64, 0u64);
+    let mut total_pids: Vec<u32> = totals.keys().copied().collect();
+    total_pids.sort_unstable();
+    for pid in &total_pids {
+        let (down, up) = totals[pid];
+        all_down += down;
+        all_up += up;
+        lines.push(format!(
+            "  pid {pid} ({}) DOWN {down} bytes / UP {up} bytes",
+            proc_name(*pid, name_cache)
+        ));
+    }
+    lines.push(format!("  ALL PIDS: DOWN {all_down} / UP {all_up}"));
+    lines.push(format!(
         "=== t+{}s — {} (pid,event) series ===",
         elapsed.as_secs(),
         snapshot.len()
-    )];
+    ));
     let mut pids: Vec<u32> = snapshot.keys().map(|k| k.0).collect();
     pids.sort_unstable();
     pids.dedup();
@@ -267,7 +320,6 @@ fn dump(elapsed: Duration, name_cache: &mut HashMap<u32, String>) {
             props.sort_by(|a, b| b.1.cmp(a.1));
             let prop_text: Vec<String> = props
                 .iter()
-                .take(5)
                 .map(|(name, sum)| format!("{name}={sum}"))
                 .collect();
             lines.push(format!(
