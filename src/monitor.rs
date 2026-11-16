@@ -15,7 +15,7 @@
 //!   false and the byte fields stay zero (shown as dashes),
 //!   never invented numbers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use sysinfo::Networks;
 
@@ -60,6 +60,13 @@ pub struct NetworkMonitor {
     /// lowercased exe path -> cumulative (down, up) at the
     /// previous poll, for per-app rate computation.
     prev_path_totals: HashMap<String, (u64, u64)>,
+    /// Every application seen this session, in first-seen
+    /// order. An app that used the network stays listed after
+    /// it disconnects or exits (connections and rates fall to
+    /// zero, its totals remain) instead of vanishing from the
+    /// table — the user's explicit request.
+    seen_apps: Vec<AppTraffic>,
+    seen_index: HashMap<String, usize>,
 }
 
 impl Default for NetworkMonitor {
@@ -83,6 +90,8 @@ impl NetworkMonitor {
             etw: Some(crate::etw::EtwEngine::start()),
             pid_paths: HashMap::new(),
             prev_path_totals: HashMap::new(),
+            seen_apps: Vec::new(),
+            seen_index: HashMap::new(),
         }
     }
 
@@ -106,6 +115,7 @@ impl NetworkMonitor {
         };
         #[cfg(windows)]
         self.attach_bytes(&mut snap, dt);
+        self.merge_seen(&mut snap);
         self.down_history.push(snap.down_bps);
         self.up_history.push(snap.up_bps);
         if self.down_history.len() > 60 {
@@ -160,6 +170,52 @@ impl NetworkMonitor {
             }
         }
         self.prev_path_totals = per_path;
+    }
+
+    /// Fold this poll's applications into the session list:
+    /// update the ones still present, remember the new ones,
+    /// and idle the ones that disappeared (connections and
+    /// rates to zero, totals kept). The snapshot then carries
+    /// the full session list.
+    fn merge_seen(&mut self, snap: &mut Snapshot) {
+        fn row_key(app: &AppTraffic) -> String {
+            if app.exe_path.is_empty() {
+                format!("name:{}", app.name.to_ascii_lowercase())
+            } else {
+                app.exe_path.to_ascii_lowercase()
+            }
+        }
+        let mut present: HashSet<String> = HashSet::new();
+        for app in &snap.apps {
+            let key = row_key(app);
+            present.insert(key.clone());
+            match self.seen_index.get(&key) {
+                Some(&i) => {
+                    let stored = &mut self.seen_apps[i];
+                    stored.pid = app.pid;
+                    stored.name = app.name.clone();
+                    stored.exe_path = app.exe_path.clone();
+                    stored.connections = app.connections;
+                    stored.down_bytes = app.down_bytes;
+                    stored.up_bytes = app.up_bytes;
+                    stored.down_rate = app.down_rate;
+                    stored.up_rate = app.up_rate;
+                }
+                None => {
+                    self.seen_index.insert(key, self.seen_apps.len());
+                    self.seen_apps.push(app.clone());
+                }
+            }
+        }
+        for (key, &i) in &self.seen_index {
+            if !present.contains(key) {
+                let stored = &mut self.seen_apps[i];
+                stored.connections = 0;
+                stored.down_rate = 0.0;
+                stored.up_rate = 0.0;
+            }
+        }
+        snap.apps = self.seen_apps.clone();
     }
 }
 

@@ -116,6 +116,31 @@ pub fn pid_path(pid: u32) -> String {
     }
 }
 
+/// Canonical install location for a protected system binary
+/// whose path a process query cannot read (PPL processes
+/// such as lsass.exe): System32 first, then SysWOW64, then
+/// the Windows directory itself. A candidate is accepted
+/// only when the file actually exists there, so a wrong
+/// guess can never attach a rule or an icon to a path that
+/// is not real.
+pub fn canonical_path(name: &str) -> String {
+    if name.is_empty() || !name.to_ascii_lowercase().ends_with(".exe") {
+        return String::new();
+    }
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    for sub in ["System32", "SysWOW64", ""] {
+        let candidate = if sub.is_empty() {
+            format!("{root}\\{name}")
+        } else {
+            format!("{root}\\{sub}\\{name}")
+        };
+        if std::path::Path::new(&candidate).exists() {
+            return candidate;
+        }
+    }
+    String::new()
+}
+
 pub fn active_apps() -> Vec<AppTraffic> {
     let counts = count_connections();
     if counts.is_empty() {
@@ -136,7 +161,7 @@ pub fn active_apps() -> Vec<AppTraffic> {
     }
     let mut entries: Vec<Entry> = Vec::with_capacity(counts.len());
     for (pid, connections) in counts {
-        let (name, exe_path) = sys
+        let (name, mut exe_path) = sys
             .process(sysinfo::Pid::from_u32(pid))
             .map(|p| {
                 (
@@ -145,6 +170,13 @@ pub fn active_apps() -> Vec<AppTraffic> {
                 )
             })
             .unwrap_or_else(|| (format!("PID {pid}"), String::new()));
+        // A protected process whose path the query could not
+        // read still gets its real path when the binary sits
+        // at its canonical system location — which also gives
+        // it its real icon and working rule controls.
+        if exe_path.is_empty() {
+            exe_path = canonical_path(&name);
+        }
         entries.push(Entry { pid, name, exe_path, connections });
     }
     let mut by_exe: std::collections::HashMap<String, AppTraffic> = std::collections::HashMap::new();

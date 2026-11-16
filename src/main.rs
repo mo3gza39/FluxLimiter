@@ -164,28 +164,38 @@ const NAV_SEL: Color32 = Color32::from_rgb(23, 50, 74);
 const NAV_HOV: Color32 = Color32::from_rgb(17, 37, 55);
 const NAV_TEXT: Color32 = Color32::from_rgb(196, 213, 226);
 
-/// Hand-drawn navigation icons (16px box), one per page, drawn
-/// with the painter so they render identically everywhere - no
-/// dependence on symbol fonts. Each icon pairs the caller's base
-/// color with its own accent color, so the sidebar reads rich
-/// and colorful rather than flat single-tone shapes.
-fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: Color32) {
-    let (x, y) = (rect.min.x, rect.min.y);
-    let accent = match page {
+/// Each sidebar page's accent color, shared by its icon and
+/// the selection glow behind it.
+fn nav_accent(page: Page) -> Color32 {
+    match page {
         Page::Dashboard => Color32::from_rgb(56, 189, 248),
         Page::Applications => GREEN,
         Page::Rules => AMBER,
         Page::Monthly => Color32::from_rgb(248, 113, 113),
         Page::Statistics => BLUE,
         Page::Settings => Color32::from_rgb(167, 139, 250),
-    };
+    }
+}
+
+/// Hand-drawn navigation icons (16px box), one per page, drawn
+/// with the painter so they render identically everywhere - no
+/// dependence on symbol fonts. Each icon pairs the caller's base
+/// color with its own accent color, so the sidebar reads rich
+/// and colorful rather than flat single-tone shapes. `scale`
+/// grows the icon around its center — the navigation "pop"
+/// animation drives it (1.0 at rest).
+fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: Color32, scale: f32) {
+    let s = scale;
+    let c = rect.center();
+    let (x, y) = (c.x - 8.0 * s, c.y - 8.0 * s);
+    let accent = nav_accent(page);
     match page {
         Page::Dashboard => {
             // 2x2 grid of rounded squares; the leading tile is accented.
             for (i, (dx, dy)) in [(0.0, 0.0), (9.0, 0.0), (0.0, 9.0), (9.0, 9.0)].iter().enumerate() {
                 painter.rect_filled(
-                    egui::Rect::from_min_size(egui::pos2(x + dx, y + dy), Vec2::splat(6.5)),
-                    1.8,
+                    egui::Rect::from_min_size(egui::pos2(x + dx * s, y + dy * s), Vec2::splat(6.5 * s)),
+                    1.8 * s,
                     if i == 0 { accent } else { color },
                 );
             }
@@ -194,18 +204,18 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: C
             // Three list rows: rounded-square bullet + line;
             // the middle bullet is accented.
             for i in 0..3 {
-                let cy = y + 2.5 + i as f32 * 5.5;
+                let cy = y + (2.5 + i as f32 * 5.5) * s;
                 painter.rect_filled(
-                    egui::Rect::from_min_size(egui::pos2(x + 0.2, cy - 1.8), Vec2::splat(3.6)),
-                    1.2,
+                    egui::Rect::from_min_size(egui::pos2(x + 0.2 * s, cy - 1.8 * s), Vec2::splat(3.6 * s)),
+                    1.2 * s,
                     if i == 1 { accent } else { color },
                 );
                 painter.rect_filled(
                     egui::Rect::from_min_max(
-                        egui::pos2(x + 6.0, cy - 1.1),
-                        egui::pos2(x + 15.5, cy + 1.1),
+                        egui::pos2(x + 6.0 * s, cy - 1.1 * s),
+                        egui::pos2(x + 15.5 * s, cy + 1.1 * s),
                     ),
-                    1.0,
+                    1.0 * s,
                     color,
                 );
             }
@@ -213,46 +223,46 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: C
         Page::Rules => {
             // Two slider tracks; the knobs are accent rings.
             for (i, knob_x) in [(0, 10.5), (1, 5.0)] {
-                let cy = y + 4.5 + i as f32 * 7.0;
+                let cy = y + (4.5 + i as f32 * 7.0) * s;
                 painter.rect_filled(
                     egui::Rect::from_min_max(
-                        egui::pos2(x + 0.5, cy - 1.0),
-                        egui::pos2(x + 15.5, cy + 1.0),
+                        egui::pos2(x + 0.5 * s, cy - 1.0 * s),
+                        egui::pos2(x + 15.5 * s, cy + 1.0 * s),
                     ),
-                    1.0,
+                    1.0 * s,
                     color,
                 );
-                painter.circle_filled(egui::pos2(x + knob_x, cy), 2.7, accent);
-                painter.circle_filled(egui::pos2(x + knob_x, cy), 1.2, BG);
+                painter.circle_filled(egui::pos2(x + knob_x * s, cy), 2.7 * s, accent);
+                painter.circle_filled(egui::pos2(x + knob_x * s, cy), 1.2 * s, BG);
             }
         }
         Page::Monthly => {
             // Calendar: outline, accent header strip, day dots,
             // two binder dots.
-            let r = egui::Rect::from_min_max(egui::pos2(x + 1.0, y + 2.0), egui::pos2(x + 15.0, y + 15.0));
-            painter.rect_stroke(r, 2.0, Stroke::new(1.4_f32, color));
+            let r = egui::Rect::from_min_max(egui::pos2(x + 1.0 * s, y + 2.0 * s), egui::pos2(x + 15.0 * s, y + 15.0 * s));
+            painter.rect_stroke(r, 2.0 * s, Stroke::new(1.4_f32 * s, color));
             painter.rect_filled(
-                egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, r.min.y + 4.0)),
-                1.0,
+                egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, r.min.y + 4.0 * s)),
+                1.0 * s,
                 accent,
             );
             for (dx, dy) in [(4.0, 9.5), (8.0, 9.5), (12.0, 9.5), (4.0, 13.0), (8.0, 13.0)] {
-                painter.circle_filled(egui::pos2(x + dx, y + dy), 1.1, color);
+                painter.circle_filled(egui::pos2(x + dx * s, y + dy * s), 1.1 * s, color);
             }
             for dx in [3.5, 12.5] {
-                painter.circle_filled(egui::pos2(x + dx, y + 1.8), 1.3, color);
+                painter.circle_filled(egui::pos2(x + dx * s, y + 1.8 * s), 1.3 * s, color);
             }
         }
         Page::Statistics => {
             // Three ascending bars; the tallest is accented.
             for (i, h) in [5.0_f32, 9.0, 13.5].iter().enumerate() {
-                let bx = x + 1.0 + i as f32 * 5.2;
+                let bx = x + (1.0 + i as f32 * 5.2) * s;
                 painter.rect_filled(
                     egui::Rect::from_min_max(
-                        egui::pos2(bx, y + 15.0 - h),
-                        egui::pos2(bx + 3.6, y + 15.0),
+                        egui::pos2(bx, y + (15.0 - h) * s),
+                        egui::pos2(bx + 3.6 * s, y + 15.0 * s),
                     ),
-                    1.0,
+                    1.0 * s,
                     if i == 2 { accent } else { color },
                 );
             }
@@ -262,13 +272,13 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: C
             for i in 0..8 {
                 let a = i as f32 * std::f32::consts::FRAC_PI_4;
                 painter.circle_filled(
-                    egui::pos2(x + 8.0 + 6.1 * a.cos(), y + 8.0 + 6.1 * a.sin()),
-                    1.7,
+                    egui::pos2(x + (8.0 + 6.1 * a.cos()) * s, y + (8.0 + 6.1 * a.sin()) * s),
+                    1.7 * s,
                     color,
                 );
             }
-            painter.circle_filled(egui::pos2(x + 8.0, y + 8.0), 4.4, color);
-            painter.circle_filled(egui::pos2(x + 8.0, y + 8.0), 2.0, accent);
+            painter.circle_filled(egui::pos2(x + 8.0 * s, y + 8.0 * s), 4.4 * s, color);
+            painter.circle_filled(egui::pos2(x + 8.0 * s, y + 8.0 * s), 2.0 * s, accent);
         }
     }
 }
@@ -413,6 +423,11 @@ struct FluxApp {
     /// direction (None = the monitor's natural order).
     sort_col: Option<SortCol>,
     sort_asc: bool,
+    /// Sidebar icon "pop" animation: the page last navigated
+    /// to and when (in ctx time), driving a 0.30 s scale pop
+    /// on that page's icon.
+    nav_pop_page: Page,
+    nav_pop_start: f64,
     /// The quick-limit popup's state, when it is open.
     quick_limit: Option<QuickLimit>,
     /// Rolling per-second (down, up) samples for the card sparklines.
@@ -464,6 +479,8 @@ impl Default for FluxApp {
             search: String::new(),
             sort_col: None,
             sort_asc: false,
+            nav_pop_page: Page::Dashboard,
+            nav_pop_start: 0.0,
             quick_limit: None,
             history: Vec::new(),
             strip_action,
@@ -971,8 +988,8 @@ impl FluxApp {
                 for (width, label, col) in [
                     (226.0, "APPLICATION", SortCol::Name),
                     (84.0, "CONNECTIONS", SortCol::Connections),
-                    (128.0, "DOWN (RATE · TOTAL)", SortCol::Down),
-                    (128.0, "UP (RATE · TOTAL)", SortCol::Up),
+                    (140.0, "DOWN (RATE · TOTAL)", SortCol::Down),
+                    (140.0, "UP (RATE · TOTAL)", SortCol::Up),
                 ] {
                     if col == SortCol::Connections {
                         ui.add_sized([76.0, 16.0], egui::Label::new(RichText::new("TYPE").color(MUTED).size(10.0).strong()));
@@ -985,8 +1002,7 @@ impl FluxApp {
                         });
                     }
                 }
-                ui.add_sized([218.0, 16.0], egui::Label::new(RichText::new("LIMIT DOWN / UP (KB/s)").color(MUTED).size(10.0).strong()));
-                ui.add_sized([52.0, 16.0], egui::Label::new(RichText::new("RULE").color(MUTED).size(10.0).strong()));
+                ui.add_sized([206.0, 16.0], egui::Label::new(RichText::new("LIMIT DOWN / UP (KB/s)").color(MUTED).size(10.0).strong()));
                 ui.add_sized([64.0, 16.0], egui::Label::new(RichText::new("ACTION").color(MUTED).size(10.0).strong()));
             });
             if let Some((col, asc)) = new_sort {
@@ -1033,7 +1049,19 @@ impl FluxApp {
                 }
                 let row_count = apps.len();
                 for (row_idx, app) in apps.into_iter().enumerate() {
-                    let mut rule: Rule = self.rules.get_or_default(&app.exe_path, &app.name);
+                    let has_path = !app.exe_path.is_empty();
+                    // The pid-4 "System" row has no file path,
+                    // but Windows Firewall names that process
+                    // literally "System" (the documented
+                    // ApplicationName for it), so its rule lives
+                    // under that key and Block works for it too.
+                    let is_system_row = !has_path && app.name == "System";
+                    let rule_key = if is_system_row {
+                        "System".to_string()
+                    } else {
+                        app.exe_path.clone()
+                    };
+                    let mut rule: Rule = self.rules.get_or_default(&rule_key, &app.name);
                     let prev_blocked = rule.blocked;
                     let mut changed = false;
                     let mut name_resp: Option<egui::Response> = None;
@@ -1042,11 +1070,10 @@ impl FluxApp {
                     // app list changes, and a click can land on
                     // the wrong row (or several).
                     let tex = self.app_icon(ui.ctx(), &app.exe_path);
-                    let has_path = !app.exe_path.is_empty();
                     let row_id = if has_path {
                         app.exe_path.clone()
                     } else {
-                        format!("pid:{}", app.pid)
+                        format!("name:{}", app.name)
                     };
                     ui.push_id(&row_id, |ui| {
                     ui.horizontal(|ui| {
@@ -1073,32 +1100,59 @@ impl FluxApp {
                         // an invented number.
                         for (rate, total) in [(app.down_rate, app.down_bytes), (app.up_rate, app.up_bytes)] {
                             if self.snap.etw_active {
-                                ui.add_sized([128.0, 20.0], egui::Label::new(format!(
+                                ui.add_sized([140.0, 20.0], egui::Label::new(format!(
                                     "{} · {}",
                                     format_speed(rate, self.use_bits),
                                     format_bytes(total)
                                 )));
                             } else {
-                                ui.add_sized([128.0, 20.0], egui::Label::new(RichText::new("—").color(MUTED)));
+                                ui.add_sized([140.0, 20.0], egui::Label::new(RichText::new("—").color(MUTED)));
                             }
                         }
                         if !has_path {
                             // No executable path could be read
-                            // (protected system process): there is
-                            // nothing a rule could attach to, so the
-                            // rule cells stay empty instead of
-                            // offering controls that cannot work.
-                            ui.add_sized([218.0, 20.0], egui::Label::new(RichText::new("—").color(MUTED)));
-                            ui.add_sized([52.0, 20.0], egui::Label::new(RichText::new("-").color(MUTED)));
-                            ui.add_sized([64.0, 20.0], egui::Label::new(RichText::new("—").color(MUTED)));
+                            // (protected system process): no limit
+                            // controls — except the System row,
+                            // whose Block targets the firewall's
+                            // literal "System" program name.
+                            ui.add_sized([206.0, 20.0], egui::Label::new(RichText::new("—").color(MUTED)));
+                            if is_system_row {
+                                if ui.add_sized([64.0, 22.0], egui::Button::new(if rule.blocked { "Unblock" } else { "Block" })).clicked() {
+                                    rule.blocked = !rule.blocked;
+                                    changed = true;
+                                }
+                            } else {
+                                ui.add_sized([64.0, 20.0], egui::Label::new(RichText::new("—").color(MUTED)));
+                            }
                         } else {
-                        // limit dropdowns (KB/s presets)
+                        // Limit dropdowns (KB/s presets), in a
+                        // compact deep-slate style (the user's
+                        // styling request): narrower than the
+                        // stock control with a classier navy
+                        // fill. Set on this row's Ui only; the
+                        // Block button after them picks up the
+                        // same fill, reading as one family.
+                        {
+                            let v = &mut ui.style_mut().visuals.widgets;
+                            let fill = Color32::from_rgb(27, 48, 73);
+                            let hover = Color32::from_rgb(34, 60, 90);
+                            let stroke = Stroke::new(1.0_f32, Color32::from_rgb(42, 74, 107));
+                            v.inactive.bg_fill = fill;
+                            v.inactive.weak_bg_fill = fill;
+                            v.inactive.bg_stroke = stroke;
+                            v.hovered.bg_fill = hover;
+                            v.hovered.weak_bg_fill = hover;
+                            v.hovered.bg_stroke = stroke;
+                            v.active.bg_fill = hover;
+                            v.active.weak_bg_fill = hover;
+                            v.active.bg_stroke = stroke;
+                        }
                         for is_down in [true, false] {
                             let current = if is_down { rule.limit_down_kbps } else { rule.limit_up_kbps };
                             let mut label = limit_label(current);
                             egui::ComboBox::from_id_salt(format!("lim-{}-{is_down}", app.exe_path))
-                                .selected_text(label.clone())
-                                .width(105.0)
+                                .selected_text(RichText::new(label.clone()).size(12.0))
+                                .width(96.0)
                                 .show_ui(ui, |ui| {
                                     for preset in LIMIT_PRESETS_KBPS {
                                         if ui.selectable_value(&mut label, preset.to_string(), preset).changed() {
@@ -1109,13 +1163,6 @@ impl FluxApp {
                                     }
                                 });
                         }
-                        ui.add_sized([52.0, 20.0], egui::Label::new(if rule.blocked {
-                            RichText::new("Block").color(RED)
-                        } else if rule.has_limit() {
-                            RichText::new("Limit")
-                        } else {
-                            RichText::new("-").color(MUTED)
-                        }));
                         if ui.add_sized([64.0, 22.0], egui::Button::new(if rule.blocked { "Unblock" } else { "Block" })).clicked() {
                             rule.blocked = !rule.blocked;
                             changed = true;
@@ -1125,9 +1172,13 @@ impl FluxApp {
                     });
                     if changed {
                         let now_blocked = rule.blocked;
+                        // The rule's own key is the firewall
+                        // target: the exe path normally, the
+                        // literal "System" for the System row.
+                        let fw_target = rule.exe_path.clone();
                         self.rules.set(rule);
                         if now_blocked != prev_blocked {
-                            queue_firewall(&self.fw_result, &app.exe_path, &app.name, now_blocked);
+                            queue_firewall(&self.fw_result, &fw_target, &app.name, now_blocked);
                         }
                     }
                     if let Some(resp) = &name_resp {
@@ -1733,7 +1784,31 @@ impl eframe::App for FluxApp {
                         egui::pos2(rect.min.x + 12.0, rect.center().y - 8.0),
                         Vec2::splat(16.0),
                     );
-                    draw_nav_icon(painter, icon_rect, *page, if selected { BLUE } else { MUTED });
+                    // The selected page's icon sits on a soft
+                    // accent glow and, right after navigation,
+                    // plays a small "pop": it scales up from
+                    // 0.72 with a slight ease-out-back
+                    // overshoot, so switching pages feels
+                    // alive instead of flat (the user's
+                    // request). 0.30 s, then it rests at 1.0.
+                    let mut scale = 1.0;
+                    if selected {
+                        painter.circle_filled(
+                            icon_rect.center(),
+                            11.0,
+                            nav_accent(*page).gamma_multiply(0.16),
+                        );
+                        if self.nav_pop_page == *page {
+                            let t = ((now - self.nav_pop_start) / 0.30).clamp(0.0, 1.0) as f32;
+                            if t < 1.0 {
+                                let u = t - 1.0;
+                                let f = 1.0 + 2.70158 * u * u * u + 1.70158 * u * u;
+                                scale = 0.72 + 0.28 * f;
+                                ctx.request_repaint();
+                            }
+                        }
+                    }
+                    draw_nav_icon(painter, icon_rect, *page, if selected { BLUE } else { MUTED }, scale);
                     painter.text(
                         egui::pos2(rect.min.x + 38.0, rect.center().y),
                         egui::Align2::LEFT_CENTER,
@@ -1741,8 +1816,10 @@ impl eframe::App for FluxApp {
                         egui::FontId::proportional(13.5),
                         fg,
                     );
-                    if nav_resps[i].clicked() {
+                    if nav_resps[i].clicked() && self.page != *page {
                         self.page = *page;
+                        self.nav_pop_page = *page;
+                        self.nav_pop_start = now;
                     }
                 }
 
@@ -1799,7 +1876,14 @@ impl eframe::App for FluxApp {
                                 ui.painter().circle_filled(rect.center(), 4.0, GREEN);
                                 ui.label(RichText::new("LIVE").color(GREEN).size(11.0).strong());
                                 ui.label(
-                                    RichText::new(format!("{} apps active", self.snap.apps.len()))
+                                    RichText::new(format!(
+                                        "{} apps active",
+                                        // The list now keeps every
+                                        // app seen this session; the
+                                        // pill counts the ones with
+                                        // live connections.
+                                        self.snap.apps.iter().filter(|a| a.connections > 0).count()
+                                    ))
                                         .color(MUTED)
                                         .size(11.0),
                                 );
