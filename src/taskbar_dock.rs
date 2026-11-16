@@ -472,12 +472,27 @@ unsafe fn try_dock(hwnd: HWND) -> bool {
     };
     let is_popup = false;
     if mode == Mode::Win11 {
-        // TrafficMonitor's recipe: SetParent to the tray and
-        // leave the window's style ALONE — it stays WS_POPUP.
+        // TrafficMonitor's recipe, in TM's order: first make
+        // the window layered with a color key (its background
+        // is painted with the key color, RGB(1,1,1), so only
+        // the text remains visible — and layered windows
+        // composite above the tray's XAML bridge instead of
+        // being buried under it), then SetParent to the tray
+        // leaving the style ALONE — it stays WS_POPUP.
         // Flipping it to WS_CHILD (tried in ea19b73) makes it
         // render into the tray's own surface, underneath the
-        // XAML content bridge, and it never appears.
-        use windows::Win32::UI::WindowsAndMessaging::SetParent;
+        // bridge, and it never appears.
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetLayeredWindowAttributes, SetParent, SetWindowLongPtrW,
+            GWL_EXSTYLE, LWA_COLORKEY, WS_EX_LAYERED,
+        };
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
+        let key = windows::Win32::Foundation::COLORREF(0x0001_0101);
+        match SetLayeredWindowAttributes(hwnd, key, 0, LWA_COLORKEY) {
+            Ok(()) => log_line("win11: layered color-key set (RGB 1,1,1)"),
+            Err(e) => log_line(&format!("win11: SetLayeredWindowAttributes failed: {e}")),
+        }
         match SetParent(hwnd, parent) {
             Ok(prev) => log_line(&format!(
                 "win11: SetParent to Shell_TrayWnd ok (prev parent null={})",
@@ -856,10 +871,18 @@ unsafe fn paint(hwnd: HWND) {
     let mut rect = RECT::default();
     let _ = GetClientRect(hwnd, &mut rect);
     let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
-    // The child paints a solid background, matched to the
-    // taskbar's own theme so it blends with the bar.
+    // In Win11 (TrafficMonitor) mode the background is the
+    // color key RGB(1,1,1): the layered window keys it out,
+    // so the bar shows through and only the text remains.
+    // The classical mode paints a solid theme-matched color.
     let light = taskbar_light_theme();
-    let (bg, fg) = if light {
+    let win11_mode = RT.with(|rt| rt.borrow().mode) == Mode::Win11;
+    let (bg, fg) = if win11_mode {
+        (
+            COLORREF(0x0001_0101),
+            if light { COLORREF(0x00141414) } else { COLORREF(0x00FFFFFF) },
+        )
+    } else if light {
         (COLORREF(0x00F2F2F2), COLORREF(0x00141414))
     } else {
         (COLORREF(0x001F1F1F), COLORREF(0x00FFFFFF))
