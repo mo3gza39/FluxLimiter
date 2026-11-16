@@ -86,6 +86,36 @@ fn count_connections() -> HashMap<u32, u32> {
     counts
 }
 
+/// Resolve one PID's executable path (empty when the process
+/// is gone or protected). Used by the monitor to attribute
+/// ETW per-PID byte totals to applications.
+pub fn pid_path(pid: u32) -> String {
+    use windows::core::PWSTR;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let handle = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(h) => h,
+            Err(_) => return String::new(),
+        };
+        let mut buf = [0u16; 260];
+        let mut len = buf.len() as u32;
+        let result = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = windows::Win32::Foundation::CloseHandle(handle);
+        match result {
+            Ok(()) => String::from_utf16_lossy(&buf[..len as usize]),
+            Err(_) => String::new(),
+        }
+    }
+}
+
 pub fn active_apps() -> Vec<AppTraffic> {
     let counts = count_connections();
     if counts.is_empty() {
@@ -135,7 +165,7 @@ pub fn active_apps() -> Vec<AppTraffic> {
             None => {
                 by_exe.insert(
                     key,
-                    AppTraffic { pid: e.pid, name: e.name, exe_path: e.exe_path, connections: e.connections },
+                    AppTraffic { pid: e.pid, name: e.name, exe_path: e.exe_path, connections: e.connections, ..Default::default() },
                 );
             }
         }
@@ -174,7 +204,7 @@ pub fn active_apps() -> Vec<AppTraffic> {
             None => {
                 by_exe.insert(
                     key,
-                    AppTraffic { pid: e.pid, name: e.name, exe_path: String::new(), connections: e.connections },
+                    AppTraffic { pid: e.pid, name: e.name, exe_path: String::new(), connections: e.connections, ..Default::default() },
                 );
             }
         }

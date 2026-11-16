@@ -8,10 +8,14 @@
 //!   Windows this comes from GetExtendedTcpTable / GetExtendedUdpTable
 //!   (see `win_tables`, phase 1b); elsewhere the list is honestly empty
 //!   rather than filled with invented rows.
-//! * Per-app byte accounting is the ETW collector's job (measurement
-//!   only), ported separately; its numbers stay hidden until validated
-//!   against a known-size transfer, as in the previous project.
+//! * Per-app byte accounting comes from the ETW engine
+//!   (`crate::etw`), whose method the `--etw-spike` probe
+//!   validated against a known-size transfer on 2026-11-16.
+//!   The engine needs elevation; without it `etw_active` is
+//!   false and the byte fields stay zero (shown as dashes),
+//!   never invented numbers.
 
+use std::collections::HashMap;
 use std::time::Instant;
 use sysinfo::Networks;
 
@@ -21,6 +25,13 @@ pub struct AppTraffic {
     pub name: String,
     pub exe_path: String,
     pub connections: u32,
+    /// Cumulative bytes since the ETW engine started.
+    pub down_bytes: u64,
+    pub up_bytes: u64,
+    /// Live per-app rates (bytes/second), from the delta of
+    /// the cumulative totals between polls.
+    pub down_rate: f64,
+    pub up_rate: f64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -30,6 +41,9 @@ pub struct Snapshot {
     pub down_delta: u64,
     pub up_delta: u64,
     pub apps: Vec<AppTraffic>,
+    /// True while the ETW engine is running; when false the
+    /// per-app byte fields carry no data.
+    pub etw_active: bool,
 }
 
 pub struct NetworkMonitor {
@@ -39,6 +53,13 @@ pub struct NetworkMonitor {
     last_time: Instant,
     pub down_history: Vec<f64>,
     pub up_history: Vec<f64>,
+    #[cfg(windows)]
+    etw: Option<crate::etw::EtwEngine>,
+    /// pid -> exe path cache for ETW attribution.
+    pid_paths: HashMap<u32, String>,
+    /// lowercased exe path -> cumulative (down, up) at the
+    /// previous poll, for per-app rate computation.
+    prev_path_totals: HashMap<String, (u64, u64)>,
 }
 
 impl Default for NetworkMonitor {
@@ -58,6 +79,10 @@ impl NetworkMonitor {
             last_time: Instant::now(),
             down_history: Vec::new(),
             up_history: Vec::new(),
+            #[cfg(windows)]
+            etw: Some(crate::etw::EtwEngine::start()),
+            pid_paths: HashMap::new(),
+            prev_path_totals: HashMap::new(),
         }
     }
 
@@ -71,13 +96,16 @@ impl NetworkMonitor {
         self.last_sent = sent;
         self.last_time = Instant::now();
 
-        let snap = Snapshot {
+        let mut snap = Snapshot {
             down_bps: d_recv as f64 / dt,
             up_bps: d_sent as f64 / dt,
             down_delta: d_recv,
             up_delta: d_sent,
             apps: active_apps(),
+            etw_active: false,
         };
+        #[cfg(windows)]
+        self.attach_bytes(&mut snap, dt);
         self.down_history.push(snap.down_bps);
         self.up_history.push(snap.up_bps);
         if self.down_history.len() > 60 {
@@ -85,6 +113,53 @@ impl NetworkMonitor {
             self.up_history.remove(0);
         }
         snap
+    }
+
+    /// Fold the ETW engine's per-PID totals into the
+    /// snapshot's per-app rows, aggregated by exe path (the
+    /// product rule: one entry per exe, shared by its PIDs),
+    /// and derive live per-app rates from the delta since
+    /// the previous poll.
+    #[cfg(windows)]
+    fn attach_bytes(&mut self, snap: &mut Snapshot, dt: f64) {
+        let etw = match &self.etw {
+            Some(e) => e,
+            None => return,
+        };
+        snap.etw_active = etw.is_running();
+        if !snap.etw_active {
+            return;
+        }
+        // Aggregate per exe path (lowercased key). PIDs 0/4
+        // and unresolvable PIDs land on the empty path, which
+        // is the System row's key.
+        let mut per_path: HashMap<String, (u64, u64)> = HashMap::new();
+        for (pid, (down, up)) in etw.totals() {
+            let path = if pid <= 4 {
+                String::new()
+            } else if let Some(p) = self.pid_paths.get(&pid) {
+                p.clone()
+            } else {
+                let p = crate::win_tables::pid_path(pid);
+                self.pid_paths.insert(pid, p.clone());
+                p
+            };
+            let entry = per_path.entry(path.to_ascii_lowercase()).or_insert((0, 0));
+            entry.0 += down;
+            entry.1 += up;
+        }
+        for app in &mut snap.apps {
+            let key = app.exe_path.to_ascii_lowercase();
+            if let Some(&(down, up)) = per_path.get(&key) {
+                app.down_bytes = down;
+                app.up_bytes = up;
+                if let Some(&(prev_down, prev_up)) = self.prev_path_totals.get(&key) {
+                    app.down_rate = (down.saturating_sub(prev_down) as f64 / dt).max(0.0);
+                    app.up_rate = (up.saturating_sub(prev_up) as f64 / dt).max(0.0);
+                }
+            }
+        }
+        self.prev_path_totals = per_path;
     }
 }
 

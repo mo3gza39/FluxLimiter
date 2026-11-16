@@ -915,11 +915,17 @@ impl FluxApp {
                 });
             });
             ui.add_space(8.0);
+            if !self.snap.etw_active {
+                ui.label(RichText::new("Per-app usage is off — for now it needs administrator rights; the service takes over in step 5.").color(MUTED).size(11.0));
+                ui.add_space(4.0);
+            }
             // column headers
             ui.horizontal(|ui| {
-                ui.add_sized([240.0, 16.0], egui::Label::new(RichText::new("APPLICATION").color(MUTED).size(10.0).strong()));
-                ui.add_sized([90.0, 16.0], egui::Label::new(RichText::new("TYPE").color(MUTED).size(10.0).strong()));
-                ui.add_sized([90.0, 16.0], egui::Label::new(RichText::new("CONNECTIONS").color(MUTED).size(10.0).strong()));
+                ui.add_sized([226.0, 16.0], egui::Label::new(RichText::new("APPLICATION").color(MUTED).size(10.0).strong()));
+                ui.add_sized([76.0, 16.0], egui::Label::new(RichText::new("TYPE").color(MUTED).size(10.0).strong()));
+                ui.add_sized([84.0, 16.0], egui::Label::new(RichText::new("CONNECTIONS").color(MUTED).size(10.0).strong()));
+                ui.add_sized([128.0, 16.0], egui::Label::new(RichText::new("DOWN (RATE · TOTAL)").color(MUTED).size(10.0).strong()));
+                ui.add_sized([128.0, 16.0], egui::Label::new(RichText::new("UP (RATE · TOTAL)").color(MUTED).size(10.0).strong()));
                 ui.add_sized([218.0, 16.0], egui::Label::new(RichText::new("LIMIT DOWN / UP (KB/s)").color(MUTED).size(10.0).strong()));
                 ui.add_sized([52.0, 16.0], egui::Label::new(RichText::new("RULE").color(MUTED).size(10.0).strong()));
                 ui.add_sized([64.0, 16.0], egui::Label::new(RichText::new("ACTION").color(MUTED).size(10.0).strong()));
@@ -962,19 +968,35 @@ impl FluxApp {
                         Self::icon_slot(ui, &tex);
                         name_resp = Some(
                             ui.add_sized(
-                                [214.0, 20.0],
+                                [200.0, 20.0],
                                 egui::Label::new(&app.name).sense(egui::Sense::click()),
                             )
                             .on_hover_text("Click to set this app's limit instantly"),
                         );
                         let cat = app_category(&app);
-                        ui.add_sized([90.0, 20.0], egui::Label::new(
+                        ui.add_sized([76.0, 20.0], egui::Label::new(
                             RichText::new(cat)
                                 .color(if cat == "System" { MUTED } else { GREEN })
                                 .size(11.5)
                                 .strong(),
                         ));
-                        ui.add_sized([90.0, 20.0], egui::Label::new(format!("{} conn", app.connections)));
+                        ui.add_sized([84.0, 20.0], egui::Label::new(format!("{} conn", app.connections)));
+                        // Per-app usage from the ETW engine:
+                        // live rate + cumulative total. Shown
+                        // for every row (System rows included);
+                        // a dash while the engine is off, never
+                        // an invented number.
+                        for (rate, total) in [(app.down_rate, app.down_bytes), (app.up_rate, app.up_bytes)] {
+                            if self.snap.etw_active {
+                                ui.add_sized([128.0, 20.0], egui::Label::new(format!(
+                                    "{} · {}",
+                                    format_speed(rate, self.use_bits),
+                                    format_bytes(total)
+                                )));
+                            } else {
+                                ui.add_sized([128.0, 20.0], egui::Label::new(RichText::new("—").color(MUTED)));
+                            }
+                        }
                         if !has_path {
                             // No executable path could be read
                             // (protected system process): there is
