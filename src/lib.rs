@@ -10,4 +10,7 @@ pub mod shell_actions;
 pub mod stats;
 
 #[cfg(windows)]
+pub mod etw_spike;
+
+#[cfg(windows)]
 pub mod win_tables;

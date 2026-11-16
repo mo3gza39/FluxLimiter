@@ -303,6 +303,21 @@ fn setup_fonts(ctx: &egui::Context) {
 }
 
 fn main() -> eframe::Result<()> {
+    // ETW spike (per-app byte engine, step 1): a console probe
+    // that never opens the GUI. The release build is a GUI-
+    // subsystem binary, so attach a console first.
+    #[cfg(windows)]
+    if std::env::args().any(|a| a == "--etw-spike") {
+        unsafe {
+            use windows::Win32::System::Console::{
+                AllocConsole, AttachConsole, ATTACH_PARENT_PROCESS,
+            };
+            if AttachConsole(ATTACH_PARENT_PROCESS).is_err() {
+                let _ = AllocConsole();
+            }
+        }
+        std::process::exit(fluxlimiter::etw_spike::run());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1240.0, 800.0])
