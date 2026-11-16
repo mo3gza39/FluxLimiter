@@ -73,6 +73,42 @@ fn app_icon() -> egui::IconData {
     }
 }
 
+/// Apps-table sort keys, chosen by clicking a column header.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SortCol {
+    Name,
+    Connections,
+    Down,
+    Up,
+}
+
+/// One clickable apps-table header cell. Returns true when
+/// clicked; the arrow marks the active sort column and its
+/// direction.
+fn sort_header(
+    ui: &mut egui::Ui,
+    width: f32,
+    label: &str,
+    col: SortCol,
+    current: Option<SortCol>,
+    asc: bool,
+) -> bool {
+    let active = current == Some(col);
+    let text = if active {
+        format!("{label} {}", if asc { "▲" } else { "▼" })
+    } else {
+        label.to_string()
+    };
+    let color = if active { TEXT } else { MUTED };
+    ui.add_sized(
+        [width, 16.0],
+        egui::Label::new(RichText::new(text).color(color).size(10.0).strong())
+            .sense(egui::Sense::click()),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    .clicked()
+}
+
 /// The sidebar's main pages.
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -373,6 +409,10 @@ struct FluxApp {
     use_bits: bool,
     show_strip: bool,
     search: String,
+    /// Apps-table sorting: the clicked header's column and
+    /// direction (None = the monitor's natural order).
+    sort_col: Option<SortCol>,
+    sort_asc: bool,
     /// The quick-limit popup's state, when it is open.
     quick_limit: Option<QuickLimit>,
     /// Rolling per-second (down, up) samples for the card sparklines.
@@ -422,6 +462,8 @@ impl Default for FluxApp {
             use_bits: false,
             show_strip: true,
             search: String::new(),
+            sort_col: None,
+            sort_asc: false,
             quick_limit: None,
             history: Vec::new(),
             strip_action,
@@ -919,17 +961,38 @@ impl FluxApp {
                 ui.label(RichText::new("Per-app usage is off — for now it needs administrator rights; the service takes over in step 5.").color(MUTED).size(11.0));
                 ui.add_space(4.0);
             }
-            // column headers
+            // column headers — APPLICATION, CONNECTIONS,
+            // DOWN and UP are clickable sort headers:
+            // clicking selects the column (numbers start
+            // high-to-low, names low-to-high), clicking the
+            // active one flips its direction.
+            let mut new_sort: Option<(SortCol, bool)> = None;
             ui.horizontal(|ui| {
-                ui.add_sized([226.0, 16.0], egui::Label::new(RichText::new("APPLICATION").color(MUTED).size(10.0).strong()));
-                ui.add_sized([76.0, 16.0], egui::Label::new(RichText::new("TYPE").color(MUTED).size(10.0).strong()));
-                ui.add_sized([84.0, 16.0], egui::Label::new(RichText::new("CONNECTIONS").color(MUTED).size(10.0).strong()));
-                ui.add_sized([128.0, 16.0], egui::Label::new(RichText::new("DOWN (RATE · TOTAL)").color(MUTED).size(10.0).strong()));
-                ui.add_sized([128.0, 16.0], egui::Label::new(RichText::new("UP (RATE · TOTAL)").color(MUTED).size(10.0).strong()));
+                for (width, label, col) in [
+                    (226.0, "APPLICATION", SortCol::Name),
+                    (84.0, "CONNECTIONS", SortCol::Connections),
+                    (128.0, "DOWN (RATE · TOTAL)", SortCol::Down),
+                    (128.0, "UP (RATE · TOTAL)", SortCol::Up),
+                ] {
+                    if col == SortCol::Connections {
+                        ui.add_sized([76.0, 16.0], egui::Label::new(RichText::new("TYPE").color(MUTED).size(10.0).strong()));
+                    }
+                    if sort_header(ui, width, label, col, self.sort_col, self.sort_asc) {
+                        new_sort = Some(if self.sort_col == Some(col) {
+                            (col, !self.sort_asc)
+                        } else {
+                            (col, col == SortCol::Name)
+                        });
+                    }
+                }
                 ui.add_sized([218.0, 16.0], egui::Label::new(RichText::new("LIMIT DOWN / UP (KB/s)").color(MUTED).size(10.0).strong()));
                 ui.add_sized([52.0, 16.0], egui::Label::new(RichText::new("RULE").color(MUTED).size(10.0).strong()));
                 ui.add_sized([64.0, 16.0], egui::Label::new(RichText::new("ACTION").color(MUTED).size(10.0).strong()));
             });
+            if let Some((col, asc)) = new_sort {
+                self.sort_col = Some(col);
+                self.sort_asc = asc;
+            }
             let header_bottom = ui.cursor().min.y;
             let full = ui.available_rect_before_wrap();
             ui.painter().line_segment(
@@ -939,10 +1002,32 @@ impl FluxApp {
             ui.add_space(6.0);
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let query = self.search.to_lowercase();
-                let apps: Vec<_> = self.snap.apps.iter()
+                let mut apps: Vec<_> = self.snap.apps.iter()
                     .filter(|a| query.is_empty() || a.name.to_lowercase().contains(&query))
                     .cloned()
                     .collect();
+                // Header-click sorting: DOWN/UP sort by
+                // their cumulative totals (the stable,
+                // meaningful figure), names alphabetically,
+                // connections by count.
+                if let Some(col) = self.sort_col {
+                    let asc = self.sort_asc;
+                    let directed = |o: std::cmp::Ordering| if asc { o } else { o.reverse() };
+                    match col {
+                        SortCol::Name => apps.sort_by(|a, b| {
+                            directed(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                        }),
+                        SortCol::Connections => {
+                            apps.sort_by(|a, b| directed(a.connections.cmp(&b.connections)))
+                        }
+                        SortCol::Down => {
+                            apps.sort_by(|a, b| directed(a.down_bytes.cmp(&b.down_bytes)))
+                        }
+                        SortCol::Up => {
+                            apps.sort_by(|a, b| directed(a.up_bytes.cmp(&b.up_bytes)))
+                        }
+                    }
+                }
                 if apps.is_empty() {
                     ui.label(RichText::new("No applications with active connections.").color(MUTED));
                 }
