@@ -1292,18 +1292,45 @@ unsafe fn dock_wnd_proc(
             if let Some(shared) = shared_of(hwnd) {
                 adjust(hwnd, shared);
                 if shared.visible.load(Ordering::Relaxed) {
-                    // Hover balloon: appears after ~0.6 s of
-                    // hovering the dock, refreshed while shown.
+                    // Hover balloon, tracked by POLLING the
+                    // cursor against the dock's rect. Message-
+                    // based tracking (WM_MOUSEMOVE/LEAVE) is
+                    // unreliable here by design: in Win11 mode
+                    // the dock's background is the layered
+                    // color key, and keyed-out pixels are
+                    // transparent to mouse hit-testing — mouse
+                    // messages only ever fire over the text
+                    // glyphs themselves, so hovering the gaps
+                    // between the lines looked like "not
+                    // hovering" and the balloon came and went.
+                    // The poll treats the whole rect as the
+                    // hover zone and self-heals every tick.
+                    use windows::Win32::Foundation::POINT;
+                    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+                    let mut cursor = POINT::default();
+                    let inside = unsafe { GetCursorPos(&mut cursor).is_ok() }
+                        && win_rect(hwnd).is_some_and(|r| {
+                            cursor.x >= r.left
+                                && cursor.x < r.right
+                                && cursor.y >= r.top
+                                && cursor.y < r.bottom
+                        });
+                    let now = windows::Win32::System::SystemInformation::GetTickCount64();
                     let (since, shown) = RT.with(|rt| {
                         let rt = rt.borrow();
                         (rt.hover_since, rt.hover_shown)
                     });
-                    let now = windows::Win32::System::SystemInformation::GetTickCount64();
-                    if since != 0 && !shown && now >= since + 600 {
-                        RT.with(|rt| rt.borrow_mut().hover_shown = true);
-                        render_balloon(hwnd, shared);
-                    } else if shown {
-                        render_balloon(hwnd, shared);
+                    if inside {
+                        if since == 0 {
+                            RT.with(|rt| rt.borrow_mut().hover_since = now);
+                        } else if !shown && now >= since + 600 {
+                            RT.with(|rt| rt.borrow_mut().hover_shown = true);
+                            render_balloon(hwnd, shared);
+                        } else if shown {
+                            render_balloon(hwnd, shared);
+                        }
+                    } else if since != 0 || shown {
+                        hide_balloon();
                     }
                     if RT.with(|rt| rt.borrow().is_popup) {
                         render_layered(hwnd);
