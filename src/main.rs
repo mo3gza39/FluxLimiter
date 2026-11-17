@@ -661,36 +661,21 @@ impl FluxApp {
     /// (Windows). Runs every frame; the dock thread paints on its
     /// own 500 ms timer.
     #[cfg(windows)]
-    /// The hover balloon's text, laid out the way
-    /// TrafficMonitor's hover card reads (the user's
-    /// reference): today's traffic as a total with the
-    /// upload/download split, then this month, then the
-    /// system figures the monitor samples. Lines whose data
-    /// the platform does not report are omitted rather than
-    /// shown as zeros.
+    /// The hover balloon's text: today's traffic as a total
+    /// with the upload/download split (TrafficMonitor's
+    /// phrasing, at the user's reference), then this month.
+    /// Traffic only — the user asked for exactly these two
+    /// lines, no system figures.
     fn hover_text(&self) -> String {
         let (t_down, t_up) = self.stats.today();
         let (m_down, m_up) = self.stats.current_month();
-        let mut text = format!(
-            "Traffic used today: {} (Upload: {} / Download: {})\nThis month: {}\nCPU usage: {:.0} %",
+        format!(
+            "Traffic used today: {} (Upload: {} / Download: {})\nThis month: {}",
             format_bytes(t_down + t_up),
             format_bytes(t_up),
             format_bytes(t_down),
             format_bytes(m_down + m_up),
-            self.snap.cpu_pct,
-        );
-        if self.snap.mem_total > 0 {
-            text += &format!(
-                "\nMemory usage: {}/{} ({:.0} %)",
-                format_bytes(self.snap.mem_used),
-                format_bytes(self.snap.mem_total),
-                self.snap.mem_used as f64 * 100.0 / self.snap.mem_total as f64,
-            );
-        }
-        if self.snap.cpu_freq_mhz > 0 {
-            text += &format!("\nCPU Freq: {:.2} GHz", self.snap.cpu_freq_mhz as f64 / 1000.0);
-        }
-        text
+        )
     }
 
     fn sync_dock(&self) {
