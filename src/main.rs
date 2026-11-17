@@ -544,7 +544,7 @@ impl Default for FluxApp {
         // zeroes them; the session's measured deltas keep
         // accumulating on top (and only those are recorded,
         // so nothing double-counts).
-        monitor.set_seed(stats.today_seed());
+        monitor.set_seed(stats.today_apps());
         let snap = monitor.poll();
         let strip_action = Arc::new(Mutex::new(None));
         #[cfg(windows)]
@@ -1271,8 +1271,12 @@ impl FluxApp {
                         // Per-app usage from the ETW engine:
                         // live rate + cumulative total. Shown
                         // for every row (System rows included);
-                        // a dash while the engine is off, never
-                        // an invented number.
+                        // while the engine is off, a stored
+                        // total from today still shows (it is
+                        // real, persisted data — just without a
+                        // live rate); a dash only when there is
+                        // nothing measured at all, never an
+                        // invented number.
                         for (rate, total) in [(app.down_rate, app.down_bytes), (app.up_rate, app.up_bytes)] {
                             if self.snap.etw_active {
                                 ui.add_sized([140.0, 20.0], egui::Label::new(format!(
@@ -1280,6 +1284,8 @@ impl FluxApp {
                                     format_speed(rate, self.use_bits),
                                     format_bytes(total)
                                 )));
+                            } else if total > 0 {
+                                ui.add_sized([140.0, 20.0], egui::Label::new(format_bytes(total)));
                             } else {
                                 ui.add_sized([140.0, 20.0], egui::Label::new(RichText::new("—").color(pal().muted)));
                             }

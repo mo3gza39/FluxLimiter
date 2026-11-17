@@ -95,18 +95,52 @@ impl Default for NetworkMonitor {
 }
 
 impl NetworkMonitor {
-    /// Load today's stored per-app totals (from
-    /// `StatsStore::today_seed`) as the display baseline.
+    /// Load today's stored per-app usage (from
+    /// `StatsStore::today_apps`) at startup. Two things are
+    /// seeded from it:
+    /// * the display baseline, so a running app's totals
+    ///   show the whole day (seed + this session), and
+    /// * the session list itself, so an app that was used
+    ///   today but has not run since the restart still has
+    ///   its row — stored totals, zero connections — instead
+    ///   of vanishing from the table.
     /// The store's "System" key maps to this monitor's
-    /// empty-path key, like the engine's own attribution.
-    pub fn set_seed(&mut self, seed: Vec<(String, u64, u64)>) {
-        for (key, down, up) in seed {
-            let key = if key == "System" {
+    /// empty-path key, like the engine's own attribution;
+    /// the seeded System row keys exactly like the live one
+    /// ("name:system"), so the two merge into one row.
+    pub fn set_seed(&mut self, seed: Vec<(String, String, u64, u64)>) {
+        for (key, name, down, up) in seed {
+            let is_system = key == "System";
+            let path = if is_system {
                 String::new()
             } else {
                 key.to_ascii_lowercase()
             };
-            self.seed.insert(key, (down, up));
+            self.seed.insert(path.clone(), (down, up));
+            let name = if name.is_empty() {
+                path.rsplit('\\').next().unwrap_or(&path).to_string()
+            } else {
+                name
+            };
+            let row = AppTraffic {
+                pid: 0,
+                name,
+                exe_path: path,
+                connections: 0,
+                down_bytes: down,
+                up_bytes: up,
+                down_rate: 0.0,
+                up_rate: 0.0,
+            };
+            let row_key = if row.exe_path.is_empty() {
+                format!("name:{}", row.name.to_ascii_lowercase())
+            } else {
+                row.exe_path.to_ascii_lowercase()
+            };
+            if !self.seen_index.contains_key(&row_key) {
+                self.seen_index.insert(row_key, self.seen_apps.len());
+                self.seen_apps.push(row);
+            }
         }
     }
 
