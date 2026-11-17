@@ -1052,10 +1052,27 @@ impl FluxApp {
     /// the Statistics page so the Dashboard is the stat
     /// cards plus the active applications table.
     fn usage_overview_cards(&mut self, ui: &mut egui::Ui) {
+        // The period's stored entries, computed before the
+        // columns so the two top cards can share one height:
+        // the Top card's content grows with its selector and
+        // row count while the chart's is fixed, and egui
+        // columns do not stretch frames to match — the pair
+        // must be given the same minimum height explicitly.
+        let stored = match self.stats_period {
+            1 => self.stats.apps_last_days(7),
+            2 => self.stats.apps_current_month(),
+            _ => self.stats.today_apps(),
+        };
+        let top_content = if stored.is_empty() {
+            82.0 // title + subtitle + selector + one note line
+        } else {
+            67.0 + 21.0 * stored.len().min(5) as f32
+        };
+        let row_h = top_content.max(161.0); // the chart card's content
         // ---- middle row ----
         ui.columns(2, |cols| {
             Self::card(&mut cols[0], |ui| {
-                ui.set_min_height(164.0);
+                ui.set_min_height(row_h);
                 ui.label(RichText::new("Top Applications").size(14.0).strong().color(pal().text));
                 ui.label(RichText::new("Ranked by measured data usage").color(pal().muted).size(11.0));
                 // Period selector: the persistent per-app
@@ -1084,19 +1101,16 @@ impl FluxApp {
                 // Ranked by the persistent per-app store —
                 // real measured bytes, including apps that
                 // already exited and usage from before a
-                // restart, summed over the chosen period.
-                let stored = match self.stats_period {
-                    1 => self.stats.apps_last_days(7),
-                    2 => self.stats.apps_current_month(),
-                    _ => self.stats.today_apps(),
-                };
+                // restart, summed over the chosen period
+                // (the entries were computed above the
+                // columns, where the shared height is set).
                 if stored.is_empty() {
                     ui.label(RichText::new("No per-app usage recorded in this period — it builds up while the measurement engine runs.").color(pal().muted));
                 }
                 self.app_usage_rows(ui, &stored, 5);
             });
             Self::card(&mut cols[1], |ui| {
-                ui.set_min_height(164.0);
+                ui.set_min_height(row_h);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Usage - Last 7 Days").size(14.0).strong().color(pal().text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
