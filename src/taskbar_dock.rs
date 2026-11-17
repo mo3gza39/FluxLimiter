@@ -54,6 +54,8 @@ pub struct DockShared {
     pub visible: AtomicBool,
     pub active: AtomicBool,
     pub use_bits: AtomicBool,
+    /// The app's light mode; the hover balloon follows it.
+    pub light: AtomicBool,
     pub action: Arc<Mutex<Option<StripAction>>>,
 }
 
@@ -66,6 +68,7 @@ impl DockShared {
             visible: AtomicBool::new(true),
             active: AtomicBool::new(false),
             use_bits: AtomicBool::new(false),
+            light: AtomicBool::new(false),
             action,
         }
     }
@@ -1139,7 +1142,8 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         }
     };
     let px = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-    let light = taskbar_light_theme();
+    // The balloon follows the app's own theme toggle.
+    let light = shared.light.load(Ordering::Relaxed);
     let (bg, fg): ([u8; 3], COLORREF) = if light {
         ([242, 242, 242], COLORREF(0x00141414))
     } else {
