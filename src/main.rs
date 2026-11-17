@@ -550,6 +550,9 @@ struct FluxApp {
     /// direction (None = the monitor's natural order).
     sort_col: Option<SortCol>,
     sort_asc: bool,
+    /// Statistics Top Applications period: 0 = today,
+    /// 1 = last 7 days, 2 = this month (session-only).
+    stats_period: u8,
     /// Sidebar icon "pop" animation: the page last navigated
     /// to and when (in ctx time), driving a 0.30 s scale pop
     /// on that page's icon.
@@ -615,6 +618,7 @@ impl Default for FluxApp {
             search: String::new(),
             sort_col: None,
             sort_asc: false,
+            stats_period: 0,
             nav_pop_page: Page::Dashboard,
             nav_pop_start: 0.0,
             quick_limit: None,
@@ -972,6 +976,77 @@ impl FluxApp {
             },
         );
     }
+    /// Ranked per-app usage rows (icon, name, bar, total)
+    /// from stored (path, name, received, sent) entries —
+    /// shared by the Statistics Top Applications card and
+    /// the Monthly page's by-application card. Bars scale to
+    /// the biggest entry shown.
+    fn app_usage_rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        entries: &[(String, String, u64, u64)],
+        limit: usize,
+    ) {
+        let peak = entries
+            .iter()
+            .take(limit)
+            .map(|t| t.2 + t.3)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        for entry in entries.iter().take(limit) {
+            let (path, name, down, up) = (&entry.0, &entry.1, &entry.2, &entry.3);
+            let total = down + up;
+            // A stand-in row so the icon, the click
+            // and the context menu behave exactly
+            // like the live table's rows. The System
+            // entry keeps an empty path: no menu, no
+            // quick-limit, just its measured usage.
+            let app = AppTraffic {
+                name: name.clone(),
+                exe_path: if path == "System" {
+                    String::new()
+                } else {
+                    path.clone()
+                },
+                down_bytes: *down,
+                up_bytes: *up,
+                ..Default::default()
+            };
+            let mut name_resp: Option<egui::Response> = None;
+            let tex = self.app_icon(ui.ctx(), &app.exe_path);
+            ui.horizontal(|ui| {
+                Self::icon_slot(ui, &tex);
+                name_resp = Some(
+                    ui.add_sized(
+                        [128.0, 18.0],
+                        egui::Label::new(&app.name).sense(egui::Sense::click()),
+                    )
+                    .on_hover_text(format!(
+                        "Download {} · Upload {}",
+                        format_bytes(*down),
+                        format_bytes(*up)
+                    )),
+                );
+                let w = 150.0 * total as f32 / peak as f32;
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(160.0, 9.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 4.0, pal().card_inner);
+                let mut fill = rect;
+                fill.max.x = rect.min.x + w.max(6.0);
+                ui.painter().rect_filled(fill, 4.0, GREEN);
+                ui.label(RichText::new(format_bytes(total)).color(pal().muted).size(11.0));
+            });
+            if let Some(resp) = &name_resp {
+                app_context_menu(resp, &app, &mut self.rules, &self.fw_result, &mut self.quick_limit);
+                if resp.clicked() && !app.exe_path.is_empty() {
+                    let cur = self.rules.get_or_default(&app.exe_path, &app.name);
+                    self.quick_limit = Some(QuickLimit::from_rule(&cur));
+                }
+            }
+            ui.add_space(3.0);
+        }
+    }
+
     /// Top Applications + the 7-day usage chart. These
     /// used to sit on the Dashboard; the user moved them to
     /// the Statistics page so the Dashboard is the stat
@@ -982,68 +1057,43 @@ impl FluxApp {
             Self::card(&mut cols[0], |ui| {
                 ui.set_min_height(164.0);
                 ui.label(RichText::new("Top Applications").size(14.0).strong().color(pal().text));
-                ui.label(RichText::new("Ranked by today's measured data usage").color(pal().muted).size(11.0));
-                ui.add_space(8.0);
-                // Step 4: ranked by the persistent per-app
-                // store — real measured bytes for the whole
-                // day, including apps that already exited and
-                // usage from before a restart.
-                let stored = self.stats.today_apps();
-                let top: Vec<&(String, String, u64, u64)> = stored.iter().take(5).collect();
-                if top.is_empty() {
-                    ui.label(RichText::new("No per-app usage recorded yet today — it builds up while the measurement engine runs.").color(pal().muted));
-                }
-                let peak = top.iter().map(|t| t.2 + t.3).max().unwrap_or(1).max(1);
-                for (path, name, down, up) in top {
-                    let total = down + up;
-                    // A stand-in row so the icon, the click
-                    // and the context menu behave exactly
-                    // like the live table's rows. The System
-                    // entry keeps an empty path: no menu, no
-                    // quick-limit, just its measured usage.
-                    let app = AppTraffic {
-                        name: name.clone(),
-                        exe_path: if path == "System" {
-                            String::new()
-                        } else {
-                            path.clone()
-                        },
-                        down_bytes: *down,
-                        up_bytes: *up,
-                        ..Default::default()
-                    };
-                    let mut name_resp: Option<egui::Response> = None;
-                    let tex = self.app_icon(ui.ctx(), &app.exe_path);
-                    ui.horizontal(|ui| {
-                        Self::icon_slot(ui, &tex);
-                        name_resp = Some(
-                            ui.add_sized(
-                                [128.0, 18.0],
-                                egui::Label::new(&app.name).sense(egui::Sense::click()),
-                            )
-                            .on_hover_text(format!(
-                                "Download {} · Upload {}",
-                                format_bytes(*down),
-                                format_bytes(*up)
-                            )),
-                        );
-                        let w = 150.0 * total as f32 / peak as f32;
-                        let (rect, _) = ui.allocate_exact_size(Vec2::new(160.0, 9.0), egui::Sense::hover());
-                        ui.painter().rect_filled(rect, 4.0, pal().card_inner);
-                        let mut fill = rect;
-                        fill.max.x = rect.min.x + w.max(6.0);
-                        ui.painter().rect_filled(fill, 4.0, GREEN);
-                        ui.label(RichText::new(format_bytes(total)).color(pal().muted).size(11.0));
-                    });
-                    if let Some(resp) = &name_resp {
-                        app_context_menu(resp, &app, &mut self.rules, &self.fw_result, &mut self.quick_limit);
-                        if resp.clicked() && !app.exe_path.is_empty() {
-                            let cur = self.rules.get_or_default(&app.exe_path, &app.name);
-                            self.quick_limit = Some(QuickLimit::from_rule(&cur));
+                ui.label(RichText::new("Ranked by measured data usage").color(pal().muted).size(11.0));
+                // Period selector: the persistent per-app
+                // store summed over today, the last 7 days,
+                // or this calendar month.
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    for (idx, label) in [(0u8, "Today"), (1u8, "7 days"), (2u8, "Month")] {
+                        let selected = self.stats_period == idx;
+                        let btn = egui::Button::new(
+                            RichText::new(label)
+                                .size(11.5)
+                                .color(if selected { pal().text } else { pal().muted }),
+                        )
+                        .fill(if selected { pal().dd_fill } else { pal().card_inner })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if selected { pal().dd_stroke } else { pal().border },
+                        ));
+                        if ui.add_sized([56.0, 22.0], btn).clicked() {
+                            self.stats_period = idx;
                         }
                     }
-                    ui.add_space(3.0);
+                });
+                ui.add_space(8.0);
+                // Ranked by the persistent per-app store —
+                // real measured bytes, including apps that
+                // already exited and usage from before a
+                // restart, summed over the chosen period.
+                let stored = match self.stats_period {
+                    1 => self.stats.apps_last_days(7),
+                    2 => self.stats.apps_current_month(),
+                    _ => self.stats.today_apps(),
+                };
+                if stored.is_empty() {
+                    ui.label(RichText::new("No per-app usage recorded in this period — it builds up while the measurement engine runs.").color(pal().muted));
                 }
+                self.app_usage_rows(ui, &stored, 5);
             });
             Self::card(&mut cols[1], |ui| {
                 ui.set_min_height(164.0);
@@ -1720,6 +1770,20 @@ impl FluxApp {
                     ui.add_space(4.0);
                 }
             });
+        });
+        ui.add_space(12.0);
+        // The month's per-app breakdown, from the same
+        // persistent store (step 4) summed over the calendar
+        // month — the Monthly page's answer to Top
+        // Applications.
+        let month_apps = self.stats.apps_current_month();
+        Self::card(ui, |ui| {
+            Self::card_label(ui, "Applications — this month", pal().muted);
+            ui.add_space(6.0);
+            if month_apps.is_empty() {
+                ui.label(RichText::new("No per-app usage recorded this month yet — it builds up while the measurement engine runs.").color(pal().muted));
+            }
+            self.app_usage_rows(ui, &month_apps, 10);
         });
     }
 

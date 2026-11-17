@@ -63,6 +63,30 @@ fn today_string() -> String {
     civil_from_days((secs / 86_400) as i64)
 }
 
+/// Inverse of `civil_from_days` (Hinnant's days-from-civil),
+/// for date arithmetic on the stored local `yyyy-mm-dd`
+/// strings: shift a date by whole days without a clock.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn date_shift(date: &str, delta_days: i64) -> String {
+    let (Ok(y), Ok(m), Ok(d)) = (
+        date[0..4].parse::<i64>(),
+        date[5..7].parse::<i64>(),
+        date[8..10].parse::<i64>(),
+    ) else {
+        return date.to_string();
+    };
+    civil_from_days(days_from_civil(y, m, d) + delta_days)
+}
+
 /// Howard Hinnant's civil-from-days algorithm (public domain math).
 fn civil_from_days(z: i64) -> String {
     let z = z + 719_468;
@@ -166,6 +190,55 @@ impl StatsStore {
         self.apps_on(&today_string())
     }
 
+    /// Per-app usage summed over every stored day in the
+    /// inclusive range [start, end] (`yyyy-mm-dd` strings,
+    /// which sort chronologically), biggest total first —
+    /// the same tuple shape as `apps_on`.
+    pub fn apps_between(&self, start: &str, end: &str) -> Vec<(String, String, u64, u64)> {
+        // BTreeMap::range panics on an inverted range; the
+        // callers build sane ranges, but never trust that.
+        if start > end {
+            return Vec::new();
+        }
+        let mut acc: std::collections::HashMap<String, (String, u64, u64)> =
+            std::collections::HashMap::new();
+        for day in self
+            .file
+            .apps
+            .range(start.to_string()..=end.to_string())
+            .map(|(_, day)| day)
+        {
+            for (path, u) in day {
+                let e = acc
+                    .entry(path.clone())
+                    .or_insert_with(|| (u.name.clone(), 0, 0));
+                if e.0.is_empty() && !u.name.is_empty() {
+                    e.0 = u.name.clone();
+                }
+                e.1 += u.received;
+                e.2 += u.sent;
+            }
+        }
+        let mut v: Vec<(String, String, u64, u64)> = acc
+            .into_iter()
+            .map(|(p, (n, r, s))| (p, n, r, s))
+            .collect();
+        v.sort_by(|a, b| (b.2 + b.3).cmp(&(a.2 + a.3)));
+        v
+    }
+
+    /// Per-app usage for the last `n` days including today.
+    pub fn apps_last_days(&self, n: i64) -> Vec<(String, String, u64, u64)> {
+        let today = today_string();
+        self.apps_between(&date_shift(&today, -(n.max(1) - 1)), &today)
+    }
+
+    /// Per-app usage for the current calendar month.
+    pub fn apps_current_month(&self) -> Vec<(String, String, u64, u64)> {
+        let today = today_string();
+        self.apps_between(&format!("{}-01", &today[..7]), &today)
+    }
+
     /// (Today's stored per-app usage also seeds the monitor
     /// at startup — see `NetworkMonitor::set_seed`, which
     /// takes `today_apps` directly.)
@@ -251,6 +324,30 @@ mod tests {
         assert_eq!(apps[1].0, "System");
         // The other day is kept separate.
         assert_eq!(s.apps_on("2026-11-16")[0].2, 999);
+    }
+
+    #[test]
+    fn apps_between_sums_the_whole_range() {
+        let mut s = temp_store("between");
+        s.add_app_on("2026-11-15", "c:\\apps\\curl.exe", "curl.exe", 10, 1);
+        s.add_app_on("2026-11-16", "c:\\apps\\curl.exe", "curl.exe", 20, 2);
+        s.add_app_on("2026-11-17", "c:\\apps\\curl.exe", "curl.exe", 40, 4);
+        s.add_app_on("2026-11-17", "System", "System", 5, 5);
+        s.add_app_on("2026-11-10", "c:\\apps\\curl.exe", "curl.exe", 999, 0);
+        // Inclusive range: the 10th is outside, the rest sum.
+        let v = s.apps_between("2026-11-15", "2026-11-17");
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].0, "c:\\apps\\curl.exe");
+        assert_eq!((v[0].2, v[0].3), (70, 7));
+        assert_eq!(v[1].0, "System");
+        // A single-day range matches apps_on.
+        assert_eq!(
+            s.apps_between("2026-11-17", "2026-11-17"),
+            s.apps_on("2026-11-17")
+        );
+        // Date shifting crosses month and year boundaries.
+        assert_eq!(date_shift("2026-11-17", -6), "2026-11-11");
+        assert_eq!(date_shift("2026-01-01", -1), "2025-12-31");
     }
 
     #[test]
