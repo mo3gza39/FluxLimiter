@@ -5,6 +5,46 @@
 //! Both are Windows-only; elsewhere they report `false` and the UI
 //! disables the menu items instead of pretending.
 
+/// Relaunch this executable elevated (the "runas" verb) so the
+/// caller can exit and let the elevated instance take over —
+/// the one-click answer to features that need an administrator
+/// process, like the ETW session behind per-app usage.
+/// Returns true when the elevated process actually started
+/// (approving a firewall UAC prompt does NOT elevate this
+/// app; only relaunching it does).
+pub fn relaunch_elevated() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let file: Vec<u16> = exe
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let result = unsafe {
+            ShellExecuteW(
+                HWND(std::ptr::null_mut()),
+                w!("runas"),
+                PCWSTR(file.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+            )
+        };
+        // ShellExecute returns a pseudo-handle > 32 on success.
+        return result.0 as isize > 32;
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Open Explorer with the executable selected ("Open file location").
 ///
 /// Goes through ShellExecute so the `/select,"..."` parameter

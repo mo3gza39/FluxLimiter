@@ -44,6 +44,11 @@ pub struct Snapshot {
     /// True while the ETW engine is running; when false the
     /// per-app byte fields carry no data.
     pub etw_active: bool,
+    /// The Windows error code when the ETW engine failed to
+    /// start (5 = access denied, i.e. the app itself is not
+    /// running as administrator), so the UI can say exactly
+    /// what is wrong instead of guessing.
+    pub etw_error: Option<u32>,
 }
 
 pub struct NetworkMonitor {
@@ -112,6 +117,7 @@ impl NetworkMonitor {
             up_delta: d_sent,
             apps: active_apps(),
             etw_active: false,
+            etw_error: None,
         };
         #[cfg(windows)]
         self.attach_bytes(&mut snap, dt);
@@ -137,6 +143,9 @@ impl NetworkMonitor {
             None => return,
         };
         snap.etw_active = etw.is_running();
+        if let crate::etw::EtwStatus::Failed(code) = etw.status() {
+            snap.etw_error = Some(code);
+        }
         if !snap.etw_active {
             return;
         }

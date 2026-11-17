@@ -978,7 +978,33 @@ impl FluxApp {
             });
             ui.add_space(8.0);
             if !self.snap.etw_active {
-                ui.label(RichText::new("Per-app usage is off — for now it needs administrator rights; the service takes over in step 5.").color(MUTED).size(11.0));
+                match self.snap.etw_error {
+                    // Access denied: the app process itself is
+                    // not elevated. (Approving the firewall UAC
+                    // prompt elevates netsh only, never the app.)
+                    Some(5) => {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Per-app usage is off — the app itself must run as administrator.").color(MUTED).size(11.0));
+                            if ui.small_button("Restart as administrator").clicked()
+                                && fluxlimiter::shell_actions::relaunch_elevated()
+                            {
+                                std::process::exit(0);
+                            }
+                        });
+                    }
+                    Some(code) => {
+                        ui.label(
+                            RichText::new(format!(
+                                "Per-app usage is off — the measurement engine failed to start (Windows error {code})."
+                            ))
+                            .color(MUTED)
+                            .size(11.0),
+                        );
+                    }
+                    None => {
+                        ui.label(RichText::new("Per-app usage is starting…").color(MUTED).size(11.0));
+                    }
+                }
                 ui.add_space(4.0);
             }
             // column headers — APPLICATION, CONNECTIONS,
