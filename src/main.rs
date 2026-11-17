@@ -361,9 +361,38 @@ fn pal() -> &'static Palette {
     }
 }
 
+/// The soft drop shadow under cards and windows — the
+/// design's depth cue. On the light palette it is the faint
+/// blue-grey float of the user's reference page; on dark a
+/// short black falloff that just lifts the card off the
+/// background.
+fn theme_shadow(light: bool) -> egui::epaint::Shadow {
+    if light {
+        egui::epaint::Shadow {
+            offset: egui::Vec2::new(0.0, 2.0),
+            blur: 10.0,
+            spread: 0.0,
+            color: Color32::from_rgba_unmultiplied(31, 58, 95, 22),
+        }
+    } else {
+        egui::epaint::Shadow {
+            offset: egui::Vec2::new(0.0, 1.0),
+            blur: 6.0,
+            spread: 0.0,
+            color: Color32::from_rgba_unmultiplied(0, 0, 0, 90),
+        }
+    }
+}
+
+fn card_shadow() -> egui::epaint::Shadow {
+    theme_shadow(LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// egui's own widget colours for the active palette, so the
 /// widgets the app does not paint by hand (popups, scroll
-/// bars, text fields) follow the chosen mode too.
+/// bars, text fields) follow the chosen mode too. Corner
+/// radii follow the design's scale: windows 14, menus 10,
+/// controls 8.
 fn theme_visuals(light: bool) -> egui::Visuals {
     let p = if light { &LIGHT_PALETTE } else { &DARK_PALETTE };
     let mut v = if light {
@@ -375,6 +404,26 @@ fn theme_visuals(light: bool) -> egui::Visuals {
     v.window_fill = p.card;
     v.extreme_bg_color = p.card_inner;
     v.faint_bg_color = p.card_inner;
+    v.window_rounding = egui::Rounding::same(14.0);
+    v.menu_rounding = egui::Rounding::same(10.0);
+    v.window_shadow = theme_shadow(light);
+    v.popup_shadow = theme_shadow(light);
+    for w in [
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        w.rounding = egui::Rounding::same(8.0);
+    }
+    v.widgets.inactive.bg_fill = p.card_inner;
+    v.widgets.inactive.weak_bg_fill = p.card_inner;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    v.widgets.hovered.bg_fill = p.dd_hover;
+    v.widgets.hovered.weak_bg_fill = p.dd_hover;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.dd_stroke);
+    v.widgets.active.bg_fill = p.dd_fill;
+    v.widgets.active.weak_bg_fill = p.dd_fill;
     v
 }
 
@@ -699,9 +748,22 @@ impl FluxApp {
         egui::Frame::none()
             .fill(pal().card)
             .stroke(Stroke::new(1.0_f32, pal().border))
-            .rounding(12.0)
-            .inner_margin(14.0)
+            .rounding(14.0)
+            .shadow(card_shadow())
+            .inner_margin(16.0)
             .show(ui, add);
+    }
+
+    /// A hairline divider in the palette's row-line colour,
+    /// the design's one separator (rules list, settings rows,
+    /// the table header).
+    fn divider(ui: &mut egui::Ui) {
+        let r = ui.available_rect_before_wrap();
+        let y = ui.cursor().min.y;
+        ui.painter().line_segment(
+            [egui::pos2(r.min.x, y), egui::pos2(r.max.x, y)],
+            Stroke::new(1.0_f32, pal().row_line),
+        );
     }
 
     /// Small muted card label, the design's section voice.
@@ -744,6 +806,22 @@ impl FluxApp {
     fn toggle_row(ui: &mut egui::Ui, label: &str, on: &mut bool) {
         ui.horizontal(|ui| {
             ui.label(label);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                Self::toggle_switch(ui, on);
+            });
+        });
+    }
+
+    /// A settings row: the label with a one-line muted
+    /// explanation under it, the switch on the right. The
+    /// description is what lets a setting stand on its own
+    /// without a help paragraph at the card's foot.
+    fn toggle_row_desc(ui: &mut egui::Ui, label: &str, desc: &str, on: &mut bool) {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(label).color(pal().text));
+                ui.label(RichText::new(desc).color(pal().muted).size(11.0));
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 Self::toggle_switch(ui, on);
             });
@@ -1502,9 +1580,7 @@ impl FluxApp {
                 ui.label(RichText::new(&rule.exe_path).color(pal().muted).size(10.5));
                 if i + 1 < count {
                     ui.add_space(3.0);
-                    let r = ui.available_rect_before_wrap();
-                    let y = ui.cursor().min.y;
-                    ui.painter().line_segment([egui::pos2(r.min.x, y), egui::pos2(r.max.x, y)], Stroke::new(1.0_f32, pal().row_line));
+                    Self::divider(ui);
                     ui.add_space(3.0);
                 }
             }
@@ -1528,28 +1604,43 @@ impl FluxApp {
     /// stored and an About block.
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         Self::card(ui, |ui| {
-            ui.label(RichText::new("General").size(14.0).strong().color(pal().text));
-            ui.add_space(6.0);
-            Self::toggle_row(ui, "Taskbar speed strip", &mut self.show_strip);
-            ui.add_space(4.0);
-            Self::toggle_row(ui, "Show speeds in bits", &mut self.use_bits);
-            ui.add_space(4.0);
+            ui.label(RichText::new("Appearance").size(14.0).strong().color(pal().text));
+            ui.add_space(8.0);
             let was_light = self.light_mode;
-            Self::toggle_row(ui, "Light mode", &mut self.light_mode);
+            Self::toggle_row_desc(
+                ui,
+                "Light mode",
+                "A bright palette — white cards on a pale blue-grey background. The deep navy stays the default.",
+                &mut self.light_mode,
+            );
             if self.light_mode != was_light {
                 self.theme_dirty = true;
             }
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("The speed strip docks next to the system tray clock. Speeds are binary KB/s unless bits are selected.")
-                    .color(pal().muted)
-                    .size(11.0),
+        });
+        ui.add_space(12.0);
+        Self::card(ui, |ui| {
+            ui.label(RichText::new("General").size(14.0).strong().color(pal().text));
+            ui.add_space(8.0);
+            Self::toggle_row_desc(
+                ui,
+                "Taskbar speed strip",
+                "Live download and upload speeds docked next to the system tray clock.",
+                &mut self.show_strip,
+            );
+            ui.add_space(6.0);
+            Self::divider(ui);
+            ui.add_space(6.0);
+            Self::toggle_row_desc(
+                ui,
+                "Show speeds in bits",
+                "Speeds are binary KB/s by default; this switches every speed readout to bits (Kb/s).",
+                &mut self.use_bits,
             );
         });
         ui.add_space(12.0);
         Self::card(ui, |ui| {
             ui.label(RichText::new("Data").size(14.0).strong().color(pal().text));
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.label(
                 RichText::new(format!(
                     "Rules and usage statistics are stored in {}",
@@ -1558,11 +1649,20 @@ impl FluxApp {
                 .color(pal().muted)
                 .size(12.0),
             );
+            ui.add_space(8.0);
+            if ui
+                .add_sized([110.0, 26.0], egui::Button::new("Open folder"))
+                .clicked()
+            {
+                fluxlimiter::shell_actions::open_folder(
+                    &fluxlimiter::rules::user_data_dir(),
+                );
+            }
         });
         ui.add_space(12.0);
         Self::card(ui, |ui| {
             ui.label(RichText::new("About").size(14.0).strong().color(pal().text));
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.label(RichText::new(format!("FluxLimiter v{}", env!("CARGO_PKG_VERSION"))).color(pal().text));
             ui.add_space(2.0);
             ui.label(
@@ -1570,6 +1670,15 @@ impl FluxApp {
                     .color(pal().muted)
                     .size(12.0),
             );
+            ui.add_space(8.0);
+            if ui
+                .add_sized([150.0, 26.0], egui::Button::new("GitHub repository"))
+                .clicked()
+            {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(
+                    "https://github.com/mo3gza39/FluxLimiter",
+                ));
+            }
         });
     }
 
@@ -2027,7 +2136,8 @@ impl eframe::App for FluxApp {
                 egui::Frame::none()
                     .fill(pal().card)
                     .stroke(Stroke::new(1.0_f32, pal().border))
-                    .rounding(10.0)
+                    .rounding(14.0)
+                    .shadow(card_shadow())
                     .inner_margin(10.0)
                     .show(ui, |ui| {
                         Self::card_label(ui, "Status", pal().muted);

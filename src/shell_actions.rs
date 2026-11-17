@@ -111,5 +111,37 @@ pub fn file_properties(exe_path: &str) -> bool {
     }
 }
 
+/// Open a folder itself in Explorer (the Settings page's
+/// "Open folder" for the data directory).
+pub fn open_folder(dir: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        let file: Vec<u16> = dir
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let result = unsafe {
+            ShellExecuteW(
+                HWND(std::ptr::null_mut()),
+                w!("open"),
+                PCWSTR(file.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+            )
+        };
+        return result.0 as isize > 32;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        false
+    }
+}
+
 /// Whether the shell actions can work on this platform at all.
 pub const AVAILABLE: bool = cfg!(windows);
