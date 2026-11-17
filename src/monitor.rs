@@ -17,7 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
-use sysinfo::Networks;
+use sysinfo::{CpuRefreshKind, Networks, System};
 
 #[derive(Debug, Clone, Default)]
 pub struct AppTraffic {
@@ -44,10 +44,20 @@ pub struct Snapshot {
     /// True while the ETW engine is running; when false the
     /// per-app byte fields carry no data.
     pub etw_active: bool,
+    /// Whole-system figures for the taskbar balloon, in the
+    /// spirit of TrafficMonitor's hover card: global CPU
+    /// usage (%), memory used/total (bytes), and the CPU
+    /// frequency (MHz, 0 when the platform reports none).
+    pub cpu_pct: f32,
+    pub mem_used: u64,
+    pub mem_total: u64,
+    pub cpu_freq_mhz: u64,
 }
 
 pub struct NetworkMonitor {
     networks: Networks,
+    /// Global CPU / memory sampler for the balloon figures.
+    system: System,
     last_recv: u64,
     last_sent: u64,
     last_time: Instant,
@@ -79,8 +89,14 @@ impl NetworkMonitor {
     pub fn new() -> Self {
         let networks = Networks::new_with_refreshed_list();
         let (r, s) = totals(&networks);
+        // Prime the CPU sampler: usage is a delta between
+        // refreshes, so the first poll needs a baseline.
+        let mut system = System::new();
+        system.refresh_cpu_specifics(CpuRefreshKind::new().with_frequency());
+        system.refresh_memory();
         Self {
             networks,
+            system,
             last_recv: r,
             last_sent: s,
             last_time: Instant::now(),
@@ -97,6 +113,9 @@ impl NetworkMonitor {
 
     pub fn poll(&mut self) -> Snapshot {
         self.networks.refresh();
+        self.system
+            .refresh_cpu_specifics(CpuRefreshKind::new().with_frequency());
+        self.system.refresh_memory();
         let (recv, sent) = totals(&self.networks);
         let dt = self.last_time.elapsed().as_secs_f64().max(0.001);
         let d_recv = recv.saturating_sub(self.last_recv);
@@ -112,6 +131,15 @@ impl NetworkMonitor {
             up_delta: d_sent,
             apps: active_apps(),
             etw_active: false,
+            cpu_pct: self.system.global_cpu_usage(),
+            mem_used: self.system.used_memory(),
+            mem_total: self.system.total_memory(),
+            cpu_freq_mhz: self
+                .system
+                .cpus()
+                .first()
+                .map(|c| c.frequency())
+                .unwrap_or(0),
         };
         #[cfg(windows)]
         self.attach_bytes(&mut snap, dt);
