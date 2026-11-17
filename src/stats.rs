@@ -166,6 +166,17 @@ impl StatsStore {
         self.apps_on(&today_string())
     }
 
+    /// Today's per-app totals as (key, received, sent): the
+    /// seed the monitor adds this session's measured totals
+    /// onto at startup, so the apps table shows the whole
+    /// day's usage, not just the current session's.
+    pub fn today_seed(&self) -> Vec<(String, u64, u64)> {
+        self.today_apps()
+            .into_iter()
+            .map(|(p, _name, r, s)| (p, r, s))
+            .collect()
+    }
+
     pub fn day(&self, date: &str) -> (u64, u64) {
         self.file
             .days

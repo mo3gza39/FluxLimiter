@@ -60,6 +60,13 @@ pub struct Snapshot {
 
 pub struct NetworkMonitor {
     networks: Networks,
+    /// Today's per-app totals as loaded from the persistent
+    /// store at startup (keyed like `prev_path_totals`, the
+    /// System row under ""). Displayed totals are seed +
+    /// this session's engine totals; the store itself keeps
+    /// accumulating only the session's deltas, so nothing is
+    /// ever counted twice.
+    seed: HashMap<String, (u64, u64)>,
     last_recv: u64,
     last_sent: u64,
     last_time: Instant,
@@ -88,11 +95,27 @@ impl Default for NetworkMonitor {
 }
 
 impl NetworkMonitor {
+    /// Load today's stored per-app totals (from
+    /// `StatsStore::today_seed`) as the display baseline.
+    /// The store's "System" key maps to this monitor's
+    /// empty-path key, like the engine's own attribution.
+    pub fn set_seed(&mut self, seed: Vec<(String, u64, u64)>) {
+        for (key, down, up) in seed {
+            let key = if key == "System" {
+                String::new()
+            } else {
+                key.to_ascii_lowercase()
+            };
+            self.seed.insert(key, (down, up));
+        }
+    }
+
     pub fn new() -> Self {
         let networks = Networks::new_with_refreshed_list();
         let (r, s) = totals(&networks);
         Self {
             networks,
+            seed: HashMap::new(),
             last_recv: r,
             last_sent: s,
             last_time: Instant::now(),
@@ -177,13 +200,21 @@ impl NetworkMonitor {
         }
         for app in &mut snap.apps {
             let key = app.exe_path.to_ascii_lowercase();
+            // Displayed totals are the whole day's: the
+            // stored seed plus this session's engine total
+            // (or the seed alone for an app that has a stored
+            // total but no traffic yet this session).
+            let (sd, su) = self.seed.get(&key).copied().unwrap_or((0, 0));
             if let Some(&(down, up)) = per_path.get(&key) {
-                app.down_bytes = down;
-                app.up_bytes = up;
+                app.down_bytes = sd + down;
+                app.up_bytes = su + up;
                 if let Some(&(prev_down, prev_up)) = self.prev_path_totals.get(&key) {
                     app.down_rate = (down.saturating_sub(prev_down) as f64 / dt).max(0.0);
                     app.up_rate = (up.saturating_sub(prev_up) as f64 / dt).max(0.0);
                 }
+            } else if sd > 0 || su > 0 {
+                app.down_bytes = sd;
+                app.up_bytes = su;
             }
         }
         // The deltas this poll adds, for the persistent

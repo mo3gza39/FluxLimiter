@@ -157,12 +157,10 @@ impl Page {
     }
 }
 
-/// Sidebar navigation colors: a quiet tinted pill for the
-/// current page (not a loud solid block), a fainter one on
-/// hover, and a blue accent bar on the pill's left edge.
-const NAV_SEL: Color32 = Color32::from_rgb(23, 50, 74);
-const NAV_HOV: Color32 = Color32::from_rgb(17, 37, 55);
-const NAV_TEXT: Color32 = Color32::from_rgb(196, 213, 226);
+/// Sidebar navigation colors live in the palette (nav_sel /
+/// nav_hov / nav_text): a quiet tinted pill for the current
+/// page (not a loud solid block), a fainter one on hover,
+/// and a blue accent bar on the pill's left edge.
 
 /// Each sidebar page's accent color, shared by its icon and
 /// the selection glow behind it.
@@ -312,6 +310,9 @@ struct Palette {
     dd_fill: Color32,
     dd_hover: Color32,
     dd_stroke: Color32,
+    nav_sel: Color32,
+    nav_hov: Color32,
+    nav_text: Color32,
 }
 
 const DARK_PALETTE: Palette = Palette {
@@ -327,6 +328,9 @@ const DARK_PALETTE: Palette = Palette {
     dd_fill: Color32::from_rgb(27, 48, 73),
     dd_hover: Color32::from_rgb(34, 60, 90),
     dd_stroke: Color32::from_rgb(42, 74, 107),
+    nav_sel: Color32::from_rgb(23, 50, 74),
+    nav_hov: Color32::from_rgb(17, 37, 55),
+    nav_text: Color32::from_rgb(196, 213, 226),
 };
 
 const LIGHT_PALETTE: Palette = Palette {
@@ -342,6 +346,9 @@ const LIGHT_PALETTE: Palette = Palette {
     dd_fill: Color32::from_rgb(255, 255, 255),
     dd_hover: Color32::from_rgb(233, 242, 252),
     dd_stroke: Color32::from_rgb(196, 214, 232),
+    nav_sel: Color32::from_rgb(219, 234, 250),
+    nav_hov: Color32::from_rgb(233, 242, 252),
+    nav_text: Color32::from_rgb(71, 94, 116),
 };
 
 static LIGHT_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -530,7 +537,14 @@ struct FluxApp {
 
 impl Default for FluxApp {
     fn default() -> Self {
+        let stats = StatsStore::load_default();
         let mut monitor = NetworkMonitor::new();
+        // Step 4: the table's per-app totals start from
+        // today's stored usage, so a restart no longer
+        // zeroes them; the session's measured deltas keep
+        // accumulating on top (and only those are recorded,
+        // so nothing double-counts).
+        monitor.set_seed(stats.today_seed());
         let snap = monitor.poll();
         let strip_action = Arc::new(Mutex::new(None));
         #[cfg(windows)]
@@ -541,7 +555,7 @@ impl Default for FluxApp {
         };
         Self {
             monitor,
-            stats: StatsStore::load_default(),
+            stats,
             rules: RulesStore::load_default(),
             snap,
             last_poll: Instant::now(),
@@ -1027,21 +1041,21 @@ impl FluxApp {
         let month_frac = month_total as f32 / quota as f32;
         ui.columns(4, |cols| {
             Self::card(&mut cols[0], |ui| {
-                ui.set_min_height(88.0);
+                ui.set_min_height(108.0);
                 Self::card_label(ui, "Download", GREEN);
                 ui.label(RichText::new(format_speed(self.snap.down_bps, self.use_bits)).size(21.0).strong().color(pal().text));
                 ui.add_space(4.0);
                 Self::sparkline(ui, &self.history, 0, GREEN);
             });
             Self::card(&mut cols[1], |ui| {
-                ui.set_min_height(88.0);
+                ui.set_min_height(108.0);
                 Self::card_label(ui, "Upload", BLUE);
                 ui.label(RichText::new(format_speed(self.snap.up_bps, self.use_bits)).size(21.0).strong().color(pal().text));
                 ui.add_space(4.0);
                 Self::sparkline(ui, &self.history, 1, BLUE);
             });
             Self::card(&mut cols[2], |ui| {
-                ui.set_min_height(88.0);
+                ui.set_min_height(108.0);
                 Self::card_label(ui, "Daily Usage", pal().muted);
                 ui.label(RichText::new(format_bytes(d_down + d_up)).size(21.0).strong().color(pal().text));
                 ui.label(RichText::new(format!("Down {}   Up {}", format_bytes(d_down), format_bytes(d_up))).color(pal().muted).size(11.0));
@@ -1050,7 +1064,7 @@ impl FluxApp {
                 ui.label(RichText::new("Share of the monthly quota").color(pal().muted).size(10.0));
             });
             Self::card(&mut cols[3], |ui| {
-                ui.set_min_height(88.0);
+                ui.set_min_height(108.0);
                 Self::card_label(ui, "Monthly Usage", pal().muted);
                 ui.label(RichText::new(format!("{} / {} GB", format_bytes(month_total), MONTHLY_QUOTA_GB)).size(21.0).strong().color(pal().text));
                 ui.add_space(2.0);
@@ -1893,7 +1907,7 @@ impl eframe::App for FluxApp {
                         egui::Sense::click(),
                     );
                     if resp.hovered() && self.page != nav_items[i].0 {
-                        ui.painter().rect_filled(rect, 9.0, NAV_HOV);
+                        ui.painter().rect_filled(rect, 9.0, pal().nav_hov);
                     }
                     nav_rects.push(rect);
                     nav_resps.push(resp);
@@ -1945,7 +1959,7 @@ impl eframe::App for FluxApp {
                     Vec2::new(target.width(), 37.0),
                 );
                 let painter = ui.painter();
-                painter.rect_filled(pill, 9.0, NAV_SEL);
+                painter.rect_filled(pill, 9.0, pal().nav_sel);
                 // Accent bar on the pill's left edge.
                 painter.rect_filled(
                     egui::Rect::from_min_max(
@@ -1958,7 +1972,7 @@ impl eframe::App for FluxApp {
                 for (i, (page, name)) in nav_items.iter().enumerate() {
                     let rect = nav_rects[i];
                     let selected = self.page == *page;
-                    let fg = if selected { pal().text } else { NAV_TEXT };
+                    let fg = if selected { pal().text } else { pal().nav_text };
                     let icon_rect = egui::Rect::from_min_size(
                         egui::pos2(rect.min.x + 12.0, rect.center().y - 8.0),
                         Vec2::splat(16.0),
