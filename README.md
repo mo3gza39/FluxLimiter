@@ -1,120 +1,109 @@
-# FluxLimiter — Rust edition
+# FluxLimiter
 
-The all-Rust rebuild of FluxLimiter (a NetLimiter-like traffic monitor
-and limiter for Windows). It supersedes two earlier codebases, whose
-useful work was audited before a line of Rust was written:
+[![Rust build](https://github.com/mo3gza39/FluxLimiter/actions/workflows/rust-build.yml/badge.svg)](https://github.com/mo3gza39/FluxLimiter/actions/workflows/rust-build.yml)
 
-* the **C# / .NET 8 WinForms project** — the user's repo
-  <https://github.com/mo3gza39/FluxLimiter> (main @ `02965cf`, Windows
-  CI green) and its `FluxLimiter-FINAL` zip snapshot (Round 5);
-* the **Python + PySide6 prototype** built in chat — now only a design
-  reference.
-
-## Screenshots
-
-The dashboard of the running app, under real traffic (live download):
+A NetLimiter-style network monitor and limiter for Windows, written
+entirely in **Rust** — a single small `.exe`, no runtime to install.
+Dark egui interface, speeds in binary KB/s, and a hard rule the whole
+project is built around: **no invented numbers** — every figure on
+screen is measured, and anything that cannot be measured yet is
+labelled as such instead of being faked.
 
 ![FluxLimiter dashboard](docs/screenshots/dashboard.png)
 
-Captured from the actual running build (the UI is egui, so it renders
-identically on Windows). The active-applications table is empty in
-this capture because per-app connection tables are Windows-only
-(IP Helper); on Windows it fills in. Nothing in the shot is mocked:
-the speeds and the 162 MB daily total are the app's own live counters.
+*The dashboard. Current builds add per-app DOWN/UP usage columns,
+click-to-sort headers and per-app totals to this table (see below).*
 
-## What was carried over from the C# project (and what was not)
+## Features
 
-Carried over (designs, semantics and verified logic — reimplemented in Rust):
+- **Live dashboard** — global download/upload speeds with sparklines,
+  daily and monthly usage against a quota, all on a 1-second tick.
+- **Per-app usage, measured for real** — an ETW collector
+  (`Microsoft-Windows-Kernel-Network`) sums the `size` property of the
+  TCP/UDP data events per process and aggregates them per executable:
+  live rate **and** cumulative total for every app, in DOWN/UP columns
+  on the Dashboard and Applications pages. The method was validated
+  against a known-size download before it ever reached the UI: a
+  10 MiB test file measured **10,504,636 bytes (+0.18 %, the TLS/HTTP
+  overhead)** — reproducibly, to the byte, across repeated runs.
+- **Session-persistent app list** — an app that used the network stays
+  in the table after it exits, totals kept; only its connection count
+  and rates fall back to zero.
+- **Sortable table** — click the APPLICATION / CONNECTIONS / DOWN / UP
+  headers to sort high-to-low or low-to-high.
+- **Real app icons**, including protected system processes: when a
+  process query cannot read a path, the canonical System32 / SysWOW64
+  location is used — but only when the file verifiably exists there.
+- **Firewall blocking that actually works** — Block applies Windows
+  Firewall rules (both directions) through elevated `netsh`, then
+  *reads the rules back* to verify them. It works for ordinary apps,
+  for protected system processes, and even for the **System** process
+  itself, whose firewall program name is the literal string `System`
+  (as documented by Microsoft).
+- **Per-app limits** — download/upload limits in binary KB/s, one
+  shared rule per executable path across all its processes, set from
+  the table dropdowns, a quick-limit popup, or the right-click menu.
+  Limits are currently **saved, not yet enforced** — the enforcement
+  engine is the open milestone below, and the app says so in its UI
+  rather than pretending.
+- **Taskbar speed dock** — the live speeds sit *inside* the taskbar
+  next to the tray (Windows 11 and classic taskbars), TrafficMonitor
+  style: no visible window frame, a hover balloon with today's
+  traffic (total + upload/download split) and this month's total, and
+  a right-click menu. A floating strip is the fallback where docking
+  is unavailable.
+- **Pages** — Dashboard, Applications, Rules, Monthly Usage,
+  Statistics, Settings. Animated sidebar, real Explorer context-menu
+  verbs (Open file location, Properties, Copy path).
+- **Service binary** — a headless companion speaking the project's
+  pipe protocol v1 (`\\.\pipe\FluxLimiter.Control`): ping, status,
+  snapshot, rules CRUD, with a locked-down pipe ACL. Wiring the GUI
+  to it is on the roadmap.
 
-| From C# | Rust module | Notes |
+## Download & run
+
+Grab `FluxLimiter-rust-windows` from the latest
+[CI run](https://github.com/mo3gza39/FluxLimiter/actions) (or build it
+yourself, below) and run `fluxlimiter.exe`.
+
+- Per-app usage needs the ETW session, which needs elevation for now:
+  **Run as administrator** to see the DOWN/UP columns fill in. Without
+  it the app runs normally and simply marks per-app usage as off. (The
+  service, running as SYSTEM, takes this over on the roadmap.)
+- Blocking an app asks for one UAC confirmation per actual change —
+  and only then; the app checks the existing rules first.
+
+## How it works
+
+| Area | Module | Notes |
 |---|---|---|
-| `SharedRateLimiter` + `TrafficPacer` | `src/rate_limiter.rs` | One shared token bucket per app (exe path) across all PIDs, separate down/up buckets, binary KB/s. Tests ported too. |
-| Service pipe protocol v1 | `src/protocol.rs` | Length-prefixed JSON framing, same commands and security requirements (deny-network ACL, first-instance pipe, timeout, admin check for mutations, no leaked exception text). |
-| `DailyUsageStore` | `src/stats.rs` | Device-level daily totals in JSON, atomic writes. Labelled device totals, never per-app. |
-| `SettingsStore` / rules JSON | `src/rules.rs` | Atomic write + corrupt-file quarantine; an all-empty rule deletes itself. |
-| Rules + `FirewallEnforcer` policy | (service, next) | Block rules named `FluxLimiter Block …`; blocking `C:\Windows` or the service itself is refused. |
-| `TrafficCollector` (ETW) approach | (phase 1b) | Per-PID measurement via `Microsoft-Windows-Kernel-Network`; in Rust via `ferrisetw`. Its event IDs/fields were never validated in C# either — numbers stay hidden until a known-size download test passes. |
-| UI contract + review lessons | `src/main.rs` | Speeds in **KB/s** (the user's decision), rates on their own 1 s tick, totals accumulated per executable (not per PID), loopback filtered, no invented numbers anywhere. |
-| `DriverBridge` | — | It was only a stub probing `\\.\FluxLimiter`; there is no driver in either codebase. Enforcement is still the open milestone (WinDivert user-mode engine or a WFP callout driver). |
+| GUI | `src/main.rs` | eframe/egui, one shared apps table for Dashboard + Applications |
+| Per-app bytes | `src/etw.rs` | Real-time ETW session; data events only (TCP 10/11, 26/27; UDP 42/43, 58/59); `PID` + `size` read via TDH; attribution uses the payload PID, not the header |
+| Monitor | `src/monitor.rs` | Interface counters for global speeds; folds ETW totals per exe path; keeps the session app list |
+| Connections | `src/win_tables.rs` | IP Helper extended TCP/UDP tables; canonical-path resolution for protected processes |
+| Firewall | `src/firewall.rs` | Elevated `netsh` under `cmd`, output captured, rules verified by read-back polling (the firewall service commits asynchronously) |
+| Taskbar dock | `src/taskbar_dock.rs` | `WS_POPUP` window parented to `Shell_TrayWnd`, layered color-key transparency set *before* parenting, classical GDI paint; balloon and menu are separate layered windows |
+| Rules / stats | `src/rules.rs`, `src/stats.rs` | JSON stores with atomic writes; one rule per exe path; an all-empty rule deletes itself |
+| Rate limiter | `src/rate_limiter.rs` | One shared token bucket per app and direction, binary KB/s — ready for the enforcement engine |
+| Service | `src/service.rs`, `src/protocol.rs` | Protocol v1 framing (1 MiB frames) and dispatch; pipe ACL denies network callers |
 
-Not carried over: all WinForms code (the UI is egui now), the C#
-patches in `2_FIXES_TO_APPLY/` (their *security principles* were
-ported into `protocol.rs`'s requirements instead), and any claim that
-was marked unverified in the repo's own status docs.
+One protocol divergence to know about: the earlier C# service spoke a
+smaller dialect (pipe `FluxLimiter.Service.v1`, 64 KiB frames, only
+`ping` / `status.get` / `driver.status`). This Rust line follows the
+project's written v1 spec instead, so the two services are not
+drop-in pipe replacements for each other.
 
-## Status of this Rust build
+## Roadmap
 
-* ✅ Core library: formatting/units, shared rate limiter + pacer,
-  rules store, daily stats store, protocol v1 framing — with tests.
-* ✅ GUI (egui): dashboard matching the approved design, KB/s speeds,
-  daily/monthly usage, 7-day chart, active-applications table with
-  limit dropdowns and block toggle (rules saved; **not enforced yet**,
-  and the UI says so).
-* ✅ Taskbar speed display: on Windows it docks INTO the taskbar
-  itself (`src/taskbar_dock.rs`), mirroring the open-source
-  TrafficMonitor's own two implementations, which were read and
-  followed: on the classical taskbar the parent is
-  `ReBarWindow32` and room is made by shrinking `MSTaskSwWClass`
-  (restored on hide/exit); on Windows 11 the parent is
-  `Shell_TrayWnd`, placed left of `TrayNotifyWnd` and centered
-  on the Start button's height. The dock only suppresses the
-  floating strip once its rect verifiably intersects the visible
-  taskbar, and every step is logged to `dock.log` in the app
-  data folder. Hovering shows today's and this month's usage;
-  right-clicking opens a menu (Open FluxLimiter, bits toggle,
-  Hide, Exit). Where docking is unavailable (vertical taskbar,
-  non-Windows) a plain always-on-top egui strip is the fallback
-  — two lines, no themes, per the user's request.
-* ✅ Blocking is real in standalone mode: toggling Block applies
-  Windows Firewall rules for the executable (both directions)
-  from the GUI via elevated `netsh` (`src/firewall.rs`). The
-  flow checks which rules already exist first (so it only
-  prompts for real changes) and reads the rules back afterwards
-  to verify them; the outcome shows under the banner. (The
-  service will own this once the GUI is wired to it.)
-* ✅ Sidebar pages are all live: Dashboard, Applications (the
-  full table on its own page), Rules (every saved rule with
-  block toggles and delete), Monthly Usage (per-day totals and
-  the quota), Statistics (today / 7 days / month / all recorded
-  plus a 14-day breakdown).
-* ✅ Application icon: a speedometer mark in the project's own
-  palette (navy #102B48, cyan #1FD1EF, orange #F59D10 — chosen by
-  the user from reference concepts), set on the window, embedded
-  into the .exe files by `build.rs`, and shown as the real icon
-  texture in the sidebar (the icon travels as base85 text in
-  `assets/` because this project's sync channel is text-only).
-* ✅ Right-click menu on application rows (table and Top
-  Applications): Open file location, Properties, Copy path,
-  Block/Unblock (`src/shell_actions.rs`, Windows Explorer verbs).
-* ✅ Active applications on Windows from the IP Helper extended
-  TCP/UDP tables (`src/win_tables.rs`); honestly empty elsewhere.
-* ✅ Service binary speaking protocol v1 (`src/service.rs` +
-  `src/bin/fluxlimiter-service.rs`): dispatch for ping, getStatus,
-  getSnapshot, getRules, setRule, deleteRule; refuses `blocked`
-  rules for `C:\Windows` / FluxLimiter itself and a 0 KB/s limit;
-  `syncFirewall` is an honest not-implemented error. Named-pipe
-  transport on Windows (`\\.\pipe\FluxLimiter.Control`) with the
-  spec's pipe security applied (SDDL: network SID denied, SYSTEM /
-  administrators full control, users read-write; first-instance
-  ownership), framed stdin/stdout elsewhere so the logic is
-  testable; verified live over stdio (ping → setRule → getRules →
-  getStatus all OK) and cross-built for Windows (GUI-subsystem GUI
-  exe + console-subsystem service exe). Limits are still stored,
-  not enforced — the driver engine remains the open milestone.
-  The GUI does not talk to the service yet; wiring it in is the
-  next step.
-  
-  One divergence to know about: the C# service that was actually
-  implemented speaks a smaller dialect (pipe `FluxLimiter.Service.v1`,
-  64 KiB frames, only `ping` / `status.get` / `driver.status`).
-  This Rust line follows the project's written v1 spec instead —
-  the richer rules/snapshot command set on
-  `\\.\pipe\FluxLimiter.Control` with 1 MiB frames — so the Rust
-  service is not a drop-in pipe replacement for the C# GUI.
-* ⏳ ETW per-app accounting (phase 1b, `ferrisetw`).
-* ⏳ Enforcement engine (phase 2): WinDivert packet loop paced by
-  `rate_limiter.rs`, or WFP driver — decision gate in the C# repo's
-  enforcement spike applies unchanged.
+- **Step 4** — persist per-app usage per day (so totals survive
+  restarts) and rank Top Applications by real measured data.
+- **Step 5** — move the ETW engine into the service (SYSTEM): the GUI
+  then needs no elevation and counting survives GUI restarts; the GUI
+  gets wired to the service over the pipe.
+- **Enforcement engine** — make limits real: a WinDivert user-mode
+  packet loop paced by `rate_limiter.rs`, or a WFP callout driver.
+  The decision is deliberately last: measurement had to be proven
+  first, and now it is.
 
 ## Build
 
@@ -123,7 +112,19 @@ cargo build --release
 cargo test
 ```
 
-On Windows this produces `fluxlimiter.exe` (the GUI, a few MB, no
-runtime to install) and `fluxlimiter-service.exe` (the headless
-service). Run the GUI as administrator for the full connection
-tables.
+Produces `fluxlimiter.exe` (GUI subsystem) and
+`fluxlimiter-service.exe` (console). CI builds every push to `main`
+and uploads the GUI as the `FluxLimiter-rust-windows` artifact.
+
+## Lineage
+
+FluxLimiter began as a C# / .NET 8 WinForms project (with a short
+Python prototype before it). The Rust rebuild reimplemented — and
+then went well past — the parts that had been verified there: the
+shared rate limiter and its tests, the pipe protocol's security
+requirements, the daily-stats and rules stores, and the firewall
+policy. The C# code survives only as history in git.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
