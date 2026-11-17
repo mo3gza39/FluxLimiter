@@ -29,6 +29,11 @@ click-to-sort headers and per-app totals to this table (see below).*
 - **Session-persistent app list** — an app that used the network stays
   in the table after it exits, totals kept; only its connection count
   and rates fall back to zero.
+- **Per-app history that survives restarts** — every second's measured
+  per-app deltas are folded into the daily store, so each app's usage
+  for the day persists across restarts, and **Top Applications** on
+  the Statistics page ranks by the day's real measured bytes —
+  including apps that already exited.
 - **Sortable table** — click the APPLICATION / CONNECTIONS / DOWN / UP
   headers to sort high-to-low or low-to-high.
 - **Real app icons**, including protected system processes: when a
@@ -95,8 +100,8 @@ drop-in pipe replacements for each other.
 
 ## Roadmap
 
-- **Step 4** — persist per-app usage per day (so totals survive
-  restarts) and rank Top Applications by real measured data.
+- ~~**Step 4** — persist per-app usage per day and rank Top
+  Applications by real measured data.~~ **Shipped.**
 - **Step 5** — move the ETW engine into the service (SYSTEM): the GUI
   then needs no elevation and counting survives GUI restarts; the GUI
   gets wired to the service over the pipe.

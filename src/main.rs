@@ -597,6 +597,21 @@ fn save_settings(notice_dismissed: bool, light_mode: bool) {
     );
 }
 
+/// Display name for a per-app store key (a lowercased exe
+/// path, or "System"): the live/session row's name when one
+/// matches, the file name when none does.
+fn app_name_for_key(apps: &[AppTraffic], key: &str) -> String {
+    if key == "System" {
+        return "System".to_string();
+    }
+    for a in apps {
+        if a.exe_path.to_ascii_lowercase() == key {
+            return a.name.clone();
+        }
+    }
+    key.rsplit('\\').next().unwrap_or(key).to_string()
+}
+
 /// "System" for executables inside the Windows directory —
 /// and for path-less protected processes, which are always
 /// system ones; "User" for everything else.
@@ -650,6 +665,13 @@ impl FluxApp {
         if self.last_poll.elapsed() >= Duration::from_secs(1) {
             self.snap = self.monitor.poll();
             self.stats.add(self.snap.down_delta, self.snap.up_delta);
+            // Step 4: fold this poll's measured per-app
+            // deltas into the persistent daily store, so
+            // per-app totals survive restarts.
+            for (key, dd, du) in &self.snap.app_deltas {
+                let name = app_name_for_key(&self.snap.apps, key);
+                self.stats.add_app(key, &name, *dd, *du);
+            }
             self.stats.flush();
             self.history.push((self.snap.down_bps as f32, self.snap.up_bps as f32));
             if self.history.len() > HISTORY_LEN {
@@ -868,14 +890,36 @@ impl FluxApp {
             Self::card(&mut cols[0], |ui| {
                 ui.set_min_height(164.0);
                 ui.label(RichText::new("Top Applications").size(14.0).strong().color(pal().text));
-                ui.label(RichText::new("Ranked by active connections").color(pal().muted).size(11.0));
+                ui.label(RichText::new("Ranked by today's measured data usage").color(pal().muted).size(11.0));
                 ui.add_space(8.0);
-                let top: Vec<AppTraffic> = self.snap.apps.iter().take(5).cloned().collect();
+                // Step 4: ranked by the persistent per-app
+                // store — real measured bytes for the whole
+                // day, including apps that already exited and
+                // usage from before a restart.
+                let stored = self.stats.today_apps();
+                let top: Vec<&(String, String, u64, u64)> = stored.iter().take(5).collect();
                 if top.is_empty() {
-                    ui.label(RichText::new("No active connections right now.").color(pal().muted));
+                    ui.label(RichText::new("No per-app usage recorded yet today — it builds up while the measurement engine runs.").color(pal().muted));
                 }
-                let peak = top.iter().map(|a| a.connections).max().unwrap_or(1).max(1);
-                for app in top {
+                let peak = top.iter().map(|t| t.2 + t.3).max().unwrap_or(1).max(1);
+                for (path, name, down, up) in top {
+                    let total = down + up;
+                    // A stand-in row so the icon, the click
+                    // and the context menu behave exactly
+                    // like the live table's rows. The System
+                    // entry keeps an empty path: no menu, no
+                    // quick-limit, just its measured usage.
+                    let app = AppTraffic {
+                        name: name.clone(),
+                        exe_path: if path == "System" {
+                            String::new()
+                        } else {
+                            path.clone()
+                        },
+                        down_bytes: *down,
+                        up_bytes: *up,
+                        ..Default::default()
+                    };
                     let mut name_resp: Option<egui::Response> = None;
                     let tex = self.app_icon(ui.ctx(), &app.exe_path);
                     ui.horizontal(|ui| {
@@ -885,15 +929,19 @@ impl FluxApp {
                                 [128.0, 18.0],
                                 egui::Label::new(&app.name).sense(egui::Sense::click()),
                             )
-                            .on_hover_text("Click to set this app's limit instantly"),
+                            .on_hover_text(format!(
+                                "Download {} · Upload {}",
+                                format_bytes(*down),
+                                format_bytes(*up)
+                            )),
                         );
-                        let w = 150.0 * app.connections as f32 / peak as f32;
+                        let w = 150.0 * total as f32 / peak as f32;
                         let (rect, _) = ui.allocate_exact_size(Vec2::new(160.0, 9.0), egui::Sense::hover());
                         ui.painter().rect_filled(rect, 4.0, pal().card_inner);
                         let mut fill = rect;
                         fill.max.x = rect.min.x + w.max(6.0);
                         ui.painter().rect_filled(fill, 4.0, GREEN);
-                        ui.label(RichText::new(format!("{} conn", app.connections)).color(pal().muted).size(11.0));
+                        ui.label(RichText::new(format_bytes(total)).color(pal().muted).size(11.0));
                     });
                     if let Some(resp) = &name_resp {
                         app_context_menu(resp, &app, &mut self.rules, &self.fw_result, &mut self.quick_limit);

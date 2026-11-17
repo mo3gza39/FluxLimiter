@@ -49,6 +49,13 @@ pub struct Snapshot {
     /// running as administrator), so the UI can say exactly
     /// what is wrong instead of guessing.
     pub etw_error: Option<u32>,
+    /// This poll's measured per-app deltas: (exe path key —
+    /// lowercased path, or "System" — down bytes, up bytes).
+    /// The GUI folds these into the persistent per-app daily
+    /// store (step 4); on an app's first sight the delta is
+    /// its whole total since the engine started, which is
+    /// exactly the traffic it made today in this session.
+    pub app_deltas: Vec<(String, u64, u64)>,
 }
 
 pub struct NetworkMonitor {
@@ -118,6 +125,7 @@ impl NetworkMonitor {
             apps: active_apps(),
             etw_active: false,
             etw_error: None,
+            app_deltas: Vec::new(),
         };
         #[cfg(windows)]
         self.attach_bytes(&mut snap, dt);
@@ -178,6 +186,33 @@ impl NetworkMonitor {
                 }
             }
         }
+        // The deltas this poll adds, for the persistent
+        // per-app store. A path with no previous total is
+        // counted from zero, so its first delta carries
+        // everything the engine has seen from it; a total
+        // that went DOWN (engine restarted) saturates to 0
+        // and counting resumes from the new baseline.
+        snap.app_deltas = per_path
+            .iter()
+            .filter_map(|(path, &(down, up))| {
+                let (pd, pu) = self
+                    .prev_path_totals
+                    .get(path)
+                    .copied()
+                    .unwrap_or((0, 0));
+                let (dd, du) = (down.saturating_sub(pd), up.saturating_sub(pu));
+                if dd == 0 && du == 0 {
+                    None
+                } else {
+                    let key = if path.is_empty() {
+                        "System".to_string()
+                    } else {
+                        path.clone()
+                    };
+                    Some((key, dd, du))
+                }
+            })
+            .collect();
         self.prev_path_totals = per_path;
     }
 
