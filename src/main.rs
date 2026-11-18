@@ -1505,14 +1505,27 @@ impl FluxApp {
                     );
                     row_ui.horizontal(|ui| {
                         Self::icon_slot(ui, &tex);
-                        name_resp = Some(
-                            ui.add_sized(
-                                [200.0, 20.0],
-                                egui::Label::new(&app.name)
-                                    .sense(egui::Sense::click())
-                                    .halign(egui::Align::LEFT),
-                            ),
+                        // NOT add_sized: it centres the
+                        // widget inside its cell, so short
+                        // names floated to the middle of the
+                        // column. The name must start at the
+                        // column's left edge (the user's
+                        // ruling), so the cell is allocated
+                        // with a left-to-right layout and the
+                        // label takes its natural width at
+                        // the left.
+                        let name_inner = ui.allocate_ui_with_layout(
+                            Vec2::new(200.0, 20.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(&app.name)
+                                        .sense(egui::Sense::click())
+                                        .halign(egui::Align::LEFT),
+                                )
+                            },
                         );
+                        name_resp = Some(name_inner.inner);
                         let cat = app_category(&app);
                         ui.add_sized([76.0, 20.0], egui::Label::new(
                             RichText::new(cat)
@@ -1696,7 +1709,20 @@ impl FluxApp {
         let etw_active = self.snap.etw_active;
         let use_bits = self.use_bits;
         Self::card(ui, |ui| {
-            ui.horizontal_top(|ui| {
+            // The identity block is centred in the panel —
+            // the user's ruling for the right-hand panel:
+            // icon on top, then the name, the exe file name,
+            // the version and the path, all centred. The
+            // close button sits on its own row above, at the
+            // right edge.
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                    if ui.small_button("×").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            ui.vertical_centered(|ui| {
                 match &tex {
                     Some(t) => {
                         ui.add(egui::Image::new((t.id(), Vec2::splat(44.0))));
@@ -1705,23 +1731,17 @@ impl FluxApp {
                         ui.allocate_space(Vec2::splat(44.0));
                     }
                 }
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(&app.name).size(16.5).strong().color(pal().text));
-                    if has_path {
-                        ui.label(RichText::new(&exe_file).size(12.5).color(pal().muted));
-                    }
-                    if let Some(v) = &version {
-                        ui.label(RichText::new(format!("Version {v}")).size(12.0).color(pal().text));
-                    }
-                    if has_path {
-                        ui.label(RichText::new(&app.exe_path).size(10.5).color(pal().muted));
-                    }
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                    if ui.small_button("×").clicked() {
-                        close = true;
-                    }
-                });
+                ui.add_space(6.0);
+                ui.label(RichText::new(&app.name).size(16.5).strong().color(pal().text));
+                if has_path {
+                    ui.label(RichText::new(&exe_file).size(12.5).color(pal().muted));
+                }
+                if let Some(v) = &version {
+                    ui.label(RichText::new(format!("Version {v}")).size(12.0).color(pal().text));
+                }
+                if has_path {
+                    ui.label(RichText::new(&app.exe_path).size(10.5).color(pal().muted));
+                }
             });
             ui.add_space(12.0);
             Self::divider(ui);
