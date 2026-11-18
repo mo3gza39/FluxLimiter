@@ -46,6 +46,20 @@ fn b85_decode(text: &str) -> Vec<u8> {
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.b85");
     println!("cargo:rerun-if-changed=build.rs");
+    // Stamp the build with the short git hash when building
+    // from a checkout (CI does), so the running build can be
+    // told apart from a stale copy in Settings > About.
+    if let Ok(out) = std::process::Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .output()
+    {
+        if out.status.success() {
+            let hash = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !hash.is_empty() {
+                println!("cargo:rustc-env=FLUX_BUILD_HASH={hash}");
+            }
+        }
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

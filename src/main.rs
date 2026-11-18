@@ -1461,8 +1461,7 @@ impl FluxApp {
                     let mut rule: Rule = self.rules.get_or_default(&rule_key, &app.name);
                     let prev_blocked = rule.blocked;
                     let mut changed = false;
-                    let mut name_resp: Option<egui::Response> = None;
-                    let mut select_clicked = false;
+                    let mut tile_resp_out: Option<egui::Response> = None;
                     let is_selected =
                         self.selected_app.as_deref() == Some(app_key(&app).as_str());
                     // Stable per-row id scope: without it, egui's
@@ -1476,25 +1475,24 @@ impl FluxApp {
                         format!("name:{}", app.name)
                     };
                     ui.push_id(&row_id, |ui| {
-                    // The row is a tile: a tall rounded cell
-                    // with air between rows, a soft highlight
-                    // under the pointer, an accent outline
-                    // when selected, and a click anywhere on
-                    // it selects the app (its detail panel
-                    // opens beside the table). The cells lay
-                    // out in a child Ui over the tile, centred
-                    // vertically.
+                    // The row is PAINTED, not laid out with
+                    // widgets — rebuilt from scratch at the
+                    // user's order after the widget-cell
+                    // version scattered values around their
+                    // cells (add_sized centres its widget)
+                    // and the tiles read as stripes. Here
+                    // every column has a fixed x computed
+                    // from the tile's left edge and every
+                    // text is drawn at that x, so the grid
+                    // geometry is identical on every frame
+                    // and in both themes. The only real
+                    // widget is the Block button, placed
+                    // with ui.put at its column rect.
                     let (tile, tile_resp) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 46.0),
+                        Vec2::new(ui.available_width(), 48.0),
                         egui::Sense::click(),
                     );
-                    // Geometric hover, not the response's:
-                    // the row's own widgets (the name label,
-                    // the dropdowns) sit on top of the tile
-                    // and would steal its hovered() state,
-                    // making the highlight patchy. The
-                    // pointer-over-rect test covers the
-                    // whole tile evenly.
+                    tile_resp_out = Some(tile_resp);
                     let tile_hovered = ui.rect_contains_pointer(tile);
                     let tile_fill = if is_selected {
                         pal().nav_sel
@@ -1503,15 +1501,12 @@ impl FluxApp {
                     } else {
                         pal().card_inner
                     };
-                    ui.painter().rect_filled(tile, 10.0, tile_fill);
-                    // The tile always carries a border:
-                    // without one, its fill sits too close
-                    // to the card behind it (worst in light
-                    // mode) and the rows read as stripes
-                    // instead of separate tiles. Blue marks
-                    // the selected row; the standard edge
-                    // colour serves the rest.
-                    ui.painter().rect_stroke(
+                    let p = ui.painter().clone().with_clip_rect(tile);
+                    p.rect_filled(tile, 10.0, tile_fill);
+                    // The tile always carries a border, so
+                    // it reads as a separate tile in both
+                    // themes; blue marks the selected row.
+                    p.rect_stroke(
                         tile,
                         10.0,
                         Stroke::new(
@@ -1519,140 +1514,170 @@ impl FluxApp {
                             if is_selected { BLUE } else { pal().dd_stroke },
                         ),
                     );
-                    if tile_resp.clicked() {
-                        select_clicked = true;
-                    }
-                    let inner = tile.shrink2(egui::vec2(10.0, 0.0));
-                    let mut row_ui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(inner)
-                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    );
-                    row_ui.horizontal(|ui| {
-                        Self::icon_slot(ui, &tex);
-                        // NOT add_sized: it centres the
-                        // widget inside its cell, so short
-                        // names floated to the middle of the
-                        // column. The name must start at the
-                        // column's left edge (the user's
-                        // ruling), so the cell is allocated
-                        // with a left-to-right layout and the
-                        // label takes its natural width at
-                        // the left.
-                        let name_inner = ui.allocate_ui_with_layout(
-                            Vec2::new(200.0, 20.0),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.add(
-                                    egui::Label::new(&app.name)
-                                        .sense(egui::Sense::click())
-                                        .halign(egui::Align::LEFT),
-                                )
-                            },
+                    // Column geometry from the tile's left
+                    // edge (10px inset): icon, name 192,
+                    // type 76, connections 84, down 140,
+                    // up 140, limit 206, action 64 — the
+                    // same widths the header above uses.
+                    let cy = tile.center().y;
+                    let mut x = tile.min.x + 10.0;
+                    if let Some(t) = &tex {
+                        let icon_rect = egui::Rect::from_min_size(
+                            egui::pos2(x + 2.0, cy - 12.0),
+                            Vec2::splat(24.0),
                         );
-                        name_resp = Some(name_inner.inner);
-                        let cat = app_category(&app);
-                        left_cell(ui, 76.0, 20.0, RichText::new(cat)
-                            .color(if cat == "System" { pal().muted } else { GREEN })
-                            .size(11.5)
-                            .strong());
-                        left_cell(ui, 84.0, 20.0, RichText::new(format!("{} conn", app.connections)));
-                        // Per-app usage from the ETW engine:
-                        // live rate + cumulative total. Shown
-                        // for every row (System rows included);
-                        // while the engine is off, a stored
-                        // total from today still shows (it is
-                        // real, persisted data — just without a
-                        // live rate); a dash only when there is
-                        // nothing measured at all, never an
-                        // invented number.
-                        for (rate, total) in [(app.down_rate, app.down_bytes), (app.up_rate, app.up_bytes)] {
-                            if self.snap.etw_active {
-                                left_cell(ui, 140.0, 20.0, RichText::new(format!(
-                                    "{} · {}",
+                        p.image(
+                            t.id(),
+                            icon_rect,
+                            egui::Rect::from_min_max(
+                                egui::pos2(0.0, 0.0),
+                                egui::pos2(1.0, 1.0),
+                            ),
+                            egui::Color32::WHITE,
+                        );
+                    }
+                    x += 34.0;
+                    let font = egui::FontId::proportional(13.0);
+                    p.text(
+                        egui::pos2(x, cy),
+                        egui::Align2::LEFT_CENTER,
+                        &app.name,
+                        font.clone(),
+                        pal().text,
+                    );
+                    x += 192.0;
+                    let cat = app_category(&app);
+                    p.text(
+                        egui::pos2(x, cy),
+                        egui::Align2::LEFT_CENTER,
+                        cat,
+                        egui::FontId::proportional(11.5),
+                        if cat == "System" { pal().muted } else { GREEN },
+                    );
+                    x += 76.0;
+                    p.text(
+                        egui::pos2(x, cy),
+                        egui::Align2::LEFT_CENTER,
+                        format!("{} conn", app.connections),
+                        font.clone(),
+                        pal().text,
+                    );
+                    x += 84.0;
+                    // Per-app usage from the ETW engine:
+                    // live rate + cumulative total. Shown
+                    // for every row (System rows included);
+                    // while the engine is off, a stored
+                    // total from today still shows (real,
+                    // persisted data — just without a live
+                    // rate); a dash only when there is
+                    // nothing measured at all, never an
+                    // invented number.
+                    for (rate, total) in [(app.down_rate, app.down_bytes), (app.up_rate, app.up_bytes)] {
+                        let (txt, col) = if self.snap.etw_active {
+                            (
+                                format!(
+                                    "{} \u{b7} {}",
                                     format_speed(rate, self.use_bits),
                                     format_bytes(total)
-                                )));
-                            } else if total > 0 {
-                                left_cell(ui, 140.0, 20.0, RichText::new(format_bytes(total)));
-                            } else {
-                                left_cell(ui, 140.0, 20.0, RichText::new("—").color(pal().muted));
-                            }
-                        }
-                        if !has_path {
-                            // No executable path could be read
-                            // (protected system process): no limit
-                            // controls — except the System row,
-                            // whose Block targets the firewall's
-                            // literal "System" program name.
-                            left_cell(ui, 206.0, 20.0, RichText::new("—").color(pal().muted));
-                            if is_system_row {
-                                if ui.add_sized([64.0, 22.0], egui::Button::new(if rule.blocked { "Unblock" } else { "Block" })).clicked() {
-                                    rule.blocked = !rule.blocked;
-                                    changed = true;
-                                }
-                            } else {
-                                left_cell(ui, 64.0, 20.0, RichText::new("—").color(pal().muted));
-                            }
+                                ),
+                                pal().text,
+                            )
+                        } else if total > 0 {
+                            (format_bytes(total), pal().text)
                         } else {
-                        // The Block button's deep-slate style
-                        // (the user's styling request): a
-                        // classier navy fill than the stock
-                        // control, matching the limit pill
-                        // beside it. Set on this row's Ui only.
-                        {
-                            let v = &mut ui.style_mut().visuals.widgets;
-                            let fill = pal().dd_fill;
-                            let hover = pal().dd_hover;
-                            let stroke = Stroke::new(1.0_f32, pal().dd_stroke);
-                            v.inactive.bg_fill = fill;
-                            v.inactive.weak_bg_fill = fill;
-                            v.inactive.bg_stroke = stroke;
-                            v.hovered.bg_fill = hover;
-                            v.hovered.weak_bg_fill = hover;
-                            v.hovered.bg_stroke = stroke;
-                            v.active.bg_fill = hover;
-                            v.active.weak_bg_fill = hover;
-                            v.active.bg_stroke = stroke;
-                        }
-                        // The limit cell is a single pill —
-                        // the only capsule in the app, by the
-                        // user's ruling: both limits in one
-                        // chip ("↓ 2048 KB/s  ↑ No limit"). It
-                        // is a display, not a control: editing
-                        // lives in the detail panel (a click
-                        // anywhere on the row selects the app
-                        // and opens it) and in the right-click
-                        // menu's Set limit entry. Hover-sense
-                        // only, so the tile underneath still
-                        // receives the click.
-                        let (pill, _) = ui.allocate_exact_size(
-                            Vec2::new(196.0, 26.0),
-                            egui::Sense::hover(),
+                            ("\u{2014}".to_string(), pal().muted)
+                        };
+                        p.text(
+                            egui::pos2(x, cy),
+                            egui::Align2::LEFT_CENTER,
+                            txt,
+                            font.clone(),
+                            col,
                         );
-                        ui.painter().rect_filled(pill, 13.0, pal().dd_fill);
-                        ui.painter().rect_stroke(
+                        x += 140.0;
+                    }
+                    if has_path {
+                        // The limit pill — the only capsule
+                        // in the app (the user's ruling): a
+                        // display of both limits. Editing
+                        // lives in the detail panel and in
+                        // the right-click menu's Set limit.
+                        let pill = egui::Rect::from_min_size(
+                            egui::pos2(x, cy - 13.0),
+                            Vec2::new(196.0, 26.0),
+                        );
+                        p.rect_filled(pill, 13.0, pal().dd_fill);
+                        p.rect_stroke(
                             pill,
                             13.0,
                             Stroke::new(1.0_f32, pal().dd_stroke),
                         );
-                        ui.painter().text(
+                        p.text(
                             pill.left_center() + egui::vec2(12.0, 0.0),
                             egui::Align2::LEFT_CENTER,
                             format!(
-                                "↓ {}    ↑ {}",
+                                "\u{2193} {}    \u{2191} {}",
                                 limit_label(rule.limit_down_kbps),
                                 limit_label(rule.limit_up_kbps)
                             ),
                             egui::FontId::proportional(12.0),
                             pal().text,
                         );
-                        if ui.add_sized([64.0, 22.0], egui::Button::new(if rule.blocked { "Unblock" } else { "Block" })).clicked() {
+                        x += 206.0;
+                        let btn_rect = egui::Rect::from_min_size(
+                            egui::pos2(x, cy - 11.0),
+                            Vec2::new(64.0, 22.0),
+                        );
+                        if ui
+                            .put(
+                                btn_rect,
+                                egui::Button::new(if rule.blocked { "Unblock" } else { "Block" }),
+                            )
+                            .clicked()
+                        {
                             rule.blocked = !rule.blocked;
                             changed = true;
                         }
+                    } else {
+                        // No executable path could be read
+                        // (protected system process): no
+                        // limit pill — except the System
+                        // row, whose Block targets the
+                        // firewall's literal "System"
+                        // program name.
+                        p.text(
+                            egui::pos2(x, cy),
+                            egui::Align2::LEFT_CENTER,
+                            "\u{2014}",
+                            font.clone(),
+                            pal().muted,
+                        );
+                        x += 206.0;
+                        if is_system_row {
+                            let btn_rect = egui::Rect::from_min_size(
+                                egui::pos2(x, cy - 11.0),
+                                Vec2::new(64.0, 22.0),
+                            );
+                            if ui
+                                .put(
+                                    btn_rect,
+                                    egui::Button::new(if rule.blocked { "Unblock" } else { "Block" }),
+                                )
+                                .clicked()
+                            {
+                                rule.blocked = !rule.blocked;
+                                changed = true;
+                            }
+                        } else {
+                            p.text(
+                                egui::pos2(x, cy),
+                                egui::Align2::LEFT_CENTER,
+                                "\u{2014}",
+                                font.clone(),
+                                pal().muted,
+                            );
                         }
-                    });
+                    }
                     });
                     if changed {
                         let now_blocked = rule.blocked;
@@ -1665,19 +1690,14 @@ impl FluxApp {
                             queue_firewall(&self.fw_result, &fw_target, &app.name, now_blocked);
                         }
                     }
-                    if let Some(resp) = &name_resp {
+                    if let Some(resp) = &tile_resp_out {
+                        // The context menu rides on the
+                        // whole tile now, not just the name:
+                        // right-click anywhere on the row.
                         app_context_menu(resp, &app, &mut self.rules, &self.fw_result, &mut self.quick_limit);
-                        // The name label carries its own
-                        // click sense and sits on top of the
-                        // tile, so a click on the name lands
-                        // here rather than on the tile — it
-                        // selects the row just the same.
                         if resp.clicked() {
-                            select_clicked = true;
+                            self.selected_app = Some(app_key(&app));
                         }
-                    }
-                    if select_clicked {
-                        self.selected_app = Some(app_key(&app));
                     }
                     if row_idx + 1 < row_count {
                         ui.add_space(6.0);
@@ -2117,7 +2137,11 @@ impl FluxApp {
         Self::card(ui, |ui| {
             ui.label(RichText::new("About").size(14.0).strong().color(pal().text));
             ui.add_space(8.0);
-            ui.label(RichText::new(format!("FluxLimiter v{}", env!("CARGO_PKG_VERSION"))).color(pal().text));
+            ui.label(RichText::new(format!(
+                "FluxLimiter v{} · build {}",
+                env!("CARGO_PKG_VERSION"),
+                option_env!("FLUX_BUILD_HASH").unwrap_or("dev")
+            )).color(pal().text));
             ui.add_space(2.0);
             ui.label(
                 RichText::new("A modern NetLimiter-like traffic monitor and limiter for Windows, written entirely in Rust. Limits are saved, not enforced yet; blocking applies a Windows Firewall rule.")
