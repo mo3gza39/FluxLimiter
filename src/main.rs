@@ -85,36 +85,6 @@ enum SortCol {
 /// One clickable apps-table header cell. Returns true when
 /// clicked; the arrow marks the active sort column and its
 /// direction.
-fn sort_header(
-    ui: &mut egui::Ui,
-    width: f32,
-    label: &str,
-    col: SortCol,
-    current: Option<SortCol>,
-    asc: bool,
-) -> bool {
-    let active = current == Some(col);
-    let text = if active {
-        format!("{label} {}", if asc { "▲" } else { "▼" })
-    } else {
-        label.to_string()
-    };
-    let color = if active { pal().text } else { pal().muted };
-    ui.allocate_ui_with_layout(
-        Vec2::new(width, 16.0),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.add(
-                egui::Label::new(RichText::new(text).color(color).size(10.0).strong())
-                    .sense(egui::Sense::click())
-                    .halign(egui::Align::LEFT),
-            )
-        },
-    )
-    .inner
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
-    .clicked()
-}
 
 /// The sidebar's main pages.
 #[derive(Clone, Copy, PartialEq)]
@@ -712,21 +682,6 @@ fn app_category(app: &AppTraffic) -> &'static str {
     }
 }
 
-/// A left-aligned fixed-width text cell for the apps
-/// table. `add_sized` centres its widget inside the cell,
-/// which scattered every column's values around its
-/// middle (the user's light-mode screenshot showed the
-/// mess); allocating the cell with a left-to-right layout
-/// makes every value start at its column's left edge.
-fn left_cell(ui: &mut egui::Ui, width: f32, height: f32, text: RichText) {
-    ui.allocate_ui_with_layout(
-        Vec2::new(width, height),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.add(egui::Label::new(text).halign(egui::Align::LEFT));
-        },
-    );
-}
 
 /// A row's identity key — the same key its rule lives under:
 /// the exe path, the literal "System" for the pid-4 row, or
@@ -1377,30 +1332,62 @@ impl FluxApp {
             // high-to-low, names low-to-high), clicking the
             // active one flips its direction.
             let mut new_sort: Option<(SortCol, bool)> = None;
+            // The header is built from the SAME column
+            // widths as the painted rows, zone by zone,
+            // with zero item spacing — the previous header
+            // was its own widget layout (with the layout's
+            // default spacing between its cells) and
+            // visibly drifted away from the columns under
+            // it. Each label is painted at its zone's left
+            // edge; sortable columns get a click sense on
+            // their zone (numbers start high-to-low, names
+            // low-to-high; clicking the active one flips).
             ui.horizontal(|ui| {
-                // Inset to match the row tiles' inner
-                // padding, so the headers sit over their
-                // columns.
+                ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(10.0);
                 for (width, label, col) in [
-                    (226.0, "APPLICATION", SortCol::Name),
-                    (84.0, "CONNECTIONS", SortCol::Connections),
-                    (140.0, "DOWN (RATE · TOTAL)", SortCol::Down),
-                    (140.0, "UP (RATE · TOTAL)", SortCol::Up),
+                    (226.0, "APPLICATION", Some(SortCol::Name)),
+                    (76.0, "TYPE", None),
+                    (84.0, "CONNECTIONS", Some(SortCol::Connections)),
+                    (140.0, "DOWN (RATE \u{00b7} TOTAL)", Some(SortCol::Down)),
+                    (140.0, "UP (RATE \u{00b7} TOTAL)", Some(SortCol::Up)),
+                    (206.0, "LIMIT DOWN / UP (KB/s)", None),
+                    (64.0, "ACTION", None),
                 ] {
-                    if col == SortCol::Connections {
-                        left_cell(ui, 76.0, 16.0, RichText::new("TYPE").color(pal().muted).size(10.0).strong());
-                    }
-                    if sort_header(ui, width, label, col, self.sort_col, self.sort_asc) {
-                        new_sort = Some(if self.sort_col == Some(col) {
-                            (col, !self.sort_asc)
+                    let (rect, resp) = ui.allocate_exact_size(
+                        Vec2::new(width, 16.0),
+                        if col.is_some() {
+                            egui::Sense::click()
                         } else {
-                            (col, col == SortCol::Name)
-                        });
+                            egui::Sense::hover()
+                        },
+                    );
+                    let active = col.is_some() && self.sort_col == col;
+                    let text = if active {
+                        format!("{} {}", label, if self.sort_asc { "\u{25b2}" } else { "\u{25bc}" })
+                    } else {
+                        label.to_string()
+                    };
+                    ui.painter().text(
+                        rect.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        text,
+                        egui::FontId::proportional(10.0),
+                        if active { pal().text } else { pal().muted },
+                    );
+                    if let Some(c) = col {
+                        if resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            new_sort = Some(if self.sort_col == Some(c) {
+                                (c, !self.sort_asc)
+                            } else {
+                                (c, c == SortCol::Name)
+                            });
+                        }
                     }
                 }
-                left_cell(ui, 206.0, 16.0, RichText::new("LIMIT DOWN / UP (KB/s)").color(pal().muted).size(10.0).strong());
-                left_cell(ui, 64.0, 16.0, RichText::new("ACTION").color(pal().muted).size(10.0).strong());
             });
             if let Some((col, asc)) = new_sort {
                 self.sort_col = Some(col);
@@ -1462,6 +1449,7 @@ impl FluxApp {
                     let prev_blocked = rule.blocked;
                     let mut changed = false;
                     let mut tile_resp_out: Option<egui::Response> = None;
+                    let mut tile_rect_out: Option<egui::Rect> = None;
                     let is_selected =
                         self.selected_app.as_deref() == Some(app_key(&app).as_str());
                     // Stable per-row id scope: without it, egui's
@@ -1493,6 +1481,7 @@ impl FluxApp {
                         egui::Sense::click(),
                     );
                     tile_resp_out = Some(tile_resp);
+                    tile_rect_out = Some(tile);
                     let tile_hovered = ui.rect_contains_pointer(tile);
                     let tile_fill = if is_selected {
                         pal().nav_sel
@@ -1623,6 +1612,15 @@ impl FluxApp {
                             egui::FontId::proportional(12.0),
                             pal().text,
                         );
+                        // The pill is clickable (it opens
+                        // the quick-limit popup — see the
+                        // post-row handler), so it gets the
+                        // pointing hand over it.
+                        if let Some(hp) = ui.input(|i| i.pointer.hover_pos()) {
+                            if pill.contains(hp) {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                        }
                         x += 206.0;
                         let btn_rect = egui::Rect::from_min_size(
                             egui::pos2(x, cy - 11.0),
@@ -1697,6 +1695,34 @@ impl FluxApp {
                         app_context_menu(resp, &app, &mut self.rules, &self.fw_result, &mut self.quick_limit);
                         if resp.clicked() {
                             self.selected_app = Some(app_key(&app));
+                            // A click ON THE PILL also opens
+                            // the quick-limit popup: the user
+                            // objected that the limit had no
+                            // access from the list any more
+                            // short of opening the side panel.
+                            // The pill's rect is fixed by the
+                            // shared column geometry (x offset
+                            // 676 from the tile's left edge).
+                            if has_path {
+                                if let (Some(trect), Some(pos)) =
+                                    (tile_rect_out, resp.interact_pointer_pos())
+                                {
+                                    let pill_rect = egui::Rect::from_min_size(
+                                        egui::pos2(
+                                            trect.min.x + 676.0,
+                                            trect.center().y - 13.0,
+                                        ),
+                                        Vec2::new(196.0, 26.0),
+                                    );
+                                    if pill_rect.contains(pos) {
+                                        let cur = self
+                                            .rules
+                                            .get_or_default(&app.exe_path, &app.name);
+                                        self.quick_limit =
+                                            Some(QuickLimit::from_rule(&cur));
+                                    }
+                                }
+                            }
                         }
                     }
                     if row_idx + 1 < row_count {
