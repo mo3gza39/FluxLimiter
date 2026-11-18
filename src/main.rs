@@ -582,6 +582,13 @@ struct FluxApp {
     /// Per-executable icon textures (Explorer's icon for each
     /// app), loaded lazily and cached; `None` = no icon found.
     icon_cache: std::collections::HashMap<String, Option<egui::TextureHandle>>,
+    /// File-version strings for the detail panel, cached per
+    /// executable (`None` = the file has no version resource).
+    version_cache: std::collections::HashMap<String, Option<String>>,
+    /// The apps-table row the user selected (its rule key:
+    /// the exe path, "System", or "name:{name}"), whose
+    /// detail panel shows beside the table. None = no panel.
+    selected_app: Option<String>,
     /// Whether the user dismissed the floating "limits are
     /// not enforced yet" notice (persisted in settings.json).
     notice_dismissed: bool,
@@ -632,6 +639,8 @@ impl Default for FluxApp {
             page: Page::Dashboard,
             logo: None,
             icon_cache: std::collections::HashMap::new(),
+            version_cache: std::collections::HashMap::new(),
+            selected_app: None,
             notice_dismissed: load_notice_dismissed(),
         }
     }
@@ -696,6 +705,20 @@ fn app_category(app: &AppTraffic) -> &'static str {
     }
 }
 
+/// A row's identity key — the same key its rule lives under:
+/// the exe path, the literal "System" for the pid-4 row, or
+/// "name:{name}" for a pathless process. Selection and the
+/// detail panel address rows by this key.
+fn app_key(app: &AppTraffic) -> String {
+    if !app.exe_path.is_empty() {
+        app.exe_path.clone()
+    } else if app.name == "System" {
+        "System".to_string()
+    } else {
+        format!("name:{}", app.name)
+    }
+}
+
 impl FluxApp {
     /// The cached Explorer icon texture for an executable,
     /// loaded on first use.
@@ -713,6 +736,18 @@ impl FluxApp {
         });
         self.icon_cache.insert(exe_path.to_string(), tex.clone());
         tex
+    }
+
+    /// The executable's file version for the detail panel,
+    /// read from its version resource on first use and
+    /// cached (`None` = no version resource).
+    fn file_version_cached(&mut self, exe_path: &str) -> Option<String> {
+        if let Some(v) = self.version_cache.get(exe_path) {
+            return v.clone();
+        }
+        let v = fluxlimiter::app_icons::file_version(exe_path);
+        self.version_cache.insert(exe_path.to_string(), v.clone());
+        v
     }
 
     /// Draw an app's icon in a fixed 18px slot (empty when the
@@ -1223,6 +1258,24 @@ impl FluxApp {
     /// The Active Applications card (search + table), shared by
     /// the Dashboard and the Applications page.
     fn apps_table_card(&mut self, ui: &mut egui::Ui) {
+        // The selected row's detail panel sits beside the
+        // table and exists only while a row is selected;
+        // without a selection the table takes the full width.
+        let selected: Option<AppTraffic> = self.selected_app.as_ref().and_then(|key| {
+            self.snap.apps.iter().find(|a| &app_key(a) == key).cloned()
+        });
+        let total_w = ui.available_width();
+        let table_w = if selected.is_some() {
+            (total_w - 308.0).max(640.0)
+        } else {
+            total_w
+        };
+        let avail_h = ui.available_height();
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(table_w, avail_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
         // ---- active applications table ----
         Self::card(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1302,6 +1355,10 @@ impl FluxApp {
             // active one flips its direction.
             let mut new_sort: Option<(SortCol, bool)> = None;
             ui.horizontal(|ui| {
+                // Inset to match the row tiles' inner
+                // padding, so the headers sit over their
+                // columns.
+                ui.add_space(10.0);
                 for (width, label, col) in [
                     (226.0, "APPLICATION", SortCol::Name),
                     (84.0, "CONNECTIONS", SortCol::Connections),
@@ -1382,6 +1439,9 @@ impl FluxApp {
                     let prev_blocked = rule.blocked;
                     let mut changed = false;
                     let mut name_resp: Option<egui::Response> = None;
+                    let mut select_clicked = false;
+                    let is_selected =
+                        self.selected_app.as_deref() == Some(app_key(&app).as_str());
                     // Stable per-row id scope: without it, egui's
                     // auto ids in a loop can collide/shift as the
                     // app list changes, and a click can land on
@@ -1393,14 +1453,63 @@ impl FluxApp {
                         format!("name:{}", app.name)
                     };
                     ui.push_id(&row_id, |ui| {
-                    ui.horizontal(|ui| {
+                    // The row is a tile: a tall rounded cell
+                    // with air between rows, a soft highlight
+                    // under the pointer, an accent outline
+                    // when selected, and a click anywhere on
+                    // it selects the app (its detail panel
+                    // opens beside the table). The cells lay
+                    // out in a child Ui over the tile, centred
+                    // vertically.
+                    let (tile, tile_resp) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 46.0),
+                        egui::Sense::click(),
+                    );
+                    // Geometric hover, not the response's:
+                    // the row's own widgets (the name label,
+                    // the dropdowns) sit on top of the tile
+                    // and would steal its hovered() state,
+                    // making the highlight patchy. The
+                    // pointer-over-rect test covers the
+                    // whole tile evenly.
+                    let tile_hovered = ui.rect_contains_pointer(tile);
+                    let tile_fill = if is_selected {
+                        pal().nav_sel
+                    } else if tile_hovered {
+                        pal().dd_hover
+                    } else {
+                        pal().card_inner
+                    };
+                    ui.painter().rect_filled(tile, 10.0, tile_fill);
+                    if is_selected {
+                        ui.painter().rect_stroke(
+                            tile,
+                            10.0,
+                            Stroke::new(1.0_f32, BLUE),
+                        );
+                    } else if tile_hovered {
+                        ui.painter().rect_stroke(
+                            tile,
+                            10.0,
+                            Stroke::new(1.0_f32, pal().dd_stroke),
+                        );
+                    }
+                    if tile_resp.clicked() {
+                        select_clicked = true;
+                    }
+                    let inner = tile.shrink2(egui::vec2(10.0, 0.0));
+                    let mut row_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(inner)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    row_ui.horizontal(|ui| {
                         Self::icon_slot(ui, &tex);
                         name_resp = Some(
                             ui.add_sized(
                                 [200.0, 20.0],
                                 egui::Label::new(&app.name).sense(egui::Sense::click()),
-                            )
-                            .on_hover_text("Click to set this app's limit instantly"),
+                            ),
                         );
                         let cat = app_category(&app);
                         ui.add_sized([76.0, 20.0], egui::Label::new(
@@ -1506,24 +1615,166 @@ impl FluxApp {
                     }
                     if let Some(resp) = &name_resp {
                         app_context_menu(resp, &app, &mut self.rules, &self.fw_result, &mut self.quick_limit);
-                        if resp.clicked() && !app.exe_path.is_empty() {
-                            let cur = self.rules.get_or_default(&app.exe_path, &app.name);
-                            self.quick_limit = Some(QuickLimit::from_rule(&cur));
+                        // The name label carries its own
+                        // click sense and sits on top of the
+                        // tile, so a click on the name lands
+                        // here rather than on the tile — it
+                        // selects the row just the same.
+                        if resp.clicked() {
+                            select_clicked = true;
                         }
                     }
+                    if select_clicked {
+                        self.selected_app = Some(app_key(&app));
+                    }
                     if row_idx + 1 < row_count {
-                        ui.add_space(3.0);
-                        let r = ui.available_rect_before_wrap();
-                        let y = ui.cursor().min.y;
-                        ui.painter().line_segment(
-                            [egui::pos2(r.min.x, y), egui::pos2(r.max.x, y)],
-                            Stroke::new(1.0_f32, pal().row_line),
-                        );
-                        ui.add_space(3.0);
+                        ui.add_space(6.0);
                     }
                 }
             });
         });
+                },
+            );
+            if let Some(app) = &selected {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(292.0, avail_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        self.detail_panel(ui, app);
+                    },
+                );
+            }
+        });
+    }
+
+    /// The selected application's detail panel, shown beside
+    /// the apps table only while a row is selected: identity
+    /// (icon, name, file version, path), its limits and its
+    /// firewall state — the reference layout the user picked,
+    /// without the graph. Edits write the same rule the
+    /// table's own controls write, so the two never disagree.
+    fn detail_panel(&mut self, ui: &mut egui::Ui, app: &AppTraffic) {
+        let has_path = !app.exe_path.is_empty();
+        let is_system_row = !has_path && app.name == "System";
+        let mut rule: Rule = self.rules.get_or_default(&app_key(app), &app.name);
+        let prev_blocked = rule.blocked;
+        let mut changed = false;
+        let mut close = false;
+        // Read before the card: both are &mut-self lookups
+        // with caches, and the card closure borrows self too.
+        let tex = self.app_icon(ui.ctx(), &app.exe_path);
+        let version = if has_path {
+            self.file_version_cached(&app.exe_path)
+        } else {
+            None
+        };
+        Self::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                match &tex {
+                    Some(t) => {
+                        ui.add(egui::Image::new((t.id(), Vec2::splat(40.0))));
+                    }
+                    None => {
+                        ui.allocate_space(Vec2::splat(40.0));
+                    }
+                }
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(&app.name).size(15.5).strong().color(pal().text));
+                    if let Some(v) = &version {
+                        ui.label(RichText::new(format!("Version {v}")).size(12.0).color(pal().text));
+                    }
+                    if has_path {
+                        ui.label(RichText::new(&app.exe_path).size(10.5).color(pal().muted));
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                    if ui.small_button("×").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            if has_path {
+                ui.add_space(12.0);
+                Self::divider(ui);
+                ui.add_space(10.0);
+                Self::card_label(ui, "Limits", pal().muted);
+                ui.add_space(6.0);
+                for is_down in [true, false] {
+                    let current = if is_down { rule.limit_down_kbps } else { rule.limit_up_kbps };
+                    let mut label = limit_label(current);
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [64.0, 22.0],
+                            egui::Label::new(if is_down { "Download" } else { "Upload" }),
+                        );
+                        egui::ComboBox::from_id_salt(format!("panel-lim-{}-{is_down}", app.exe_path))
+                            .selected_text(RichText::new(label.clone()).size(12.0))
+                            .width(150.0)
+                            .show_ui(ui, |ui| {
+                                for preset in LIMIT_PRESETS_KBPS {
+                                    if ui.selectable_value(&mut label, preset.to_string(), preset).changed() {
+                                        let v = parse_limit_kbps(&label);
+                                        if is_down { rule.limit_down_kbps = v; } else { rule.limit_up_kbps = v; }
+                                        changed = true;
+                                    }
+                                }
+                            });
+                    });
+                    ui.add_space(4.0);
+                }
+            }
+            if has_path || is_system_row {
+                ui.add_space(8.0);
+                Self::divider(ui);
+                ui.add_space(10.0);
+                Self::card_label(ui, "Firewall", pal().muted);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(9.0), egui::Sense::hover());
+                    ui.painter().circle_filled(
+                        dot.center(),
+                        4.5,
+                        if rule.blocked { RED } else { GREEN },
+                    );
+                    ui.label(
+                        RichText::new(if rule.blocked { "Blocked" } else { "Allowed" })
+                            .strong()
+                            .color(if rule.blocked { RED } else { GREEN }),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_sized(
+                                [84.0, 24.0],
+                                egui::Button::new(if rule.blocked { "Unblock" } else { "Block" }),
+                            )
+                            .clicked()
+                        {
+                            rule.blocked = !rule.blocked;
+                            changed = true;
+                        }
+                    });
+                });
+            }
+            if !has_path && !is_system_row {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("Windows does not expose this process's executable path, so no version, limits or blocking are available for it.")
+                        .color(pal().muted)
+                        .size(11.5),
+                );
+            }
+        });
+        if close {
+            self.selected_app = None;
+        }
+        if changed {
+            let now_blocked = rule.blocked;
+            let fw_target = rule.exe_path.clone();
+            self.rules.set(rule);
+            if now_blocked != prev_blocked {
+                queue_firewall(&self.fw_result, &fw_target, &app.name, now_blocked);
+            }
+        }
     }
 
 
@@ -1591,7 +1842,7 @@ impl FluxApp {
     /// Applications page: the full table on its own page.
     fn applications_page(&mut self, ui: &mut egui::Ui) {
         ui.label(
-            RichText::new("Every application with active connections. Click an app's name to set its limit instantly; right-click a row for Open file location, Properties, Copy path and Block.")
+            RichText::new("Every application with active connections. Click a row to open its details beside the table; right-click a row for Open file location, Properties, Copy path and Block.")
                 .color(pal().muted)
                 .size(12.0),
         );

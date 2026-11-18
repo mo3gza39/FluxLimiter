@@ -143,3 +143,83 @@ fn load_icon_inner(exe_path: &str, use_attributes: bool) -> Option<(Vec<u8>, u32
 pub fn load_icon_rgba(_exe_path: &str) -> Option<(Vec<u8>, u32, u32)> {
     None
 }
+
+/// The executable's file version from its version resource —
+/// the same number Explorer's Properties sheet shows. Reads
+/// the language-neutral VS_FIXEDFILEINFO and trims trailing
+/// ".0" parts for display ("1.73.97" rather than
+/// "1.73.97.0"); `None` when the file carries no version
+/// resource or anything along the way fails.
+#[cfg(windows)]
+pub fn file_version(exe_path: &str) -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+    };
+    if exe_path.is_empty() {
+        return None;
+    }
+    unsafe {
+        let wpath: Vec<u16> = exe_path.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut handle = 0u32;
+        let size = GetFileVersionInfoSizeW(PCWSTR(wpath.as_ptr()), Some(&mut handle));
+        if size == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        if GetFileVersionInfoW(
+            PCWSTR(wpath.as_ptr()),
+            0,
+            size,
+            buf.as_mut_ptr() as *mut std::ffi::c_void,
+        )
+        .is_err()
+        {
+            return None;
+        }
+        let sub: Vec<u16> = "\\".encode_utf16().chain(std::iter::once(0)).collect();
+        let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+        let mut len = 0u32;
+        if !VerQueryValueW(
+            buf.as_ptr() as *const std::ffi::c_void,
+            PCWSTR(sub.as_ptr()),
+            &mut ptr,
+            &mut len,
+        )
+        .as_bool()
+            || ptr.is_null()
+            || (len as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>()
+        {
+            return None;
+        }
+        let ffi = &*(ptr as *const VS_FIXEDFILEINFO);
+        if ffi.dwSignature != 0xFEEF_04BD {
+            return None;
+        }
+        let parts = [
+            (ffi.dwFileVersionMS >> 16) & 0xFFFF,
+            ffi.dwFileVersionMS & 0xFFFF,
+            (ffi.dwFileVersionLS >> 16) & 0xFFFF,
+            ffi.dwFileVersionLS & 0xFFFF,
+        ];
+        let mut n = 4;
+        while n > 2 && parts[n - 1] == 0 {
+            n -= 1;
+        }
+        if parts[..n].iter().all(|&p| p == 0) {
+            return None;
+        }
+        Some(
+            parts[..n]
+                .iter()
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join("."),
+        )
+    }
+}
+
+#[cfg(not(windows))]
+pub fn file_version(_exe_path: &str) -> Option<String> {
+    None
+}
