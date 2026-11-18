@@ -100,11 +100,18 @@ fn sort_header(
         label.to_string()
     };
     let color = if active { pal().text } else { pal().muted };
-    ui.add_sized(
-        [width, 16.0],
-        egui::Label::new(RichText::new(text).color(color).size(10.0).strong())
-            .sense(egui::Sense::click()),
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 16.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(text).color(color).size(10.0).strong())
+                    .sense(egui::Sense::click())
+                    .halign(egui::Align::LEFT),
+            )
+        },
     )
+    .inner
     .on_hover_cursor(egui::CursorIcon::PointingHand)
     .clicked()
 }
@@ -703,6 +710,22 @@ fn app_category(app: &AppTraffic) -> &'static str {
     } else {
         "User"
     }
+}
+
+/// A left-aligned fixed-width text cell for the apps
+/// table. `add_sized` centres its widget inside the cell,
+/// which scattered every column's values around its
+/// middle (the user's light-mode screenshot showed the
+/// mess); allocating the cell with a left-to-right layout
+/// makes every value start at its column's left edge.
+fn left_cell(ui: &mut egui::Ui, width: f32, height: f32, text: RichText) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add(egui::Label::new(text).halign(egui::Align::LEFT));
+        },
+    );
 }
 
 /// A row's identity key — the same key its rule lives under:
@@ -1366,7 +1389,7 @@ impl FluxApp {
                     (140.0, "UP (RATE · TOTAL)", SortCol::Up),
                 ] {
                     if col == SortCol::Connections {
-                        ui.add_sized([76.0, 16.0], egui::Label::new(RichText::new("TYPE").color(pal().muted).size(10.0).strong()));
+                        left_cell(ui, 76.0, 16.0, RichText::new("TYPE").color(pal().muted).size(10.0).strong());
                     }
                     if sort_header(ui, width, label, col, self.sort_col, self.sort_asc) {
                         new_sort = Some(if self.sort_col == Some(col) {
@@ -1376,8 +1399,8 @@ impl FluxApp {
                         });
                     }
                 }
-                ui.add_sized([206.0, 16.0], egui::Label::new(RichText::new("LIMIT DOWN / UP (KB/s)").color(pal().muted).size(10.0).strong()));
-                ui.add_sized([64.0, 16.0], egui::Label::new(RichText::new("ACTION").color(pal().muted).size(10.0).strong()));
+                left_cell(ui, 206.0, 16.0, RichText::new("LIMIT DOWN / UP (KB/s)").color(pal().muted).size(10.0).strong());
+                left_cell(ui, 64.0, 16.0, RichText::new("ACTION").color(pal().muted).size(10.0).strong());
             });
             if let Some((col, asc)) = new_sort {
                 self.sort_col = Some(col);
@@ -1481,19 +1504,21 @@ impl FluxApp {
                         pal().card_inner
                     };
                     ui.painter().rect_filled(tile, 10.0, tile_fill);
-                    if is_selected {
-                        ui.painter().rect_stroke(
-                            tile,
-                            10.0,
-                            Stroke::new(1.0_f32, BLUE),
-                        );
-                    } else if tile_hovered {
-                        ui.painter().rect_stroke(
-                            tile,
-                            10.0,
-                            Stroke::new(1.0_f32, pal().dd_stroke),
-                        );
-                    }
+                    // The tile always carries a border:
+                    // without one, its fill sits too close
+                    // to the card behind it (worst in light
+                    // mode) and the rows read as stripes
+                    // instead of separate tiles. Blue marks
+                    // the selected row; the standard edge
+                    // colour serves the rest.
+                    ui.painter().rect_stroke(
+                        tile,
+                        10.0,
+                        Stroke::new(
+                            1.0_f32,
+                            if is_selected { BLUE } else { pal().dd_stroke },
+                        ),
+                    );
                     if tile_resp.clicked() {
                         select_clicked = true;
                     }
@@ -1527,13 +1552,11 @@ impl FluxApp {
                         );
                         name_resp = Some(name_inner.inner);
                         let cat = app_category(&app);
-                        ui.add_sized([76.0, 20.0], egui::Label::new(
-                            RichText::new(cat)
-                                .color(if cat == "System" { pal().muted } else { GREEN })
-                                .size(11.5)
-                                .strong(),
-                        ));
-                        ui.add_sized([84.0, 20.0], egui::Label::new(format!("{} conn", app.connections)));
+                        left_cell(ui, 76.0, 20.0, RichText::new(cat)
+                            .color(if cat == "System" { pal().muted } else { GREEN })
+                            .size(11.5)
+                            .strong());
+                        left_cell(ui, 84.0, 20.0, RichText::new(format!("{} conn", app.connections)));
                         // Per-app usage from the ETW engine:
                         // live rate + cumulative total. Shown
                         // for every row (System rows included);
@@ -1545,15 +1568,15 @@ impl FluxApp {
                         // invented number.
                         for (rate, total) in [(app.down_rate, app.down_bytes), (app.up_rate, app.up_bytes)] {
                             if self.snap.etw_active {
-                                ui.add_sized([140.0, 20.0], egui::Label::new(format!(
+                                left_cell(ui, 140.0, 20.0, RichText::new(format!(
                                     "{} · {}",
                                     format_speed(rate, self.use_bits),
                                     format_bytes(total)
                                 )));
                             } else if total > 0 {
-                                ui.add_sized([140.0, 20.0], egui::Label::new(format_bytes(total)));
+                                left_cell(ui, 140.0, 20.0, RichText::new(format_bytes(total)));
                             } else {
-                                ui.add_sized([140.0, 20.0], egui::Label::new(RichText::new("—").color(pal().muted)));
+                                left_cell(ui, 140.0, 20.0, RichText::new("—").color(pal().muted));
                             }
                         }
                         if !has_path {
@@ -1562,14 +1585,14 @@ impl FluxApp {
                             // controls — except the System row,
                             // whose Block targets the firewall's
                             // literal "System" program name.
-                            ui.add_sized([206.0, 20.0], egui::Label::new(RichText::new("—").color(pal().muted)));
+                            left_cell(ui, 206.0, 20.0, RichText::new("—").color(pal().muted));
                             if is_system_row {
                                 if ui.add_sized([64.0, 22.0], egui::Button::new(if rule.blocked { "Unblock" } else { "Block" })).clicked() {
                                     rule.blocked = !rule.blocked;
                                     changed = true;
                                 }
                             } else {
-                                ui.add_sized([64.0, 20.0], egui::Label::new(RichText::new("—").color(pal().muted)));
+                                left_cell(ui, 64.0, 20.0, RichText::new("—").color(pal().muted));
                             }
                         } else {
                         // The Block button's deep-slate style
