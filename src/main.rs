@@ -1508,7 +1508,9 @@ impl FluxApp {
                         name_resp = Some(
                             ui.add_sized(
                                 [200.0, 20.0],
-                                egui::Label::new(&app.name).sense(egui::Sense::click()),
+                                egui::Label::new(&app.name)
+                                    .sense(egui::Sense::click())
+                                    .halign(egui::Align::LEFT),
                             ),
                         );
                         let cat = app_category(&app);
@@ -1557,13 +1559,11 @@ impl FluxApp {
                                 ui.add_sized([64.0, 20.0], egui::Label::new(RichText::new("—").color(pal().muted)));
                             }
                         } else {
-                        // Limit dropdowns (KB/s presets), in a
-                        // compact deep-slate style (the user's
-                        // styling request): narrower than the
-                        // stock control with a classier navy
-                        // fill. Set on this row's Ui only; the
-                        // Block button after them picks up the
-                        // same fill, reading as one family.
+                        // The Block button's deep-slate style
+                        // (the user's styling request): a
+                        // classier navy fill than the stock
+                        // control, matching the limit pill
+                        // beside it. Set on this row's Ui only.
                         {
                             let v = &mut ui.style_mut().visuals.widgets;
                             let fill = pal().dd_fill;
@@ -1579,22 +1579,38 @@ impl FluxApp {
                             v.active.weak_bg_fill = hover;
                             v.active.bg_stroke = stroke;
                         }
-                        for is_down in [true, false] {
-                            let current = if is_down { rule.limit_down_kbps } else { rule.limit_up_kbps };
-                            let mut label = limit_label(current);
-                            egui::ComboBox::from_id_salt(format!("lim-{}-{is_down}", app.exe_path))
-                                .selected_text(RichText::new(label.clone()).size(12.0))
-                                .width(96.0)
-                                .show_ui(ui, |ui| {
-                                    for preset in LIMIT_PRESETS_KBPS {
-                                        if ui.selectable_value(&mut label, preset.to_string(), preset).changed() {
-                                            let v = parse_limit_kbps(&label);
-                                            if is_down { rule.limit_down_kbps = v; } else { rule.limit_up_kbps = v; }
-                                            changed = true;
-                                        }
-                                    }
-                                });
-                        }
+                        // The limit cell is a single pill —
+                        // the only capsule in the app, by the
+                        // user's ruling: both limits in one
+                        // chip ("↓ 2048 KB/s  ↑ No limit"). It
+                        // is a display, not a control: editing
+                        // lives in the detail panel (a click
+                        // anywhere on the row selects the app
+                        // and opens it) and in the right-click
+                        // menu's Set limit entry. Hover-sense
+                        // only, so the tile underneath still
+                        // receives the click.
+                        let (pill, _) = ui.allocate_exact_size(
+                            Vec2::new(196.0, 26.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(pill, 13.0, pal().dd_fill);
+                        ui.painter().rect_stroke(
+                            pill,
+                            13.0,
+                            Stroke::new(1.0_f32, pal().dd_stroke),
+                        );
+                        ui.painter().text(
+                            pill.left_center() + egui::vec2(12.0, 0.0),
+                            egui::Align2::LEFT_CENTER,
+                            format!(
+                                "↓ {}    ↑ {}",
+                                limit_label(rule.limit_down_kbps),
+                                limit_label(rule.limit_up_kbps)
+                            ),
+                            egui::FontId::proportional(12.0),
+                            pal().text,
+                        );
                         if ui.add_sized([64.0, 22.0], egui::Button::new(if rule.blocked { "Unblock" } else { "Block" })).clicked() {
                             rule.blocked = !rule.blocked;
                             changed = true;
@@ -1648,11 +1664,15 @@ impl FluxApp {
     }
 
     /// The selected application's detail panel, shown beside
-    /// the apps table only while a row is selected: identity
-    /// (icon, name, file version, path), its limits and its
-    /// firewall state — the reference layout the user picked,
-    /// without the graph. Edits write the same rule the
-    /// table's own controls write, so the two never disagree.
+    /// the apps table only while a row is selected. Layout
+    /// follows the reference crop the user picked: icon and
+    /// name (left-aligned, starting at the top), the exe's
+    /// file name under the name, then the file version and
+    /// the full path in small text; Current Usage with big
+    /// arrowed values; Limits as label-left / dropdown-right
+    /// rows; the Firewall state; and a strip summarising the
+    /// saved rule. No graph — he excluded it. Edits write the
+    /// same rule the table's own controls write.
     fn detail_panel(&mut self, ui: &mut egui::Ui, app: &AppTraffic) {
         let has_path = !app.exe_path.is_empty();
         let is_system_row = !has_path && app.name == "System";
@@ -1668,18 +1688,28 @@ impl FluxApp {
         } else {
             None
         };
+        let exe_file = if has_path {
+            app.exe_path.rsplit('\\').next().unwrap_or(&app.exe_path).to_string()
+        } else {
+            String::new()
+        };
+        let etw_active = self.snap.etw_active;
+        let use_bits = self.use_bits;
         Self::card(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_top(|ui| {
                 match &tex {
                     Some(t) => {
-                        ui.add(egui::Image::new((t.id(), Vec2::splat(40.0))));
+                        ui.add(egui::Image::new((t.id(), Vec2::splat(44.0))));
                     }
                     None => {
-                        ui.allocate_space(Vec2::splat(40.0));
+                        ui.allocate_space(Vec2::splat(44.0));
                     }
                 }
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(&app.name).size(15.5).strong().color(pal().text));
+                    ui.label(RichText::new(&app.name).size(16.5).strong().color(pal().text));
+                    if has_path {
+                        ui.label(RichText::new(&exe_file).size(12.5).color(pal().muted));
+                    }
                     if let Some(v) = &version {
                         ui.label(RichText::new(format!("Version {v}")).size(12.0).color(pal().text));
                     }
@@ -1693,6 +1723,50 @@ impl FluxApp {
                     }
                 });
             });
+            ui.add_space(12.0);
+            Self::divider(ui);
+            ui.add_space(10.0);
+            if etw_active {
+                Self::card_label(ui, "Current Usage", pal().muted);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("↓").size(17.0).strong().color(GREEN));
+                    ui.label(
+                        RichText::new(format_speed(app.down_rate, use_bits))
+                            .size(17.0)
+                            .strong()
+                            .color(GREEN),
+                    );
+                    ui.add_space(22.0);
+                    ui.label(RichText::new("↑").size(17.0).strong().color(BLUE));
+                    ui.label(
+                        RichText::new(format_speed(app.up_rate, use_bits))
+                            .size(17.0)
+                            .strong()
+                            .color(BLUE),
+                    );
+                });
+            } else {
+                Self::card_label(ui, "Usage today", pal().muted);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("↓").size(17.0).strong().color(GREEN));
+                    ui.label(
+                        RichText::new(format_bytes(app.down_bytes))
+                            .size(17.0)
+                            .strong()
+                            .color(GREEN),
+                    );
+                    ui.add_space(22.0);
+                    ui.label(RichText::new("↑").size(17.0).strong().color(BLUE));
+                    ui.label(
+                        RichText::new(format_bytes(app.up_bytes))
+                            .size(17.0)
+                            .strong()
+                            .color(BLUE),
+                    );
+                });
+            }
             if has_path {
                 ui.add_space(12.0);
                 Self::divider(ui);
@@ -1703,24 +1777,23 @@ impl FluxApp {
                     let current = if is_down { rule.limit_down_kbps } else { rule.limit_up_kbps };
                     let mut label = limit_label(current);
                     ui.horizontal(|ui| {
-                        ui.add_sized(
-                            [64.0, 22.0],
-                            egui::Label::new(if is_down { "Download" } else { "Upload" }),
-                        );
-                        egui::ComboBox::from_id_salt(format!("panel-lim-{}-{is_down}", app.exe_path))
-                            .selected_text(RichText::new(label.clone()).size(12.0))
-                            .width(150.0)
-                            .show_ui(ui, |ui| {
-                                for preset in LIMIT_PRESETS_KBPS {
-                                    if ui.selectable_value(&mut label, preset.to_string(), preset).changed() {
-                                        let v = parse_limit_kbps(&label);
-                                        if is_down { rule.limit_down_kbps = v; } else { rule.limit_up_kbps = v; }
-                                        changed = true;
+                        ui.label(if is_down { "Download" } else { "Upload" });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            egui::ComboBox::from_id_salt(format!("panel-lim-{}-{is_down}", app.exe_path))
+                                .selected_text(RichText::new(label.clone()).size(12.5))
+                                .width(168.0)
+                                .show_ui(ui, |ui| {
+                                    for preset in LIMIT_PRESETS_KBPS {
+                                        if ui.selectable_value(&mut label, preset.to_string(), preset).changed() {
+                                            let v = parse_limit_kbps(&label);
+                                            if is_down { rule.limit_down_kbps = v; } else { rule.limit_up_kbps = v; }
+                                            changed = true;
+                                        }
                                     }
-                                }
-                            });
+                                });
+                        });
                     });
-                    ui.add_space(4.0);
+                    ui.add_space(5.0);
                 }
             }
             if has_path || is_system_row {
@@ -1763,6 +1836,30 @@ impl FluxApp {
                         .size(11.5),
                 );
             }
+            ui.add_space(12.0);
+            egui::Frame::none()
+                .fill(pal().card_inner)
+                .rounding(10.0)
+                .inner_margin(egui::Margin::same(10.0))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new("SAVED RULE")
+                            .size(10.0)
+                            .strong()
+                            .color(pal().muted),
+                    );
+                    ui.add_space(3.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "↓ {}  ·  ↑ {}  ·  Firewall: {}",
+                            limit_label(rule.limit_down_kbps),
+                            limit_label(rule.limit_up_kbps),
+                            if rule.blocked { "Blocked" } else { "Allowed" }
+                        ))
+                        .size(12.5)
+                        .color(pal().text),
+                    );
+                });
         });
         if close {
             self.selected_app = None;
@@ -1776,7 +1873,6 @@ impl FluxApp {
             }
         }
     }
-
 
     /// The quick-limit popup, anchored to the window's bottom
     /// right: edit one application's limits in place and apply
