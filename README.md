@@ -8,7 +8,7 @@ The app shows only numbers it measures. If it cannot measure a value yet, it say
 
 ![FluxLimiter dashboard](docs/screenshots/dashboard.png)
 
-*The dashboard, with per-app download and upload columns.*
+*The dashboard shows live speeds, today's and this month's traffic, and a row for each app with its download and upload totals. Click a column header to sort the rows.*
 
 ## What it does
 
