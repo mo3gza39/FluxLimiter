@@ -279,6 +279,7 @@ struct Palette {
     sidebar: Color32,
     card: Color32,
     card_inner: Color32,
+    tile: Color32,
     border: Color32,
     row_line: Color32,
     muted: Color32,
@@ -297,6 +298,7 @@ const DARK_PALETTE: Palette = Palette {
     sidebar: Color32::from_rgb(12, 26, 41),
     card: Color32::from_rgb(16, 32, 47),
     card_inner: Color32::from_rgb(21, 40, 58),
+    tile: Color32::from_rgb(19, 36, 53),
     border: Color32::from_rgb(25, 42, 60),
     row_line: Color32::from_rgb(21, 36, 51),
     muted: Color32::from_rgb(138, 160, 179),
@@ -315,6 +317,7 @@ const LIGHT_PALETTE: Palette = Palette {
     sidebar: Color32::from_rgb(247, 250, 253),
     card: Color32::from_rgb(255, 255, 255),
     card_inner: Color32::from_rgb(238, 243, 249),
+    tile: Color32::from_rgb(243, 247, 251),
     border: Color32::from_rgb(222, 231, 241),
     row_line: Color32::from_rgb(231, 238, 245),
     muted: Color32::from_rgb(93, 113, 134),
@@ -403,12 +406,18 @@ fn theme_visuals(light: bool) -> egui::Visuals {
     // 'borders are still the same' report).
     v.widgets.inactive.bg_fill = p.dd_fill;
     v.widgets.inactive.weak_bg_fill = p.dd_fill;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.row_line);
+    // No widget outlines at all: the approved final
+    // look's borders are effectively invisible, and two
+    // rounds of 'softer' strokes still read as borders
+    // to the user — fills alone carry the controls.
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
     v.widgets.hovered.bg_fill = p.dd_hover;
     v.widgets.hovered.weak_bg_fill = p.dd_hover;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.dd_stroke);
+    v.widgets.hovered.bg_stroke = Stroke::NONE;
     v.widgets.active.bg_fill = p.dd_fill;
     v.widgets.active.weak_bg_fill = p.dd_fill;
+    v.widgets.active.bg_stroke = Stroke::NONE;
+    v.widgets.open.bg_stroke = Stroke::NONE;
     v
 }
 
@@ -882,7 +891,7 @@ impl FluxApp {
         // its overlapping triangles and reads as a solid
         // blob (the user's screenshot showed exactly
         // that); separate triangles keep the tint uniform.
-        let wash = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34);
+        let wash = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 28);
         for w in points.windows(2) {
             let (a, b) = (w[0], w[1]);
             let ab = egui::pos2(a.x, rect.max.y);
@@ -1500,7 +1509,7 @@ impl FluxApp {
                     // widget is the Block button, placed
                     // with ui.put at its column rect.
                     let (tile, tile_resp) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 46.0),
+                        Vec2::new(ui.available_width(), 42.0),
                         egui::Sense::click(),
                     );
                     tile_resp_out = Some(tile_resp);
@@ -1511,21 +1520,21 @@ impl FluxApp {
                     } else if tile_hovered {
                         pal().dd_hover
                     } else {
-                        pal().card_inner
+                        pal().tile
                     };
                     let p = ui.painter().clone().with_clip_rect(tile);
                     p.rect_filled(tile, 12.0, tile_fill);
-                    // The tile always carries a border, so
-                    // it reads as a separate tile in both
-                    // themes; blue marks the selected row.
-                    p.rect_stroke(
-                        tile,
-                        12.0,
-                        Stroke::new(
-                            1.0_f32,
-                            if is_selected { BLUE } else { pal().row_line },
-                        ),
-                    );
+                    // No border on a plain tile — after
+                    // two 'softer stroke' rounds the user
+                    // still read them as the same borders,
+                    // so the fill alone separates the rows
+                    // now, exactly like the approved
+                    // mockup. The one exception is the
+                    // selected row, whose blue outline is
+                    // a state marker, not decoration.
+                    if is_selected {
+                        p.rect_stroke(tile, 12.0, Stroke::new(1.0_f32, BLUE));
+                    }
                     // Column geometry from the tile's left
                     // edge (10px inset): icon, name 192,
                     // type 76, connections 84, down 140,
@@ -1646,11 +1655,6 @@ impl FluxApp {
                             Vec2::new(196.0, 26.0),
                         );
                         p.rect_filled(pill, 13.0, pal().dd_fill);
-                        p.rect_stroke(
-                            pill,
-                            13.0,
-                            Stroke::new(1.0_f32, pal().row_line),
-                        );
                         p.text(
                             pill.left_center() + egui::vec2(12.0, 0.0),
                             egui::Align2::LEFT_CENTER,
@@ -1776,7 +1780,7 @@ impl FluxApp {
                         }
                     }
                     if row_idx + 1 < row_count {
-                        ui.add_space(4.0);
+                        ui.add_space(3.0);
                     }
                 }
             });
