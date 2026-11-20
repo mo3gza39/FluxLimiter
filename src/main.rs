@@ -2260,11 +2260,15 @@ impl FluxApp {
         Self::card(ui, |ui| {
             ui.label(RichText::new("About").size(14.0).strong().color(pal().text));
             ui.add_space(8.0);
-            ui.label(RichText::new(format!(
-                "FluxLimiter v{} · build {}",
-                env!("CARGO_PKG_VERSION"),
-                option_env!("FLUX_BUILD_HASH").unwrap_or("dev")
-            )).color(pal().text));
+                        // The version IS the tracking number now
+            // (the user's ask): semantic, bumped on
+            // every push — patch for each shipped build,
+            // minor at milestones — instead of the git
+            // hash nobody could remember or compare.
+            ui.label(
+                RichText::new(format!("FluxLimiter v{}", env!("CARGO_PKG_VERSION")))
+                    .color(pal().text),
+            );
             ui.add_space(2.0);
             ui.label(
                 RichText::new("A modern NetLimiter-like traffic monitor and limiter for Windows, written entirely in Rust. Limits are saved, not enforced yet; blocking applies a Windows Firewall rule.")
