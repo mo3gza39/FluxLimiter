@@ -394,9 +394,16 @@ fn theme_visuals(light: bool) -> egui::Visuals {
     ] {
         w.rounding = egui::Rounding::same(10.0);
     }
-    v.widgets.inactive.bg_fill = p.card_inner;
-    v.widgets.inactive.weak_bg_fill = p.card_inner;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    // Buttons and combo boxes get the dropdown fill (a
+    // step lighter than the card) and the softest line
+    // for their outline: with the old card-inner fill a
+    // button on a same-coloured tile showed ONLY its
+    // outline, which is why the borders read strong no
+    // matter how soft their colour was (the user's
+    // 'borders are still the same' report).
+    v.widgets.inactive.bg_fill = p.dd_fill;
+    v.widgets.inactive.weak_bg_fill = p.dd_fill;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.row_line);
     v.widgets.hovered.bg_fill = p.dd_hover;
     v.widgets.hovered.weak_bg_fill = p.dd_hover;
     v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.dd_stroke);
@@ -870,14 +877,19 @@ impl FluxApp {
             .collect();
         // The final-look design washes the area under the
         // line with a soft tint of the line's own colour.
-        let mut area = points.clone();
-        area.push(egui::pos2(points[points.len() - 1].x, rect.max.y));
-        area.push(egui::pos2(points[0].x, rect.max.y));
-        ui.painter().add(egui::Shape::convex_polygon(
-            area,
-            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34),
-            Stroke::NONE,
-        ));
+        // The wash is built per segment as two triangles:
+        // one fan polygon for the whole area double-blends
+        // its overlapping triangles and reads as a solid
+        // blob (the user's screenshot showed exactly
+        // that); separate triangles keep the tint uniform.
+        let wash = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34);
+        for w in points.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let ab = egui::pos2(a.x, rect.max.y);
+            let bb = egui::pos2(b.x, rect.max.y);
+            ui.painter().add(egui::Shape::convex_polygon(vec![a, b, bb], wash, Stroke::NONE));
+            ui.painter().add(egui::Shape::convex_polygon(vec![a, bb, ab], wash, Stroke::NONE));
+        }
         ui.painter().add(egui::Shape::line(points, Stroke::new(1.5_f32, color)));
     }
 
@@ -1511,7 +1523,7 @@ impl FluxApp {
                         12.0,
                         Stroke::new(
                             1.0_f32,
-                            if is_selected { BLUE } else { pal().dd_stroke },
+                            if is_selected { BLUE } else { pal().row_line },
                         ),
                     );
                     // Column geometry from the tile's left
@@ -1538,7 +1550,18 @@ impl FluxApp {
                     }
                     x += 34.0;
                     let font = egui::FontId::proportional(13.0);
-                    p.text(
+                    // The name paints through a painter
+                    // clipped to its own column: the
+                    // tile-wide clip let a long file name
+                    // run straight over the TYPE column
+                    // (visible in the user's screenshot:
+                    // 'MicrosoftStartFeedProvider.exeUser').
+                    let name_clip = egui::Rect::from_min_max(
+                        egui::pos2(x, tile.min.y),
+                        egui::pos2(x + 186.0, tile.max.y),
+                    );
+                    let np = ui.painter().clone().with_clip_rect(name_clip);
+                    np.text(
                         egui::pos2(x, cy),
                         egui::Align2::LEFT_CENTER,
                         &app.name,
@@ -1626,7 +1649,7 @@ impl FluxApp {
                         p.rect_stroke(
                             pill,
                             13.0,
-                            Stroke::new(1.0_f32, pal().dd_stroke),
+                            Stroke::new(1.0_f32, pal().row_line),
                         );
                         p.text(
                             pill.left_center() + egui::vec2(12.0, 0.0),
