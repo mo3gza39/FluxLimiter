@@ -294,22 +294,22 @@ struct Palette {
 }
 
 const DARK_PALETTE: Palette = Palette {
-    bg: Color32::from_rgb(10, 22, 34),
-    sidebar: Color32::from_rgb(12, 26, 41),
-    card: Color32::from_rgb(16, 32, 47),
-    card_inner: Color32::from_rgb(21, 40, 58),
-    tile: Color32::from_rgb(19, 36, 53),
-    border: Color32::from_rgb(25, 42, 60),
-    row_line: Color32::from_rgb(21, 36, 51),
-    muted: Color32::from_rgb(138, 160, 179),
-    text: Color32::from_rgb(226, 238, 246),
-    amber_bg: Color32::from_rgb(46, 36, 16),
-    dd_fill: Color32::from_rgb(27, 48, 73),
-    dd_hover: Color32::from_rgb(34, 60, 90),
-    dd_stroke: Color32::from_rgb(35, 58, 84),
-    nav_sel: Color32::from_rgb(23, 50, 74),
-    nav_hov: Color32::from_rgb(17, 37, 55),
-    nav_text: Color32::from_rgb(196, 213, 226),
+    bg: Color32::from_rgb(11, 15, 23),
+    sidebar: Color32::from_rgb(15, 23, 36),
+    card: Color32::from_rgb(19, 29, 45),
+    card_inner: Color32::from_rgb(26, 38, 57),
+    tile: Color32::from_rgb(23, 34, 51),
+    border: Color32::from_rgb(33, 49, 74),
+    row_line: Color32::from_rgb(25, 37, 56),
+    muted: Color32::from_rgb(148, 163, 184),
+    text: Color32::from_rgb(241, 245, 249),
+    amber_bg: Color32::from_rgb(45, 34, 14),
+    dd_fill: Color32::from_rgb(27, 41, 64),
+    dd_hover: Color32::from_rgb(36, 54, 84),
+    dd_stroke: Color32::from_rgb(45, 68, 105),
+    nav_sel: Color32::from_rgb(28, 48, 80),
+    nav_hov: Color32::from_rgb(20, 32, 50),
+    nav_text: Color32::from_rgb(203, 213, 225),
 };
 
 const LIGHT_PALETTE: Palette = Palette {
@@ -406,10 +406,6 @@ fn theme_visuals(light: bool) -> egui::Visuals {
     // 'borders are still the same' report).
     v.widgets.inactive.bg_fill = p.dd_fill;
     v.widgets.inactive.weak_bg_fill = p.dd_fill;
-    // No widget outlines at all: the approved final
-    // look's borders are effectively invisible, and two
-    // rounds of 'softer' strokes still read as borders
-    // to the user — fills alone carry the controls.
     v.widgets.inactive.bg_stroke = Stroke::NONE;
     v.widgets.hovered.bg_fill = p.dd_hover;
     v.widgets.hovered.weak_bg_fill = p.dd_hover;
@@ -421,10 +417,10 @@ fn theme_visuals(light: bool) -> egui::Visuals {
     v
 }
 
-const GREEN: Color32 = Color32::from_rgb(34, 197, 94);
-const BLUE: Color32 = Color32::from_rgb(59, 130, 246);
-const AMBER: Color32 = Color32::from_rgb(245, 178, 66);
-const RED: Color32 = Color32::from_rgb(248, 113, 113);
+const GREEN: Color32 = Color32::from_rgb(16, 185, 129); // Emerald-500
+const BLUE: Color32 = Color32::from_rgb(56, 189, 248);  // Sky-400
+const AMBER: Color32 = Color32::from_rgb(245, 158, 11); // Amber-500
+const RED: Color32 = Color32::from_rgb(244, 63, 94);   // Rose-500
 const MONTHLY_QUOTA_GB: u64 = 200;
 const HISTORY_LEN: usize = 40;
 
@@ -805,6 +801,37 @@ impl FluxApp {
         ui.label(RichText::new(text.to_uppercase()).color(color).size(11.0).strong());
     }
 
+    /// Card header with an accent circular icon/badge on the right.
+    fn card_header_with_badge(ui: &mut egui::Ui, text: &str, badge: &str, color: Color32) {
+        ui.horizontal(|ui| {
+            Self::card_label(ui, text, color);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
+                ui.painter().circle_filled(rect.center(), 9.0, color.gamma_multiply(0.18));
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    badge,
+                    egui::FontId::proportional(11.0),
+                    color,
+                );
+            });
+        });
+    }
+
+    /// Split a metric string like "0.6 KB/s" into large hero value and small muted unit.
+    fn metric_value(ui: &mut egui::Ui, text: &str) {
+        if let Some((val, unit)) = text.split_once(' ') {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(RichText::new(val).size(23.0).strong().color(pal().text));
+                ui.label(RichText::new(unit).size(13.0).color(pal().muted));
+            });
+        } else {
+            ui.label(RichText::new(text).size(23.0).strong().color(pal().text));
+        }
+    }
+
     /// Thin rounded progress bar in the card style.
     fn progress_bar(ui: &mut egui::Ui, frac: f32, color: Color32) {
         let w = ui.available_width();
@@ -864,7 +891,7 @@ impl FluxApp {
 
     fn sparkline(ui: &mut egui::Ui, history: &[(f32, f32)], idx: usize, color: Color32) {
         let w = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 22.0), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 28.0), egui::Sense::hover());
         ui.painter().rect_filled(rect, 6.0, pal().card_inner);
         if history.len() < 2 {
             return;
@@ -880,17 +907,10 @@ impl FluxApp {
             .enumerate()
             .map(|(i, s)| {
                 let v = if idx == 0 { s.0 } else { s.1 };
-                let y = rect.max.y - 3.0 - (v / peak) * (rect.height() - 6.0);
+                let y = rect.max.y - 4.0 - (v / peak) * (rect.height() - 8.0);
                 egui::pos2(start_x + step * i as f32, y)
             })
             .collect();
-        // The final-look design washes the area under the
-        // line with a soft tint of the line's own colour.
-        // The wash is built per segment as two triangles:
-        // one fan polygon for the whole area double-blends
-        // its overlapping triangles and reads as a solid
-        // blob (the user's screenshot showed exactly
-        // that); separate triangles keep the tint uniform.
         let wash = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 28);
         for w in points.windows(2) {
             let (a, b) = (w[0], w[1]);
@@ -899,7 +919,13 @@ impl FluxApp {
             ui.painter().add(egui::Shape::convex_polygon(vec![a, b, bb], wash, Stroke::NONE));
             ui.painter().add(egui::Shape::convex_polygon(vec![a, bb, ab], wash, Stroke::NONE));
         }
-        ui.painter().add(egui::Shape::line(points, Stroke::new(1.5_f32, color)));
+        ui.painter().add(egui::Shape::line(points.clone(), Stroke::new(1.8_f32, color)));
+        // Glowing head dot at the latest point
+        if let Some(&last_pt) = points.last() {
+            ui.painter().circle_filled(last_pt, 4.5, color.gamma_multiply(0.35));
+            ui.painter().circle_filled(last_pt, 2.5, color);
+            ui.painter().circle_filled(last_pt, 1.0, Color32::WHITE);
+        }
     }
 
     /// Mirror the live numbers and toggles into the taskbar dock
@@ -1228,36 +1254,80 @@ impl FluxApp {
         let month_frac = month_total as f32 / quota as f32;
         ui.columns(4, |cols| {
             Self::card(&mut cols[0], |ui| {
-                ui.set_min_height(108.0);
-                Self::card_label(ui, "Download", GREEN);
-                ui.label(RichText::new(format_speed(self.snap.down_bps, self.use_bits)).size(21.0).strong().color(pal().text));
+                ui.set_min_height(114.0);
+                Self::card_header_with_badge(ui, "Download", "\u{2193}", GREEN);
+                ui.add_space(2.0);
+                Self::metric_value(ui, &format_speed(self.snap.down_bps, self.use_bits));
                 ui.add_space(4.0);
                 Self::sparkline(ui, &self.history, 0, GREEN);
             });
             Self::card(&mut cols[1], |ui| {
-                ui.set_min_height(108.0);
-                Self::card_label(ui, "Upload", BLUE);
-                ui.label(RichText::new(format_speed(self.snap.up_bps, self.use_bits)).size(21.0).strong().color(pal().text));
+                ui.set_min_height(114.0);
+                Self::card_header_with_badge(ui, "Upload", "\u{2191}", BLUE);
+                ui.add_space(2.0);
+                Self::metric_value(ui, &format_speed(self.snap.up_bps, self.use_bits));
                 ui.add_space(4.0);
                 Self::sparkline(ui, &self.history, 1, BLUE);
             });
             Self::card(&mut cols[2], |ui| {
-                ui.set_min_height(108.0);
-                Self::card_label(ui, "Daily Usage", pal().muted);
-                ui.label(RichText::new(format_bytes(d_down + d_up)).size(21.0).strong().color(pal().text));
-                ui.label(RichText::new(format!("Down {}   Up {}", format_bytes(d_down), format_bytes(d_up))).color(pal().muted).size(11.0));
-                ui.add_space(6.0);
-                Self::progress_bar(ui, (d_down + d_up) as f32 / quota as f32, BLUE);
-                ui.label(RichText::new("Share of the monthly quota").color(pal().muted).size(10.0));
+                ui.set_min_height(114.0);
+                Self::card_header_with_badge(ui, "Daily Usage", "24h", pal().muted);
+                ui.add_space(2.0);
+                Self::metric_value(ui, &format_bytes(d_down + d_up));
+                ui.add_space(4.0);
+                // Segmented day split: Down (Green) vs Up (Blue)
+                let day_total = (d_down + d_up).max(1) as f32;
+                let down_frac = (d_down as f32 / day_total).clamp(0.0, 1.0);
+                // A zero-usage day paints the bare track
+                // only — without this guard the upload
+                // segment fills the whole bar and the card
+                // claims the day was all upload.
+                let has_day = d_down + d_up > 0;
+                let w = ui.available_width();
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 6.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 3.0, pal().card_inner);
+                if has_day && down_frac > 0.0 {
+                    let mut d_rect = rect;
+                    d_rect.max.x = rect.min.x + w * down_frac;
+                    ui.painter().rect_filled(d_rect, 3.0, GREEN);
+                }
+                if has_day && down_frac < 1.0 {
+                    let mut u_rect = rect;
+                    u_rect.min.x = rect.min.x + w * down_frac;
+                    ui.painter().rect_filled(u_rect, 3.0, BLUE);
+                }
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(RichText::new(format!("\u{2193} {}", format_bytes(d_down))).color(GREEN).size(10.5));
+                    ui.label(RichText::new(format!("\u{2191} {}", format_bytes(d_up))).color(BLUE).size(10.5));
+                });
             });
             Self::card(&mut cols[3], |ui| {
-                ui.set_min_height(108.0);
-                Self::card_label(ui, "Monthly Usage", pal().muted);
-                ui.label(RichText::new(format!("{} / {} GB", format_bytes(month_total), MONTHLY_QUOTA_GB)).size(21.0).strong().color(pal().text));
+                ui.set_min_height(114.0);
+                Self::card_header_with_badge(ui, "Monthly Usage", "%", pal().muted);
                 ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let mb_str = format_bytes(month_total);
+                    if let Some((v, u)) = mb_str.split_once(' ') {
+                        ui.label(RichText::new(v).size(23.0).strong().color(pal().text));
+                        ui.label(RichText::new(format!("{u} / {MONTHLY_QUOTA_GB} GB")).size(13.0).color(pal().muted));
+                    } else {
+                        ui.label(RichText::new(&mb_str).size(23.0).strong().color(pal().text));
+                    }
+                });
+                ui.add_space(4.0);
                 let bar_color = if month_frac >= 0.9 { RED } else if month_frac >= 0.7 { AMBER } else { GREEN };
                 Self::progress_bar(ui, month_frac, bar_color);
-                ui.label(RichText::new(format!("{:.0}% of monthly quota", month_frac * 100.0)).color(pal().muted).size(11.0));
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{:.1}% used", month_frac * 100.0)).color(bar_color).size(10.5).strong());
+                    let remaining = quota.saturating_sub(month_total);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("{} left", format_bytes(remaining))).color(pal().muted).size(10.5));
+                    });
+                });
             });
         });
         ui.add_space(12.0);
@@ -1320,9 +1390,17 @@ impl FluxApp {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.search)
                                         .hint_text("Search applications...")
-                                        .desired_width(200.0)
+                                        .desired_width(180.0)
                                         .frame(false),
                                 );
+                                if !self.search.is_empty() {
+                                    if ui
+                                        .add(egui::Button::new(RichText::new("\u{00d7}").size(12.0).color(pal().muted)).frame(false))
+                                        .clicked()
+                                    {
+                                        self.search.clear();
+                                    }
+                                }
                             });
                         });
                 });
@@ -1515,7 +1593,9 @@ impl FluxApp {
                     tile_resp_out = Some(tile_resp);
                     tile_rect_out = Some(tile);
                     let tile_hovered = ui.rect_contains_pointer(tile);
-                    let tile_fill = if is_selected {
+                    let tile_fill = if rule.blocked {
+                        Color32::from_rgba_unmultiplied(244, 63, 94, 20)
+                    } else if is_selected {
                         pal().nav_sel
                     } else if tile_hovered {
                         pal().dd_hover
@@ -1524,14 +1604,12 @@ impl FluxApp {
                     };
                     let p = ui.painter().clone().with_clip_rect(tile);
                     p.rect_filled(tile, 12.0, tile_fill);
-                    // No border on a plain tile — after
-                    // two 'softer stroke' rounds the user
-                    // still read them as the same borders,
-                    // so the fill alone separates the rows
-                    // now, exactly like the approved
-                    // mockup. The one exception is the
-                    // selected row, whose blue outline is
-                    // a state marker, not decoration.
+                    // No outline on a plain or blocked
+                    // tile (the v0.2.1 rule the user
+                    // settled after two border rounds):
+                    // the fill — rose-tinted when blocked —
+                    // separates the rows, and the blue
+                    // outline is only the selection marker.
                     if is_selected {
                         p.rect_stroke(tile, 12.0, Stroke::new(1.0_f32, BLUE));
                     }
@@ -1579,21 +1657,42 @@ impl FluxApp {
                     );
                     x += 192.0;
                     let cat = app_category(&app);
+                    let badge_rect = egui::Rect::from_min_size(
+                        egui::pos2(x, cy - 9.0),
+                        Vec2::new(52.0, 18.0),
+                    );
+                    let (bg_badge, fg_badge) = if cat == "System" {
+                        (Color32::from_rgba_unmultiplied(148, 163, 184, 25), pal().muted)
+                    } else {
+                        (Color32::from_rgba_unmultiplied(16, 185, 129, 32), GREEN)
+                    };
+                    p.rect_filled(badge_rect, 9.0, bg_badge);
                     p.text(
-                        egui::pos2(x, cy),
-                        egui::Align2::LEFT_CENTER,
+                        badge_rect.center(),
+                        egui::Align2::CENTER_CENTER,
                         cat,
-                        egui::FontId::proportional(11.5),
-                        if cat == "System" { pal().muted } else { GREEN },
+                        egui::FontId::proportional(11.0),
+                        fg_badge,
                     );
                     x += 76.0;
-                    p.text(
-                        egui::pos2(x, cy),
-                        egui::Align2::LEFT_CENTER,
-                        format!("{} conn", app.connections),
-                        font.clone(),
-                        pal().text,
-                    );
+                    if app.connections > 0 {
+                        p.circle_filled(egui::pos2(x + 3.0, cy), 2.5, GREEN);
+                        p.text(
+                            egui::pos2(x + 10.0, cy),
+                            egui::Align2::LEFT_CENTER,
+                            format!("{} conn", app.connections),
+                            font.clone(),
+                            pal().text,
+                        );
+                    } else {
+                        p.text(
+                            egui::pos2(x, cy),
+                            egui::Align2::LEFT_CENTER,
+                            "0 conn",
+                            font.clone(),
+                            pal().muted,
+                        );
+                    }
                     x += 84.0;
                     // Per-app usage from the ETW engine:
                     // live rate + cumulative total. Shown
@@ -1604,26 +1703,25 @@ impl FluxApp {
                     // rate); a dash only when there is
                     // nothing measured at all, never an
                     // invented number.
-                    for (rate, total) in [(app.down_rate, app.down_bytes), (app.up_rate, app.up_bytes)] {
+                    for (is_down, rate, total) in [(true, app.down_rate, app.down_bytes), (false, app.up_rate, app.up_bytes)] {
+                        let active_color = if is_down { GREEN } else { BLUE };
                         if self.snap.etw_active {
-                            // The live rate leads in the
-                            // full text colour and the
-                            // session total follows softer,
-                            // so the eye lands on the rate
-                            // first (the final-look design).
+                            let speed_text = format_speed(rate, self.use_bits);
+                            let is_active = rate > 0.0;
+                            let rate_color = if is_active { active_color } else { pal().muted };
                             let r = p.text(
                                 egui::pos2(x, cy),
                                 egui::Align2::LEFT_CENTER,
-                                format_speed(rate, self.use_bits),
+                                speed_text,
                                 font.clone(),
-                                pal().text,
+                                rate_color,
                             );
                             p.text(
                                 egui::pos2(r.max.x + 5.0, cy),
                                 egui::Align2::LEFT_CENTER,
                                 format!("\u{b7} {}", format_bytes(total)),
                                 font.clone(),
-                                pal().nav_text,
+                                pal().muted.gamma_multiply(0.85),
                             );
                         } else if total > 0 {
                             p.text(
@@ -1654,16 +1752,35 @@ impl FluxApp {
                             egui::pos2(x, cy - 13.0),
                             Vec2::new(196.0, 26.0),
                         );
-                        p.rect_filled(pill, 13.0, pal().dd_fill);
-                        p.text(
-                            pill.left_center() + egui::vec2(12.0, 0.0),
+                        let pill_hovered = ui.rect_contains_pointer(pill);
+                        let pill_bg = if pill_hovered { pal().dd_hover } else { pal().dd_fill };
+                        p.rect_filled(pill, 13.0, pill_bg);
+                        let d_arrow = p.text(
+                            pill.left_center() + egui::vec2(10.0, 0.0),
                             egui::Align2::LEFT_CENTER,
-                            format!(
-                                "\u{2193} {}    \u{2191} {}",
-                                limit_label(rule.limit_down_kbps),
-                                limit_label(rule.limit_up_kbps)
-                            ),
+                            "\u{2193}",
                             egui::FontId::proportional(12.0),
+                            GREEN,
+                        );
+                        let d_txt = p.text(
+                            egui::pos2(d_arrow.max.x + 4.0, pill.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            limit_label(rule.limit_down_kbps),
+                            egui::FontId::proportional(11.5),
+                            pal().text,
+                        );
+                        let u_arrow = p.text(
+                            egui::pos2(d_txt.max.x + 12.0, pill.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            "\u{2191}",
+                            egui::FontId::proportional(12.0),
+                            BLUE,
+                        );
+                        p.text(
+                            egui::pos2(u_arrow.max.x + 4.0, pill.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            limit_label(rule.limit_up_kbps),
+                            egui::FontId::proportional(11.5),
                             pal().text,
                         );
                         // The pill is clickable (it opens
@@ -1680,13 +1797,13 @@ impl FluxApp {
                             egui::pos2(x, cy - 11.0),
                             Vec2::new(64.0, 22.0),
                         );
-                        if ui
-                            .put(
-                                btn_rect,
-                                egui::Button::new(if rule.blocked { "Unblock" } else { "Block" }),
-                            )
-                            .clicked()
-                        {
+                        let btn = if rule.blocked {
+                            egui::Button::new(RichText::new("Unblock").color(Color32::WHITE).size(12.0))
+                                .fill(RED)
+                        } else {
+                            egui::Button::new(RichText::new("Block").size(12.0))
+                        };
+                        if ui.put(btn_rect, btn).clicked() {
                             rule.blocked = !rule.blocked;
                             changed = true;
                         }
@@ -1710,13 +1827,13 @@ impl FluxApp {
                                 egui::pos2(x, cy - 11.0),
                                 Vec2::new(64.0, 22.0),
                             );
-                            if ui
-                                .put(
-                                    btn_rect,
-                                    egui::Button::new(if rule.blocked { "Unblock" } else { "Block" }),
-                                )
-                                .clicked()
-                            {
+                            let btn = if rule.blocked {
+                                egui::Button::new(RichText::new("Unblock").color(Color32::WHITE).size(12.0))
+                                    .fill(RED)
+                            } else {
+                                egui::Button::new(RichText::new("Block").size(12.0))
+                            };
+                            if ui.put(btn_rect, btn).clicked() {
                                 rule.blocked = !rule.blocked;
                                 changed = true;
                             }
@@ -1877,6 +1994,19 @@ impl FluxApp {
                 }
                 if has_path {
                     ui.label(RichText::new(&path_disp).size(10.5).color(pal().muted));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if ui.small_button("Open location").clicked() {
+                            fluxlimiter::shell_actions::open_file_location(&app.exe_path);
+                        }
+                        if ui.small_button("Properties").clicked() {
+                            fluxlimiter::shell_actions::file_properties(&app.exe_path);
+                        }
+                        if ui.small_button("Copy path").clicked() {
+                            ui.output_mut(|o| o.copied_text = app.exe_path.clone());
+                        }
+                    });
                 }
             });
             ui.add_space(12.0);
@@ -2613,13 +2743,8 @@ impl eframe::App for FluxApp {
                         ui.label(RichText::new("Network control").color(pal().muted).size(11.0));
                     });
                 });
-                // The menu block is vertically centered between
-                // the logo and the status card pinned at the
-                // bottom, and its selection pill slides between
-                // items when the page changes.
-                let center_pad =
-                    ((ui.available_height() - 118.0 - 300.0) / 2.0).max(6.0);
-                ui.allocate_space(Vec2::new(1.0, center_pad));
+                // Clean top spacing below logo
+                ui.add_space(20.0);
                 let nav_items: [(Page, &str); 6] = [
                     (Page::Dashboard, "Dashboard"),
                     (Page::Applications, "Applications"),
@@ -2747,6 +2872,35 @@ impl eframe::App for FluxApp {
                         egui::FontId::proportional(13.5),
                         fg,
                     );
+                    if *page == Page::Applications {
+                        let active_count = self.snap.apps.iter().filter(|a| a.connections > 0).count();
+                        if active_count > 0 {
+                            let count_str = format!("{active_count}");
+                            let badge_bg = if selected { BLUE.gamma_multiply(0.25) } else { pal().card_inner };
+                            let badge_fg = if selected { BLUE } else { pal().muted };
+                            let badge_w = 15.0 + 6.5 * count_str.len() as f32;
+                            let badge_r = egui::Rect::from_min_size(
+                                egui::pos2(rect.max.x - 8.0 - badge_w, rect.center().y - 8.0),
+                                Vec2::new(badge_w, 16.0),
+                            );
+                            painter.rect_filled(badge_r, 8.0, badge_bg);
+                            painter.text(badge_r.center(), egui::Align2::CENTER_CENTER, count_str, egui::FontId::proportional(10.5), badge_fg);
+                        }
+                    } else if *page == Page::Rules {
+                        let rules_count = self.rules.all().len();
+                        if rules_count > 0 {
+                            let count_str = format!("{rules_count}");
+                            let badge_bg = if selected { AMBER.gamma_multiply(0.25) } else { pal().card_inner };
+                            let badge_fg = if selected { AMBER } else { pal().muted };
+                            let badge_w = 15.0 + 6.5 * count_str.len() as f32;
+                            let badge_r = egui::Rect::from_min_size(
+                                egui::pos2(rect.max.x - 8.0 - badge_w, rect.center().y - 8.0),
+                                Vec2::new(badge_w, 16.0),
+                            );
+                            painter.rect_filled(badge_r, 8.0, badge_bg);
+                            painter.text(badge_r.center(), egui::Align2::CENTER_CENTER, count_str, egui::FontId::proportional(10.5), badge_fg);
+                        }
+                    }
                     if nav_resps[i].clicked() && self.page != *page {
                         self.page = *page;
                         self.nav_pop_page = *page;
@@ -2804,8 +2958,10 @@ impl eframe::App for FluxApp {
                         .inner_margin(egui::Margin::symmetric(10.0, 5.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                let (rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), egui::Sense::hover());
-                                ui.painter().circle_filled(rect.center(), 4.0, GREEN);
+                                let (rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 10.0), egui::Sense::hover());
+                                let pulse = (ui.input(|i| i.time * 2.5).sin().abs() as f32).clamp(0.0, 1.0);
+                                ui.painter().circle_filled(rect.center(), 3.5 + 2.0 * pulse, GREEN.gamma_multiply(0.25 * (1.0 - pulse * 0.4)));
+                                ui.painter().circle_filled(rect.center(), 3.5, GREEN);
                                 ui.label(RichText::new("LIVE").color(GREEN).size(11.0).strong());
                                 ui.label(
                                     RichText::new(format!(
