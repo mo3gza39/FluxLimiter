@@ -297,14 +297,14 @@ const DARK_PALETTE: Palette = Palette {
     sidebar: Color32::from_rgb(12, 26, 41),
     card: Color32::from_rgb(16, 32, 47),
     card_inner: Color32::from_rgb(21, 40, 58),
-    border: Color32::from_rgb(27, 52, 72),
-    row_line: Color32::from_rgb(23, 44, 62),
+    border: Color32::from_rgb(25, 42, 60),
+    row_line: Color32::from_rgb(21, 36, 51),
     muted: Color32::from_rgb(138, 160, 179),
     text: Color32::from_rgb(226, 238, 246),
     amber_bg: Color32::from_rgb(46, 36, 16),
     dd_fill: Color32::from_rgb(27, 48, 73),
     dd_hover: Color32::from_rgb(34, 60, 90),
-    dd_stroke: Color32::from_rgb(42, 74, 107),
+    dd_stroke: Color32::from_rgb(35, 58, 84),
     nav_sel: Color32::from_rgb(23, 50, 74),
     nav_hov: Color32::from_rgb(17, 37, 55),
     nav_text: Color32::from_rgb(196, 213, 226),
@@ -315,14 +315,14 @@ const LIGHT_PALETTE: Palette = Palette {
     sidebar: Color32::from_rgb(247, 250, 253),
     card: Color32::from_rgb(255, 255, 255),
     card_inner: Color32::from_rgb(238, 243, 249),
-    border: Color32::from_rgb(216, 226, 238),
-    row_line: Color32::from_rgb(226, 234, 243),
+    border: Color32::from_rgb(222, 231, 241),
+    row_line: Color32::from_rgb(231, 238, 245),
     muted: Color32::from_rgb(93, 113, 134),
     text: Color32::from_rgb(13, 27, 42),
     amber_bg: Color32::from_rgb(253, 246, 227),
     dd_fill: Color32::from_rgb(255, 255, 255),
     dd_hover: Color32::from_rgb(233, 242, 252),
-    dd_stroke: Color32::from_rgb(196, 214, 232),
+    dd_stroke: Color32::from_rgb(206, 221, 238),
     nav_sel: Color32::from_rgb(219, 234, 250),
     nav_hov: Color32::from_rgb(233, 242, 252),
     nav_text: Color32::from_rgb(71, 94, 116),
@@ -368,8 +368,9 @@ fn card_shadow() -> egui::epaint::Shadow {
 /// egui's own widget colours for the active palette, so the
 /// widgets the app does not paint by hand (popups, scroll
 /// bars, text fields) follow the chosen mode too. Corner
-/// radii follow the design's scale: windows 14, menus 10,
-/// controls 8.
+/// radii follow the design's scale: windows 16, menus 12,
+/// controls 10 (the final-look scale the user approved:
+/// cards 16, tiles 12, controls 10, pills fully round).
 fn theme_visuals(light: bool) -> egui::Visuals {
     let p = if light { &LIGHT_PALETTE } else { &DARK_PALETTE };
     let mut v = if light {
@@ -381,8 +382,8 @@ fn theme_visuals(light: bool) -> egui::Visuals {
     v.window_fill = p.card;
     v.extreme_bg_color = p.card_inner;
     v.faint_bg_color = p.card_inner;
-    v.window_rounding = egui::Rounding::same(14.0);
-    v.menu_rounding = egui::Rounding::same(10.0);
+    v.window_rounding = egui::Rounding::same(16.0);
+    v.menu_rounding = egui::Rounding::same(12.0);
     v.window_shadow = theme_shadow(light);
     v.popup_shadow = theme_shadow(light);
     for w in [
@@ -391,7 +392,7 @@ fn theme_visuals(light: bool) -> egui::Visuals {
         &mut v.widgets.active,
         &mut v.widgets.open,
     ] {
-        w.rounding = egui::Rounding::same(8.0);
+        w.rounding = egui::Rounding::same(10.0);
     }
     v.widgets.inactive.bg_fill = p.card_inner;
     v.widgets.inactive.weak_bg_fill = p.card_inner;
@@ -765,7 +766,7 @@ impl FluxApp {
         egui::Frame::none()
             .fill(pal().card)
             .stroke(Stroke::new(1.0_f32, pal().border))
-            .rounding(14.0)
+            .rounding(16.0)
             .shadow(card_shadow())
             .inner_margin(16.0)
             .show(ui, add);
@@ -867,6 +868,16 @@ impl FluxApp {
                 egui::pos2(start_x + step * i as f32, y)
             })
             .collect();
+        // The final-look design washes the area under the
+        // line with a soft tint of the line's own colour.
+        let mut area = points.clone();
+        area.push(egui::pos2(points[points.len() - 1].x, rect.max.y));
+        area.push(egui::pos2(points[0].x, rect.max.y));
+        ui.painter().add(egui::Shape::convex_polygon(
+            area,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34),
+            Stroke::NONE,
+        ));
         ui.painter().add(egui::Shape::line(points, Stroke::new(1.5_f32, color)));
     }
 
@@ -1477,7 +1488,7 @@ impl FluxApp {
                     // widget is the Block button, placed
                     // with ui.put at its column rect.
                     let (tile, tile_resp) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 48.0),
+                        Vec2::new(ui.available_width(), 46.0),
                         egui::Sense::click(),
                     );
                     tile_resp_out = Some(tile_resp);
@@ -1491,13 +1502,13 @@ impl FluxApp {
                         pal().card_inner
                     };
                     let p = ui.painter().clone().with_clip_rect(tile);
-                    p.rect_filled(tile, 10.0, tile_fill);
+                    p.rect_filled(tile, 12.0, tile_fill);
                     // The tile always carries a border, so
                     // it reads as a separate tile in both
                     // themes; blue marks the selected row.
                     p.rect_stroke(
                         tile,
-                        10.0,
+                        12.0,
                         Stroke::new(
                             1.0_f32,
                             if is_selected { BLUE } else { pal().dd_stroke },
@@ -1562,27 +1573,43 @@ impl FluxApp {
                     // nothing measured at all, never an
                     // invented number.
                     for (rate, total) in [(app.down_rate, app.down_bytes), (app.up_rate, app.up_bytes)] {
-                        let (txt, col) = if self.snap.etw_active {
-                            (
-                                format!(
-                                    "{} \u{b7} {}",
-                                    format_speed(rate, self.use_bits),
-                                    format_bytes(total)
-                                ),
+                        if self.snap.etw_active {
+                            // The live rate leads in the
+                            // full text colour and the
+                            // session total follows softer,
+                            // so the eye lands on the rate
+                            // first (the final-look design).
+                            let r = p.text(
+                                egui::pos2(x, cy),
+                                egui::Align2::LEFT_CENTER,
+                                format_speed(rate, self.use_bits),
+                                font.clone(),
                                 pal().text,
-                            )
+                            );
+                            p.text(
+                                egui::pos2(r.max.x + 5.0, cy),
+                                egui::Align2::LEFT_CENTER,
+                                format!("\u{b7} {}", format_bytes(total)),
+                                font.clone(),
+                                pal().nav_text,
+                            );
                         } else if total > 0 {
-                            (format_bytes(total), pal().text)
+                            p.text(
+                                egui::pos2(x, cy),
+                                egui::Align2::LEFT_CENTER,
+                                format_bytes(total),
+                                font.clone(),
+                                pal().text,
+                            );
                         } else {
-                            ("\u{2014}".to_string(), pal().muted)
-                        };
-                        p.text(
-                            egui::pos2(x, cy),
-                            egui::Align2::LEFT_CENTER,
-                            txt,
-                            font.clone(),
-                            col,
-                        );
+                            p.text(
+                                egui::pos2(x, cy),
+                                egui::Align2::LEFT_CENTER,
+                                "\u{2014}",
+                                font.clone(),
+                                pal().muted,
+                            );
+                        }
                         x += 140.0;
                     }
                     if has_path {
@@ -1726,7 +1753,7 @@ impl FluxApp {
                         }
                     }
                     if row_idx + 1 < row_count {
-                        ui.add_space(6.0);
+                        ui.add_space(4.0);
                     }
                 }
             });
@@ -1775,6 +1802,14 @@ impl FluxApp {
         } else {
             String::new()
         };
+        // The path as displayed: a zero-width space after
+        // every backslash gives the wrapping a chance to
+        // break at folder boundaries instead of mid-word.
+        let path_disp = if has_path {
+            app.exe_path.replace('\\', "\\\u{200b}")
+        } else {
+            String::new()
+        };
         let etw_active = self.snap.etw_active;
         let use_bits = self.use_bits;
         Self::card(ui, |ui| {
@@ -1802,14 +1837,19 @@ impl FluxApp {
                 }
                 ui.add_space(6.0);
                 ui.label(RichText::new(&app.name).size(16.5).strong().color(pal().text));
-                if has_path {
+                // The exe file name is only a second
+                // line when it says something the name
+                // does not (for most apps they are the
+                // same string, and showing it twice read
+                // as a stutter in the final-look review).
+                if has_path && !exe_file.eq_ignore_ascii_case(&app.name) {
                     ui.label(RichText::new(&exe_file).size(12.5).color(pal().muted));
                 }
                 if let Some(v) = &version {
                     ui.label(RichText::new(format!("Version {v}")).size(12.0).color(pal().text));
                 }
                 if has_path {
-                    ui.label(RichText::new(&app.exe_path).size(10.5).color(pal().muted));
+                    ui.label(RichText::new(&path_disp).size(10.5).color(pal().muted));
                 }
             });
             ui.add_space(12.0);
@@ -1928,7 +1968,7 @@ impl FluxApp {
             ui.add_space(12.0);
             egui::Frame::none()
                 .fill(pal().card_inner)
-                .rounding(10.0)
+                .rounding(12.0)
                 .inner_margin(egui::Margin::same(10.0))
                 .show(ui, |ui| {
                     ui.label(
@@ -1976,7 +2016,19 @@ impl FluxApp {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(268.0)
+            .default_width(320.0)
+            // An explicit card frame in the app palette:
+            // the default window frame's title bar is a
+            // grey-brown that clashes with the theme (the
+            // user's screenshot showed it plainly).
+            .frame(
+                egui::Frame::none()
+                    .fill(pal().card)
+                    .stroke(Stroke::new(1.0_f32, pal().border))
+                    .rounding(16.0)
+                    .shadow(card_shadow())
+                    .inner_margin(egui::Margin::same(14.0)),
+            )
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-14.0, -14.0))
             .show(ctx, |ui| {
                 for (label, text) in [
@@ -1985,8 +2037,24 @@ impl FluxApp {
                 ] {
                     ui.horizontal(|ui| {
                         ui.add_sized([104.0, 20.0], egui::Label::new(label));
-                        ui.add(egui::TextEdit::singleline(text).desired_width(82.0));
-                        if ui.button("Unlimited").clicked() {
+                        // The input sits on the darkest
+                        // fill so it reads as a field, and
+                        // Unlimited is a fully-round ghost
+                        // chip — in the old popup the two
+                        // were twins and read as a stutter.
+                        ui.scope(|ui| {
+                            ui.visuals_mut().extreme_bg_color = pal().bg;
+                            ui.add(egui::TextEdit::singleline(text).desired_width(96.0));
+                        });
+                        let mut unlim = false;
+                        ui.scope(|ui| {
+                            let v = ui.visuals_mut();
+                            v.widgets.inactive.rounding = egui::Rounding::same(999.0);
+                            v.widgets.hovered.rounding = egui::Rounding::same(999.0);
+                            v.widgets.active.rounding = egui::Rounding::same(999.0);
+                            unlim = ui.button("Unlimited").clicked();
+                        });
+                        if unlim {
                             *text = "Unlimited".to_string();
                         }
                     });
@@ -2001,7 +2069,13 @@ impl FluxApp {
                 Self::toggle_row(ui, "Block internet", &mut q.blocked);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.add_sized([86.0, 24.0], egui::Button::new("Apply")).clicked() {
+                    if ui
+                        .add_sized(
+                            [86.0, 24.0],
+                            egui::Button::new(RichText::new("Apply").color(Color32::WHITE)).fill(BLUE),
+                        )
+                        .clicked()
+                    {
                         apply = true;
                     }
                     if ui.add_sized([86.0, 24.0], egui::Button::new("Cancel")).clicked() {
@@ -2654,7 +2728,7 @@ impl eframe::App for FluxApp {
                 egui::Frame::none()
                     .fill(pal().card)
                     .stroke(Stroke::new(1.0_f32, pal().border))
-                    .rounding(14.0)
+                    .rounding(16.0)
                     .shadow(card_shadow())
                     .inner_margin(10.0)
                     .show(ui, |ui| {
@@ -2695,7 +2769,7 @@ impl eframe::App for FluxApp {
                     egui::Frame::none()
                         .fill(pal().card)
                         .stroke(Stroke::new(1.0_f32, pal().border))
-                        .rounding(14.0)
+                        .rounding(12.0)
                         .inner_margin(egui::Margin::symmetric(10.0, 5.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
