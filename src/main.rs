@@ -370,6 +370,34 @@ fn cap_stroke() -> Color32 {
     }
 }
 
+/// Row-tile variant of the capsule treatment (user, 2026-11-21): the
+/// row tiles are lighter than the sidebar and card surfaces, so at the
+/// standard degree a capsule on a tile read faint in its fill and sharp
+/// in its line. On-tile capsules get a fuller fill and a softer line.
+fn cap_fill_row() -> Color32 {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgba_unmultiplied(13, 27, 42, 21)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+    }
+}
+
+fn cap_hover_row() -> Color32 {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgba_unmultiplied(13, 27, 42, 28)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 36)
+    }
+}
+
+fn cap_stroke_row() -> Color32 {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgba_unmultiplied(13, 27, 42, 26)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 31)
+    }
+}
+
 /// The soft drop shadow under cards and windows — the
 /// design's depth cue. On the light palette it is the faint
 /// blue-grey float of the user's reference page; on dark a
@@ -1688,22 +1716,22 @@ impl FluxApp {
                     );
                     x += 192.0;
                     let cat = app_category(&app);
-                    // Type badge in the standard capsule
-                    // degree: a tint of the category colour
-                    // under a soft line of the same hue —
-                    // the soft-glass treatment the user
-                    // set as the app-wide reference.
+                    // Type badge in the on-tile capsule
+                    // degree: a fuller tint of the category
+                    // colour under a softer line of the
+                    // same hue, with moderate corners —
+                    // not fully round (user, 2026-11-21).
                     let light = LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed);
                     let (badge_fill, badge_line, badge_fg) = if cat == "System" {
                         (
-                            Color32::from_rgba_unmultiplied(148, 163, 184, 28),
-                            Color32::from_rgba_unmultiplied(148, 163, 184, 74),
+                            Color32::from_rgba_unmultiplied(148, 163, 184, 41),
+                            Color32::from_rgba_unmultiplied(148, 163, 184, 51),
                             pal().muted,
                         )
                     } else {
                         (
-                            Color32::from_rgba_unmultiplied(16, 185, 129, 31),
-                            Color32::from_rgba_unmultiplied(16, 185, 129, 79),
+                            Color32::from_rgba_unmultiplied(16, 185, 129, 46),
+                            Color32::from_rgba_unmultiplied(16, 185, 129, 56),
                             if light {
                                 Color32::from_rgb(4, 120, 87)
                             } else {
@@ -1721,8 +1749,8 @@ impl FluxApp {
                         egui::pos2(x, cy - 8.5),
                         Vec2::new(badge_w, 17.0),
                     );
-                    p.rect_filled(badge_rect, 999.0, badge_fill);
-                    p.rect_stroke(badge_rect, 999.0, Stroke::new(1.0_f32, badge_line));
+                    p.rect_filled(badge_rect, 7.0, badge_fill);
+                    p.rect_stroke(badge_rect, 7.0, Stroke::new(1.0_f32, badge_line));
                     p.text(
                         badge_rect.center(),
                         egui::Align2::CENTER_CENTER,
@@ -1807,20 +1835,20 @@ impl FluxApp {
                             egui::pos2(x, cy - 13.0),
                             Vec2::new(196.0, 26.0),
                         );
-                        // The limit pill in the standard
-                        // capsule degree (soft glass: faint
-                        // fill, soft 1px line), brightening
-                        // a touch under the pointer since it
-                        // is clickable.
+                        // The limit pill in the on-tile
+                        // capsule degree (fuller fill, softer
+                        // line, moderate 9px corners),
+                        // brightening a touch under the
+                        // pointer since it is clickable.
                         let pill_hover = ui
                             .input(|i| i.pointer.hover_pos())
                             .is_some_and(|hp| pill.contains(hp));
                         p.rect_filled(
                             pill,
-                            999.0,
-                            if pill_hover { cap_hover() } else { cap_fill() },
+                            9.0,
+                            if pill_hover { cap_hover_row() } else { cap_fill_row() },
                         );
-                        p.rect_stroke(pill, 999.0, Stroke::new(1.0_f32, cap_stroke()));
+                        p.rect_stroke(pill, 9.0, Stroke::new(1.0_f32, cap_stroke_row()));
                         let d_arrow = p.text(
                             pill.left_center() + egui::vec2(10.0, 0.0),
                             egui::Align2::LEFT_CENTER,
@@ -1863,10 +1891,12 @@ impl FluxApp {
                         );
                         let btn = if rule.blocked {
                             egui::Button::new(RichText::new("Unblock").color(Color32::from_rgb(251, 113, 133)).size(12.0))
-                                .fill(Color32::from_rgba_unmultiplied(244, 63, 94, 31))
-                                .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(244, 63, 94, 84)))
+                                .fill(Color32::from_rgba_unmultiplied(244, 63, 94, 41))
+                                .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(244, 63, 94, 61)))
                         } else {
                             egui::Button::new(RichText::new("Block").color(pal().text).size(12.0))
+                                .fill(cap_fill_row())
+                                .stroke(Stroke::new(1.0_f32, cap_stroke_row()))
                         };
                         if ui.put(btn_rect, btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             rule.blocked = !rule.blocked;
@@ -1894,10 +1924,12 @@ impl FluxApp {
                             );
                             let btn = if rule.blocked {
                                 egui::Button::new(RichText::new("Unblock").color(Color32::from_rgb(251, 113, 133)).size(12.0))
-                                    .fill(Color32::from_rgba_unmultiplied(244, 63, 94, 31))
-                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(244, 63, 94, 84)))
+                                    .fill(Color32::from_rgba_unmultiplied(244, 63, 94, 41))
+                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(244, 63, 94, 61)))
                             } else {
                                 egui::Button::new(RichText::new("Block").color(pal().text).size(12.0))
+                                    .fill(cap_fill_row())
+                                    .stroke(Stroke::new(1.0_f32, cap_stroke_row()))
                             };
                             if ui.put(btn_rect, btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 rule.blocked = !rule.blocked;
@@ -2290,9 +2322,9 @@ impl FluxApp {
                         let mut unlim = false;
                         ui.scope(|ui| {
                             let v = ui.visuals_mut();
-                            v.widgets.inactive.rounding = egui::Rounding::same(999.0);
-                            v.widgets.hovered.rounding = egui::Rounding::same(999.0);
-                            v.widgets.active.rounding = egui::Rounding::same(999.0);
+                            v.widgets.inactive.rounding = egui::Rounding::same(9.0);
+                            v.widgets.hovered.rounding = egui::Rounding::same(9.0);
+                            v.widgets.active.rounding = egui::Rounding::same(9.0);
                             unlim = ui.button("Unlimited").clicked();
                         });
                         if unlim {
@@ -2971,8 +3003,8 @@ impl eframe::App for FluxApp {
                                 egui::pos2(rect.max.x - 12.0 - bw, rect.center().y - 8.0),
                                 egui::pos2(rect.max.x - 12.0, rect.center().y + 8.0),
                             );
-                            painter.rect_filled(badge_rect, 999.0, cap_fill());
-                            painter.rect_stroke(badge_rect, 999.0, Stroke::new(1.0_f32, cap_stroke()));
+                            painter.rect_filled(badge_rect, 7.0, cap_fill());
+                            painter.rect_stroke(badge_rect, 7.0, Stroke::new(1.0_f32, cap_stroke()));
                             painter.text(badge_rect.center(), egui::Align2::CENTER_CENTER, count_str, badge_font, badge_fg);
                         }
                     } else if *page == Page::Rules {
@@ -2990,8 +3022,8 @@ impl eframe::App for FluxApp {
                                 egui::pos2(rect.max.x - 12.0 - bw, rect.center().y - 8.0),
                                 egui::pos2(rect.max.x - 12.0, rect.center().y + 8.0),
                             );
-                            painter.rect_filled(badge_rect, 999.0, cap_fill());
-                            painter.rect_stroke(badge_rect, 999.0, Stroke::new(1.0_f32, cap_stroke()));
+                            painter.rect_filled(badge_rect, 7.0, cap_fill());
+                            painter.rect_stroke(badge_rect, 7.0, Stroke::new(1.0_f32, cap_stroke()));
                             painter.text(badge_rect.center(), egui::Align2::CENTER_CENTER, count_str, badge_font, badge_fg);
                         }
                     }
@@ -3050,7 +3082,7 @@ impl eframe::App for FluxApp {
                     egui::Frame::none()
                         .fill(cap_fill())
                         .stroke(Stroke::new(1.0_f32, cap_stroke()))
-                        .rounding(egui::Rounding::same(999.0))
+                        .rounding(egui::Rounding::same(10.0))
                         .inner_margin(egui::Margin::symmetric(11.0, 4.0))
                         .show(ui, |ui| {
                     ui.horizontal(|ui| {
