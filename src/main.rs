@@ -288,9 +288,6 @@ struct Palette {
     dd_fill: Color32,
     dd_hover: Color32,
     dd_stroke: Color32,
-    cap_fill: Color32,
-    cap_hover: Color32,
-    cap_stroke: Color32,
     nav_sel: Color32,
     nav_hov: Color32,
     nav_text: Color32,
@@ -310,9 +307,6 @@ const DARK_PALETTE: Palette = Palette {
     dd_fill: Color32::from_rgb(27, 41, 64),
     dd_hover: Color32::from_rgb(36, 54, 84),
     dd_stroke: Color32::from_rgb(45, 68, 105),
-    cap_fill: Color32::from_rgba_unmultiplied(255, 255, 255, 15),
-    cap_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 26),
-    cap_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 43),
     nav_sel: Color32::from_rgb(28, 48, 80),
     nav_hov: Color32::from_rgb(20, 32, 50),
     nav_text: Color32::from_rgb(203, 213, 225),
@@ -332,9 +326,6 @@ const LIGHT_PALETTE: Palette = Palette {
     dd_fill: Color32::from_rgb(255, 255, 255),
     dd_hover: Color32::from_rgb(233, 242, 252),
     dd_stroke: Color32::from_rgb(206, 221, 238),
-    cap_fill: Color32::from_rgba_unmultiplied(13, 27, 42, 10),
-    cap_hover: Color32::from_rgba_unmultiplied(13, 27, 42, 18),
-    cap_stroke: Color32::from_rgba_unmultiplied(13, 27, 42, 38),
     nav_sel: Color32::from_rgb(219, 234, 250),
     nav_hov: Color32::from_rgb(233, 242, 252),
     nav_text: Color32::from_rgb(71, 94, 116),
@@ -347,6 +338,35 @@ fn pal() -> &'static Palette {
         &LIGHT_PALETTE
     } else {
         &DARK_PALETTE
+    }
+}
+
+/// The one capsule treatment (the user's standard, 2026-11-20): soft
+/// glass — a near-transparent fill, a touch stronger on hover, one soft
+/// 1px line. Runtime functions, not palette fields:
+/// `Color32::from_rgba_unmultiplied` is not a const fn, so these colours
+/// cannot live in the const palettes (CI caught exactly that, E0015).
+fn cap_fill() -> Color32 {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgba_unmultiplied(13, 27, 42, 10)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 15)
+    }
+}
+
+fn cap_hover() -> Color32 {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgba_unmultiplied(13, 27, 42, 18)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+    }
+}
+
+fn cap_stroke() -> Color32 {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgba_unmultiplied(13, 27, 42, 38)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 43)
     }
 }
 
@@ -412,18 +432,18 @@ fn theme_visuals(light: bool) -> egui::Visuals {
     // dropdowns): a faint glass fill and a soft 1px line
     // — present enough to define the control, never the
     // hard outline he rejected, never invisible either.
-    v.widgets.inactive.bg_fill = p.cap_fill;
-    v.widgets.inactive.weak_bg_fill = p.cap_fill;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.cap_stroke);
-    v.widgets.hovered.bg_fill = p.cap_hover;
-    v.widgets.hovered.weak_bg_fill = p.cap_hover;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.cap_stroke);
-    v.widgets.active.bg_fill = p.cap_hover;
-    v.widgets.active.weak_bg_fill = p.cap_hover;
-    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.cap_stroke);
-    v.widgets.open.bg_fill = p.cap_fill;
-    v.widgets.open.weak_bg_fill = p.cap_fill;
-    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.cap_stroke);
+    v.widgets.inactive.bg_fill = cap_fill();
+    v.widgets.inactive.weak_bg_fill = cap_fill();
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, cap_stroke());
+    v.widgets.hovered.bg_fill = cap_hover();
+    v.widgets.hovered.weak_bg_fill = cap_hover();
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, cap_stroke());
+    v.widgets.active.bg_fill = cap_hover();
+    v.widgets.active.weak_bg_fill = cap_hover();
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, cap_stroke());
+    v.widgets.open.bg_fill = cap_fill();
+    v.widgets.open.weak_bg_fill = cap_fill();
+    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, cap_stroke());
     v
 }
 
@@ -818,11 +838,11 @@ impl FluxApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(19.0), egui::Sense::hover());
                 let painter = ui.painter();
-                painter.circle_filled(rect.center(), 9.5, pal().cap_fill);
+                painter.circle_filled(rect.center(), 9.5, cap_fill());
                 painter.circle_stroke(
                     rect.center(),
                     9.5,
-                    Stroke::new(1.0_f32, pal().cap_stroke),
+                    Stroke::new(1.0_f32, cap_stroke()),
                 );
                 painter.text(
                     rect.center(),
@@ -874,7 +894,7 @@ impl FluxApp {
         let track = if *on { BLUE } else { Color32::from_rgb(38, 60, 79) };
         let painter = ui.painter();
         painter.rect_filled(rect, 10.5, track);
-        painter.rect_stroke(rect, 10.5, Stroke::new(1.0_f32, pal().cap_stroke));
+        painter.rect_stroke(rect, 10.5, Stroke::new(1.0_f32, cap_stroke()));
         let knob_x = rect.min.x + 10.5 + t * (rect.width() - 21.0);
         painter.circle_filled(egui::pos2(knob_x, rect.center().y), 7.5, Color32::WHITE);
         response
@@ -1175,8 +1195,8 @@ impl FluxApp {
                                 .size(11.5)
                                 .color(if selected { pal().text } else { pal().muted }),
                         )
-                        .fill(if selected { pal().cap_hover } else { pal().cap_fill })
-                        .stroke(Stroke::new(1.0_f32, pal().cap_stroke));
+                        .fill(if selected { cap_hover() } else { cap_fill() })
+                        .stroke(Stroke::new(1.0_f32, cap_stroke()));
                         if ui.add_sized([56.0, 22.0], btn).clicked() {
                             self.stats_period = idx;
                         }
@@ -1798,9 +1818,9 @@ impl FluxApp {
                         p.rect_filled(
                             pill,
                             999.0,
-                            if pill_hover { pal().cap_hover } else { pal().cap_fill },
+                            if pill_hover { cap_hover() } else { cap_fill() },
                         );
-                        p.rect_stroke(pill, 999.0, Stroke::new(1.0_f32, pal().cap_stroke));
+                        p.rect_stroke(pill, 999.0, Stroke::new(1.0_f32, cap_stroke()));
                         let d_arrow = p.text(
                             pill.left_center() + egui::vec2(10.0, 0.0),
                             egui::Align2::LEFT_CENTER,
@@ -2951,8 +2971,8 @@ impl eframe::App for FluxApp {
                                 egui::pos2(rect.max.x - 12.0 - bw, rect.center().y - 8.0),
                                 egui::pos2(rect.max.x - 12.0, rect.center().y + 8.0),
                             );
-                            painter.rect_filled(badge_rect, 999.0, pal().cap_fill);
-                            painter.rect_stroke(badge_rect, 999.0, Stroke::new(1.0_f32, pal().cap_stroke));
+                            painter.rect_filled(badge_rect, 999.0, cap_fill());
+                            painter.rect_stroke(badge_rect, 999.0, Stroke::new(1.0_f32, cap_stroke()));
                             painter.text(badge_rect.center(), egui::Align2::CENTER_CENTER, count_str, badge_font, badge_fg);
                         }
                     } else if *page == Page::Rules {
@@ -2970,8 +2990,8 @@ impl eframe::App for FluxApp {
                                 egui::pos2(rect.max.x - 12.0 - bw, rect.center().y - 8.0),
                                 egui::pos2(rect.max.x - 12.0, rect.center().y + 8.0),
                             );
-                            painter.rect_filled(badge_rect, 999.0, pal().cap_fill);
-                            painter.rect_stroke(badge_rect, 999.0, Stroke::new(1.0_f32, pal().cap_stroke));
+                            painter.rect_filled(badge_rect, 999.0, cap_fill());
+                            painter.rect_stroke(badge_rect, 999.0, Stroke::new(1.0_f32, cap_stroke()));
                             painter.text(badge_rect.center(), egui::Align2::CENTER_CENTER, count_str, badge_font, badge_fg);
                         }
                     }
@@ -3028,8 +3048,8 @@ impl eframe::App for FluxApp {
                     // capsule (the soft-glass degree the
                     // user set as the app-wide reference).
                     egui::Frame::none()
-                        .fill(pal().cap_fill)
-                        .stroke(Stroke::new(1.0_f32, pal().cap_stroke))
+                        .fill(cap_fill())
+                        .stroke(Stroke::new(1.0_f32, cap_stroke()))
                         .rounding(egui::Rounding::same(999.0))
                         .inner_margin(egui::Margin::symmetric(11.0, 4.0))
                         .show(ui, |ui| {
