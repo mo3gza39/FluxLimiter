@@ -45,9 +45,11 @@ jobs:
           path: |
             cargo-test.log
             cargo-build.log
+          retention-days: 3
 
       - name: Upload FluxLimiter.exe
         uses: actions/upload-artifact@v4
         with:
           name: FluxLimiter-rust-windows
           path: target/release/fluxlimiter.exe
+          retention-days: 3
