@@ -258,6 +258,17 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: C
     }
 }
 
+/// Per-app firewall apply state, tracked from the moment a
+/// block/unblock is queued until its worker reports back
+/// (review point 2: the Block button must show whether the
+/// last change actually landed in Windows Firewall).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FwState {
+    Pending,
+    Applied,
+    Failed,
+}
+
 /// Actions the taskbar strip's context menu can request; the main
 /// window drains this once per frame.
 #[derive(Clone, Copy, PartialEq)]
@@ -299,7 +310,7 @@ const DARK_PALETTE: Palette = Palette {
     card: Color32::from_rgb(19, 29, 45),
     card_inner: Color32::from_rgb(26, 38, 57),
     tile: Color32::from_rgb(23, 34, 51),
-    border: Color32::from_rgb(33, 49, 74),
+    border: Color32::from_rgb(26, 44, 72),
     row_line: Color32::from_rgb(25, 37, 56),
     muted: Color32::from_rgb(148, 163, 184),
     text: Color32::from_rgb(241, 245, 249),
@@ -318,7 +329,7 @@ const LIGHT_PALETTE: Palette = Palette {
     card: Color32::from_rgb(255, 255, 255),
     card_inner: Color32::from_rgb(238, 243, 249),
     tile: Color32::from_rgb(243, 247, 251),
-    border: Color32::from_rgb(222, 231, 241),
+    border: Color32::from_rgb(186, 205, 226),
     row_line: Color32::from_rgb(231, 238, 245),
     muted: Color32::from_rgb(93, 113, 134),
     text: Color32::from_rgb(13, 27, 42),
@@ -363,10 +374,16 @@ fn cap_hover() -> Color32 {
 }
 
 fn cap_stroke() -> Color32 {
+    // HARD-BORDER TRIAL (user, 2026-11-21, v0.2.7): the line is a
+    // solid colour (the external c7 file's input border #2a4066)
+    // instead of the soft translucent line, so he can judge the
+    // harder look on the real app. Fills stay soft glass. If the
+    // trial fails, this and cap_stroke_row go back to
+    // (13, 27, 42, 38) / (255, 255, 255, 43).
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgba_unmultiplied(13, 27, 42, 38)
+        Color32::from_rgb(156, 182, 209)
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 43)
+        Color32::from_rgb(42, 64, 102)
     }
 }
 
@@ -391,10 +408,76 @@ fn cap_hover_row() -> Color32 {
 }
 
 fn cap_stroke_row() -> Color32 {
+    // Same hard-border trial as cap_stroke (v0.2.7): on-tile
+    // capsules take the same solid line while the trial runs.
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgba_unmultiplied(13, 27, 42, 26)
+        Color32::from_rgb(156, 182, 209)
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 31)
+        Color32::from_rgb(42, 64, 102)
+    }
+}
+
+/// State colours adopted from the external c7 token file (user,
+/// 2026-11-21: "take what's useful") — OK / WARN / DANGER trios
+/// (text, fill, line) for the per-app state markers: the SAVED
+/// ONLY tag on a set limit (warn), the BLOCKED badge (danger)
+/// and the firewall apply state on the Block button (ok /
+/// pending-warn / failed-danger). Dark values are the file's
+/// own; the light values are derived mirrors (the file shipped
+/// dark only).
+fn ok_text() -> Color32 {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgb(4, 120, 87)
+    } else {
+        Color32::from_rgb(74, 222, 157)
+    }
+}
+
+fn warn_text() -> Color32 {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgb(146, 102, 8)
+    } else {
+        Color32::from_rgb(245, 181, 74)
+    }
+}
+
+fn warn_bg() -> Color32 {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgb(252, 240, 205)
+    } else {
+        Color32::from_rgb(51, 39, 15)
+    }
+}
+
+fn warn_line() -> Color32 {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgb(216, 182, 96)
+    } else {
+        Color32::from_rgb(107, 83, 28)
+    }
+}
+
+fn danger_text() -> Color32 {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgb(190, 24, 60)
+    } else {
+        Color32::from_rgb(255, 107, 138)
+    }
+}
+
+fn danger_bg() -> Color32 {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgb(253, 231, 235)
+    } else {
+        Color32::from_rgb(58, 22, 34)
+    }
+}
+
+fn danger_line() -> Color32 {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgb(246, 165, 185)
+    } else {
+        Color32::from_rgb(127, 38, 64)
     }
 }
 
@@ -454,12 +537,11 @@ fn theme_visuals(light: bool) -> egui::Visuals {
     ] {
         w.rounding = egui::Rounding::same(10.0);
     }
-    // Every widget wears the standard capsule (the
-    // soft-glass degree the user set as the app-wide
-    // reference, matched to the detail panel's limit
-    // dropdowns): a faint glass fill and a soft 1px line
-    // — present enough to define the control, never the
-    // hard outline he rejected, never invisible either.
+    // Every widget wears the standard capsule: a faint
+    // glass fill and a 1px line from cap_stroke() — the
+    // soft translucent line of the user's standard, or
+    // the solid line while the v0.2.7 hard-border trial
+    // runs (see cap_stroke).
     v.widgets.inactive.bg_fill = cap_fill();
     v.widgets.inactive.weak_bg_fill = cap_fill();
     v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, cap_stroke());
@@ -590,6 +672,7 @@ struct FluxApp {
     snap: Snapshot,
     last_poll: Instant,
     use_bits: bool,
+    bits_saved: bool,
     show_strip: bool,
     light_mode: bool,
     theme_dirty: bool,
@@ -621,6 +704,7 @@ struct FluxApp {
     /// Latest firewall-apply result from a worker thread:
     /// (message, is_error). Shown under the banner.
     fw_result: Arc<Mutex<Option<(String, bool)>>>,
+    fw_states: Arc<Mutex<std::collections::HashMap<String, FwState>>>,
     fw_note: Option<(String, bool)>,
     /// Currently shown sidebar page.
     page: Page,
@@ -666,7 +750,8 @@ impl Default for FluxApp {
             rules: RulesStore::load_default(),
             snap,
             last_poll: Instant::now(),
-            use_bits: false,
+            use_bits: load_use_bits(),
+            bits_saved: load_use_bits(),
             show_strip: true,
             light_mode: load_light_mode(),
             theme_dirty: true,
@@ -683,6 +768,7 @@ impl Default for FluxApp {
             #[cfg(windows)]
             dock,
             fw_result: Arc::new(Mutex::new(None)),
+            fw_states: Arc::new(Mutex::new(std::collections::HashMap::new())),
             fw_note: None,
             page: Page::Dashboard,
             logo: None,
@@ -712,13 +798,24 @@ fn load_light_mode() -> bool {
         .unwrap_or(false)
 }
 
-fn save_settings(notice_dismissed: bool, light_mode: bool) {
+fn save_settings(notice_dismissed: bool, light_mode: bool, use_bits: bool) {
     let dir = fluxlimiter::rules::user_data_dir();
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::write(
         dir.join("settings.json"),
-        format!("{{\n  \"notice_dismissed\": {notice_dismissed},\n  \"light_mode\": {light_mode}\n}}\n"),
+        format!("{{\n  \"notice_dismissed\": {notice_dismissed},\n  \"light_mode\": {light_mode},\n  \"use_bits\": {use_bits}\n}}\n"),
     );
+}
+
+/// Speeds display unit. Since v0.2.7 the default is bits (the
+/// user's call on review point 5 — NetLimiter migrants expect
+/// bits), so only an explicit saved "use_bits": false turns
+/// byte units back on.
+fn load_use_bits() -> bool {
+    let path = fluxlimiter::rules::user_data_dir().join("settings.json");
+    std::fs::read_to_string(path)
+        .map(|s| !(s.contains("\"use_bits\": false") || s.contains("\"use_bits\":false")))
+        .unwrap_or(true)
 }
 
 /// Display name for a per-app store key (a lowercased exe
@@ -1095,7 +1192,7 @@ impl FluxApp {
                                 set(StripAction::ToggleBits);
                                 ui.close_menu();
                             }
-                            if ui.button("Hide speed strip").clicked() {
+                            if ui.button("Hide taskbar strip").clicked() {
                                 set(StripAction::HideStrip);
                                 ui.close_menu();
                             }
@@ -1173,7 +1270,7 @@ impl FluxApp {
                 ui.label(RichText::new(format_bytes(total)).color(pal().muted).size(11.0));
             });
             if let Some(resp) = &name_resp {
-                app_context_menu(resp, &app, &mut self.rules, &self.fw_result, &mut self.quick_limit);
+                app_context_menu(resp, &app, &mut self.rules, &self.fw_result, &self.fw_states, &mut self.quick_limit);
                 if resp.clicked() && !app.exe_path.is_empty() {
                     let cur = self.rules.get_or_default(&app.exe_path, &app.name);
                     self.quick_limit = Some(QuickLimit::from_rule(&cur));
@@ -1400,6 +1497,14 @@ impl FluxApp {
     /// The Active Applications card (search + table), shared by
     /// the Dashboard and the Applications page.
     fn apps_table_card(&mut self, ui: &mut egui::Ui) {
+        // Snapshot of the per-app firewall states, taken
+        // once per frame so the rows can paint their state
+        // markers without re-locking per row.
+        let fw_states_snap: std::collections::HashMap<String, FwState> = self
+            .fw_states
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
         // The selected row's detail panel sits beside the
         // table and exists only while a row is selected;
         // without a selection the table takes the full width.
@@ -1702,9 +1807,15 @@ impl FluxApp {
                     // run straight over the TYPE column
                     // (visible in the user's screenshot:
                     // 'MicrosoftStartFeedProvider.exeUser').
+                    // A blocked app carries a BLOCKED badge
+                    // at the right of the name zone (review
+                    // point 10 — a changed button label alone
+                    // does not read as "blocked"); the name's
+                    // clip shrinks to make room for it.
+                    let name_clip_w = if rule.blocked { 118.0 } else { 186.0 };
                     let name_clip = egui::Rect::from_min_max(
                         egui::pos2(x, tile.min.y),
-                        egui::pos2(x + 186.0, tile.max.y),
+                        egui::pos2(x + name_clip_w, tile.max.y),
                     );
                     let np = ui.painter().clone().with_clip_rect(name_clip);
                     np.text(
@@ -1714,6 +1825,27 @@ impl FluxApp {
                         font.clone(),
                         pal().text,
                     );
+                    if rule.blocked {
+                        let badge_font = egui::FontId::proportional(9.0);
+                        let bw = ui.ctx().fonts(|f| {
+                            f.layout_no_wrap("BLOCKED".to_string(), badge_font.clone(), danger_text())
+                                .size()
+                                .x
+                        }) + 12.0;
+                        let badge_rect = egui::Rect::from_min_size(
+                            egui::pos2(x + 186.0 - bw, cy - 7.5),
+                            Vec2::new(bw, 15.0),
+                        );
+                        p.rect_filled(badge_rect, 5.0, danger_bg());
+                        p.rect_stroke(badge_rect, 5.0, Stroke::new(1.0_f32, danger_line()));
+                        p.text(
+                            badge_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "BLOCKED",
+                            badge_font,
+                            danger_text(),
+                        );
+                    }
                     x += 192.0;
                     let cat = app_category(&app);
                     // Type badge in the on-tile capsule
@@ -1831,9 +1963,16 @@ impl FluxApp {
                         // both limits. Editing lives in
                         // the detail panel and in the
                         // right-click menu's Set limit.
+                        // When a limit is actually set, the
+                        // pill narrows and a SAVED ONLY tag
+                        // takes the freed space (review
+                        // point 1: a saved limit must never
+                        // read as an enforced one).
+                        let has_limit =
+                            rule.limit_down_kbps.is_some() || rule.limit_up_kbps.is_some();
                         let pill = egui::Rect::from_min_size(
                             egui::pos2(x, cy - 13.0),
-                            Vec2::new(196.0, 26.0),
+                            Vec2::new(if has_limit { 136.0 } else { 196.0 }, 26.0),
                         );
                         // The limit pill in the on-tile
                         // capsule degree (fuller fill, softer
@@ -1877,6 +2016,27 @@ impl FluxApp {
                             egui::FontId::proportional(11.5),
                             pal().text,
                         );
+                        if has_limit {
+                            let tag_font = egui::FontId::proportional(8.5);
+                            let tw = ui.ctx().fonts(|f| {
+                                f.layout_no_wrap("SAVED ONLY".to_string(), tag_font.clone(), warn_text())
+                                    .size()
+                                    .x
+                            }) + 12.0;
+                            let tag_rect = egui::Rect::from_min_size(
+                                egui::pos2(x + 142.0, cy - 8.0),
+                                Vec2::new(tw, 16.0),
+                            );
+                            p.rect_filled(tag_rect, 5.0, warn_bg());
+                            p.rect_stroke(tag_rect, 5.0, Stroke::new(1.0_f32, warn_line()));
+                            p.text(
+                                tag_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "SAVED ONLY",
+                                tag_font,
+                                warn_text(),
+                            );
+                        }
                         // The pill is clickable (it opens
                         // the quick-limit popup — see the
                         // post-row handler), so it gets the
@@ -1898,7 +2058,42 @@ impl FluxApp {
                                 .fill(cap_fill_row())
                                 .stroke(Stroke::new(1.0_f32, cap_stroke_row()))
                         };
-                        if ui.put(btn_rect, btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        let btn_resp = ui
+                            .put(btn_rect, btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        // Firewall apply state for this app
+                        // (review point 2): amber dot while
+                        // the change is being applied, red
+                        // dot when the last attempt failed,
+                        // a green check once a block is
+                        // confirmed in Windows Firewall.
+                        match fw_states_snap.get(&rule.exe_path) {
+                            Some(FwState::Pending) => {
+                                p.circle_filled(
+                                    egui::pos2(btn_rect.min.x + 7.0, cy),
+                                    3.0,
+                                    warn_text(),
+                                );
+                            }
+                            Some(FwState::Failed) => {
+                                p.circle_filled(
+                                    egui::pos2(btn_rect.min.x + 7.0, cy),
+                                    3.0,
+                                    danger_text(),
+                                );
+                            }
+                            Some(FwState::Applied) if rule.blocked => {
+                                p.text(
+                                    egui::pos2(btn_rect.min.x + 5.0, cy),
+                                    egui::Align2::LEFT_CENTER,
+                                    "\u{2713}",
+                                    egui::FontId::proportional(10.0),
+                                    ok_text(),
+                                );
+                            }
+                            _ => {}
+                        }
+                        if btn_resp.clicked() {
                             rule.blocked = !rule.blocked;
                             changed = true;
                         }
@@ -1931,7 +2126,36 @@ impl FluxApp {
                                     .fill(cap_fill_row())
                                     .stroke(Stroke::new(1.0_f32, cap_stroke_row()))
                             };
-                            if ui.put(btn_rect, btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            let btn_resp = ui
+                                .put(btn_rect, btn)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            match fw_states_snap.get(&rule.exe_path) {
+                                Some(FwState::Pending) => {
+                                    p.circle_filled(
+                                        egui::pos2(btn_rect.min.x + 7.0, cy),
+                                        3.0,
+                                        warn_text(),
+                                    );
+                                }
+                                Some(FwState::Failed) => {
+                                    p.circle_filled(
+                                        egui::pos2(btn_rect.min.x + 7.0, cy),
+                                        3.0,
+                                        danger_text(),
+                                    );
+                                }
+                                Some(FwState::Applied) if rule.blocked => {
+                                    p.text(
+                                        egui::pos2(btn_rect.min.x + 5.0, cy),
+                                        egui::Align2::LEFT_CENTER,
+                                        "\u{2713}",
+                                        egui::FontId::proportional(10.0),
+                                        ok_text(),
+                                    );
+                                }
+                                _ => {}
+                            }
+                            if btn_resp.clicked() {
                                 rule.blocked = !rule.blocked;
                                 changed = true;
                             }
@@ -1954,14 +2178,14 @@ impl FluxApp {
                         let fw_target = rule.exe_path.clone();
                         self.rules.set(rule);
                         if now_blocked != prev_blocked {
-                            queue_firewall(&self.fw_result, &fw_target, &app.name, now_blocked);
+                            queue_firewall(&self.fw_result, &self.fw_states, &fw_target, &app.name, now_blocked);
                         }
                     }
                     if let Some(resp) = &tile_resp_out {
                         // The context menu rides on the
                         // whole tile now, not just the name:
                         // right-click anywhere on the row.
-                        app_context_menu(resp, &app, &mut self.rules, &self.fw_result, &mut self.quick_limit);
+                        app_context_menu(resp, &app, &mut self.rules, &self.fw_result, &self.fw_states, &mut self.quick_limit);
                         if resp.clicked() {
                             self.selected_app = Some(app_key(&app));
                             // A click ON THE PILL also opens
@@ -2271,7 +2495,7 @@ impl FluxApp {
             let fw_target = rule.exe_path.clone();
             self.rules.set(rule);
             if now_blocked != prev_blocked {
-                queue_firewall(&self.fw_result, &fw_target, &app.name, now_blocked);
+                queue_firewall(&self.fw_result, &self.fw_states, &fw_target, &app.name, now_blocked);
             }
         }
     }
@@ -2364,7 +2588,7 @@ impl FluxApp {
             rule.blocked = q.blocked;
             self.rules.set(rule);
             if q.blocked != prev_blocked {
-                queue_firewall(&self.fw_result, &q.exe_path, &q.name, q.blocked);
+                queue_firewall(&self.fw_result, &self.fw_states, &q.exe_path, &q.name, q.blocked);
             }
         } else if open && !cancel {
             self.quick_limit = Some(q);
@@ -2436,7 +2660,7 @@ impl FluxApp {
             let mut rule = self.rules.get_or_default(&exe, &name);
             rule.blocked = blocked;
             self.rules.set(rule);
-            queue_firewall(&self.fw_result, &exe, &name, blocked);
+            queue_firewall(&self.fw_result, &self.fw_states, &exe, &name, blocked);
         }
         if let Some(mut rule) = delete {
             rule.limit_down_kbps = None;
@@ -2648,15 +2872,23 @@ impl FluxApp {
 /// lands in `slot` as (message, is_error) for the banner area.
 fn queue_firewall(
     slot: &Arc<Mutex<Option<(String, bool)>>>,
+    states: &Arc<Mutex<std::collections::HashMap<String, FwState>>>,
     exe_path: &str,
     name: &str,
     blocked: bool,
 ) {
     let slot = slot.clone();
+    let states = states.clone();
     let exe = exe_path.to_string();
     let name = name.to_string();
+    // The pending mark lands on the caller's thread, so the
+    // row's state dot flips the moment the user clicks.
+    if let Ok(mut m) = states.lock() {
+        m.insert(exe.clone(), FwState::Pending);
+    }
     std::thread::spawn(move || {
-        let note = match fluxlimiter::firewall::set_blocked(&exe, blocked) {
+        let result = fluxlimiter::firewall::set_blocked(&exe, blocked);
+        let note = match &result {
             Ok(path) => (
                 if blocked {
                     format!("{name} blocked in Windows Firewall ({path}). Connections already open are not cut - test with a new site.")
@@ -2670,6 +2902,16 @@ fn queue_firewall(
                 true,
             ),
         };
+        if let Ok(mut m) = states.lock() {
+            m.insert(
+                exe.clone(),
+                if result.is_ok() {
+                    FwState::Applied
+                } else {
+                    FwState::Failed
+                },
+            );
+        }
         if let Ok(mut s) = slot.lock() {
             *s = Some(note);
         }
@@ -2684,6 +2926,7 @@ fn app_context_menu(
     app: &AppTraffic,
     rules: &mut RulesStore,
     fw_result: &Arc<Mutex<Option<(String, bool)>>>,
+    fw_states: &Arc<Mutex<std::collections::HashMap<String, FwState>>>,
     quick: &mut Option<QuickLimit>,
 ) {
     // Every item in this menu needs the executable path; a
@@ -2729,7 +2972,7 @@ fn app_context_menu(
         if ui.button(if blocked { "Unblock" } else { "Block" }).clicked() {
             rule.blocked = !blocked;
             rules.set(rule.clone());
-            queue_firewall(fw_result, &app.exe_path, &app.name, !blocked);
+            queue_firewall(fw_result, fw_states, &app.exe_path, &app.name, !blocked);
             ui.close_menu();
         }
     });
@@ -2746,8 +2989,15 @@ impl eframe::App for FluxApp {
                 std::sync::atomic::Ordering::Relaxed,
             );
             ctx.set_visuals(theme_visuals(self.light_mode));
-            save_settings(self.notice_dismissed, self.light_mode);
+            save_settings(self.notice_dismissed, self.light_mode, self.use_bits);
             self.theme_dirty = false;
+        }
+        // Persist the units choice whenever it flips (the
+        // Settings toggle or either strip menu) — bits are
+        // the default since v0.2.7, bytes the opt-out.
+        if self.use_bits != self.bits_saved {
+            self.bits_saved = self.use_bits;
+            save_settings(self.notice_dismissed, self.light_mode, self.use_bits);
         }
         self.poll_if_due();
         ctx.request_repaint_after(Duration::from_millis(250));
@@ -2798,7 +3048,7 @@ impl eframe::App for FluxApp {
                 });
             if !open {
                 self.notice_dismissed = true;
-                save_settings(self.notice_dismissed, self.light_mode);
+                save_settings(self.notice_dismissed, self.light_mode, self.use_bits);
             }
         }
 
@@ -2965,9 +3215,15 @@ impl eframe::App for FluxApp {
                     // request). 0.30 s, then it rests at 1.0.
                     let mut scale = 1.0;
                     if selected {
-                        painter.circle_filled(
-                            icon_rect.center(),
-                            11.0,
+                        // The icon's accent glow is a
+                        // rounded square, not a disc: the
+                        // user flagged fully-round shapes
+                        // in the sidebar (2026-11-21), and
+                        // the moderate-corner rule applies
+                        // here too.
+                        painter.rect_filled(
+                            egui::Rect::from_center_size(icon_rect.center(), Vec2::splat(22.0)),
+                            7.0,
                             nav_accent(*page).gamma_multiply(0.16),
                         );
                         if self.nav_pop_page == *page {
