@@ -25,6 +25,8 @@ on:
 jobs:
   windows:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -37,19 +39,33 @@ jobs:
       - name: Build release
         run: cargo build --release 2>&1 | Tee-Object -FilePath cargo-build.log
 
-      - name: Upload logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: rust-build-logs
-          path: |
-            cargo-test.log
-            cargo-build.log
-          retention-days: 3
+      # Delivery goes to a GitHub Release, NOT to Actions artifacts:
+      # release assets do not count against the Actions storage quota,
+      # so a stuck storage meter can never block a build again.
+      # Each run publishes tag build-<run number>; re-running the same
+      # run replaces the exe in the same release (--clobber).
+      - name: Publish exe to Releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "build-${{ github.run_number }}"
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "FluxLimiter build ${{ github.run_number }}" --notes "Automated build of commit ${{ github.sha }}. Download fluxlimiter.exe below."
+          }
+          gh release upload $tag target/release/fluxlimiter.exe --clobber
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
-      - name: Upload FluxLimiter.exe
-        uses: actions/upload-artifact@v4
-        with:
-          name: FluxLimiter-rust-windows
-          path: target/release/fluxlimiter.exe
-          retention-days: 3
+      - name: Publish logs to Releases on failure
+        if: failure()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "build-${{ github.run_number }}"
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "FluxLimiter build ${{ github.run_number }} (failed)" --notes "Build failed - logs attached."
+          }
+          gh release upload $tag cargo-test.log cargo-build.log --clobber
