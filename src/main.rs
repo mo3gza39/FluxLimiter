@@ -304,23 +304,28 @@ struct Palette {
     nav_text: Color32,
 }
 
+/// Dark palette: the navy of the dashboard design the user
+/// approved on 2026-11-22 ("the colours in this screenshot are
+/// the ones I want") — app #0a1526, sidebar #081120, card
+/// #101f38, search/inner #16273f, pill #1b2c47, card border
+/// #1a2c48, input border #2a4066, row divider #142441.
 const DARK_PALETTE: Palette = Palette {
-    bg: Color32::from_rgb(11, 15, 23),
-    sidebar: Color32::from_rgb(15, 23, 36),
-    card: Color32::from_rgb(19, 29, 45),
-    card_inner: Color32::from_rgb(26, 38, 57),
-    tile: Color32::from_rgb(23, 34, 51),
+    bg: Color32::from_rgb(10, 21, 38),
+    sidebar: Color32::from_rgb(8, 17, 32),
+    card: Color32::from_rgb(16, 31, 56),
+    card_inner: Color32::from_rgb(22, 39, 63),
+    tile: Color32::from_rgb(19, 36, 61),
     border: Color32::from_rgb(26, 44, 72),
-    row_line: Color32::from_rgb(25, 37, 56),
-    muted: Color32::from_rgb(148, 163, 184),
-    text: Color32::from_rgb(241, 245, 249),
+    row_line: Color32::from_rgb(20, 36, 65),
+    muted: Color32::from_rgb(139, 160, 194),
+    text: Color32::from_rgb(240, 246, 255),
     amber_bg: Color32::from_rgb(45, 34, 14),
-    dd_fill: Color32::from_rgb(27, 41, 64),
-    dd_hover: Color32::from_rgb(36, 54, 84),
-    dd_stroke: Color32::from_rgb(45, 68, 105),
-    nav_sel: Color32::from_rgb(28, 48, 80),
-    nav_hov: Color32::from_rgb(20, 32, 50),
-    nav_text: Color32::from_rgb(203, 213, 225),
+    dd_fill: Color32::from_rgb(27, 44, 71),
+    dd_hover: Color32::from_rgb(35, 57, 90),
+    dd_stroke: Color32::from_rgb(42, 64, 102),
+    nav_sel: Color32::from_rgb(27, 58, 107),
+    nav_hov: Color32::from_rgb(18, 42, 74),
+    nav_text: Color32::from_rgb(199, 213, 234),
 };
 
 const LIGHT_PALETTE: Palette = Palette {
@@ -557,10 +562,11 @@ fn theme_visuals(light: bool) -> egui::Visuals {
     v
 }
 
-const GREEN: Color32 = Color32::from_rgb(16, 185, 129); // Emerald-500
-const BLUE: Color32 = Color32::from_rgb(56, 189, 248);  // Sky-400
+const GREEN: Color32 = Color32::from_rgb(34, 197, 94); // Green-500 (dashboard redesign, 2026-11-22)
+const BLUE: Color32 = Color32::from_rgb(59, 130, 246); // Blue-500 (dashboard redesign, 2026-11-22)
 const AMBER: Color32 = Color32::from_rgb(245, 158, 11); // Amber-500
 const RED: Color32 = Color32::from_rgb(244, 63, 94);   // Rose-500
+const PURPLE: Color32 = Color32::from_rgb(139, 92, 246); // Violet-500 (Daily Usage tile)
 const MONTHLY_QUOTA_GB: u64 = 200;
 const HISTORY_LEN: usize = 40;
 
@@ -724,6 +730,16 @@ struct FluxApp {
     /// Whether the user dismissed the floating "limits are
     /// not enforced yet" notice (persisted in settings.json).
     notice_dismissed: bool,
+    /// Dashboard table: its own search text and connection
+    /// filter (0 = all, 1 = active only, 2 = idle only),
+    /// session-only, separate from the Applications page.
+    dash_search: String,
+    dash_filter: u8,
+    /// The connected Wi-Fi network (SSID, connected), read
+    /// by a short-lived `netsh` thread for the Dashboard's
+    /// Network card; refreshed at most every 20 s.
+    net_info: Arc<Mutex<Option<(String, bool)>>>,
+    net_info_at: Option<Instant>,
 }
 
 impl Default for FluxApp {
@@ -776,8 +792,162 @@ impl Default for FluxApp {
             version_cache: std::collections::HashMap::new(),
             selected_app: None,
             notice_dismissed: load_notice_dismissed(),
+            dash_search: String::new(),
+            dash_filter: 0,
+            net_info: Arc::new(Mutex::new(None)),
+            net_info_at: None,
         }
     }
+}
+
+/// The connected Wi-Fi network for the Dashboard's Network
+/// card: `netsh wlan show interfaces` parsed on a worker
+/// thread (it takes ~100 ms — never on the UI thread). No
+/// Wi-Fi (a wired machine) returns None and the card falls
+/// back to a generic label.
+fn spawn_net_info_refresh(slot: &Arc<Mutex<Option<(String, bool)>>>) {
+    let slot = slot.clone();
+    std::thread::spawn(move || {
+        let info = query_net_info();
+        if let Ok(mut g) = slot.lock() {
+            *g = info;
+        }
+    });
+}
+
+#[cfg(windows)]
+fn query_net_info() -> Option<(String, bool)> {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("netsh")
+        .args(["wlan", "show", "interfaces"])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut ssid: Option<String> = None;
+    let mut connected = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if ssid.is_none() {
+            if let Some(rest) = t.strip_prefix("SSID") {
+                let v = rest.trim().trim_start_matches(':').trim();
+                if !v.is_empty() {
+                    ssid = Some(v.to_string());
+                }
+            }
+        }
+        if t.starts_with("State") {
+            connected = t.contains("connected") && !t.contains("disconnected");
+        }
+    }
+    ssid.map(|s| (s, connected))
+}
+
+#[cfg(not(windows))]
+fn query_net_info() -> Option<(String, bool)> {
+    None
+}
+
+/// Points along an ellipse arc (angles in radians, screen
+/// coordinates — y down), for the hand-painted card glyphs.
+fn ellipse_points(c: egui::Pos2, rx: f32, ry: f32, a0: f32, a1: f32, n: usize) -> Vec<egui::Pos2> {
+    (0..=n)
+        .map(|i| {
+            let t = a0 + (a1 - a0) * i as f32 / n as f32;
+            egui::pos2(c.x + rx * t.cos(), c.y + ry * t.sin())
+        })
+        .collect()
+}
+
+/// The Wi-Fi fan glyph (three arcs + the dot), painted —
+/// Segoe UI has no reliable Wi-Fi character.
+fn paint_wifi(p: &egui::Painter, c: egui::Pos2, color: Color32) {
+    use std::f32::consts::PI;
+    for r in [6.0_f32, 10.5, 15.0] {
+        let pts = ellipse_points(c, r, r, PI * 1.14, PI * 1.86, 14);
+        p.add(egui::Shape::line(pts, Stroke::new(1.9_f32, color)));
+    }
+    p.circle_filled(egui::pos2(c.x, c.y + 1.5), 2.2, color);
+}
+
+/// The database glyph for the Daily Usage tile: a cylinder
+/// outline (top rim, sides, middle and bottom rims).
+fn paint_database(p: &egui::Painter, c: egui::Pos2, color: Color32) {
+    use std::f32::consts::PI;
+    let s = Stroke::new(1.5_f32, color);
+    let top = egui::pos2(c.x, c.y - 6.0);
+    p.add(egui::Shape::line(
+        ellipse_points(top, 8.5, 3.2, 0.0, 2.0 * PI, 20),
+        s,
+    ));
+    p.line_segment(
+        [egui::pos2(c.x - 8.5, c.y - 6.0), egui::pos2(c.x - 8.5, c.y + 6.0)],
+        s,
+    );
+    p.line_segment(
+        [egui::pos2(c.x + 8.5, c.y - 6.0), egui::pos2(c.x + 8.5, c.y + 6.0)],
+        s,
+    );
+    p.add(egui::Shape::line(
+        ellipse_points(egui::pos2(c.x, c.y), 8.5, 3.2, 0.0, PI, 12),
+        s,
+    ));
+    p.add(egui::Shape::line(
+        ellipse_points(egui::pos2(c.x, c.y + 6.0), 8.5, 3.2, 0.0, PI, 12),
+        s,
+    ));
+}
+
+/// The calendar glyph for the Monthly Usage tile.
+fn paint_calendar(p: &egui::Painter, c: egui::Pos2, color: Color32) {
+    let s = Stroke::new(1.5_f32, color);
+    let rect = egui::Rect::from_center_size(c, Vec2::new(17.0, 15.0));
+    p.rect_stroke(rect, 2.5, s);
+    p.line_segment(
+        [
+            egui::pos2(rect.min.x, c.y - 2.5),
+            egui::pos2(rect.max.x, c.y - 2.5),
+        ],
+        s,
+    );
+    for dx in [-4.5_f32, 4.5] {
+        p.line_segment(
+            [
+                egui::pos2(c.x + dx, c.y - 9.5),
+                egui::pos2(c.x + dx, c.y - 5.0),
+            ],
+            s,
+        );
+    }
+}
+
+/// The shield action glyph (the table's Block toggle):
+/// outline in the state colour, rose-filled while blocked.
+fn paint_shield(p: &egui::Painter, rect: egui::Rect, blocked: bool, hovered: bool) {
+    let c = rect.center();
+    let pts = vec![
+        egui::pos2(c.x - 7.0, c.y - 6.5),
+        egui::pos2(c.x, c.y - 4.0),
+        egui::pos2(c.x + 7.0, c.y - 6.5),
+        egui::pos2(c.x + 7.0, c.y + 0.5),
+        egui::pos2(c.x, c.y + 9.0),
+        egui::pos2(c.x - 7.0, c.y + 0.5),
+    ];
+    if blocked {
+        p.add(egui::Shape::convex_polygon(
+            pts.clone(),
+            Color32::from_rgba_unmultiplied(244, 63, 94, 36),
+            Stroke::NONE,
+        ));
+    }
+    let color = if blocked {
+        Color32::from_rgb(251, 113, 133)
+    } else if hovered {
+        pal().text
+    } else {
+        pal().muted
+    };
+    p.add(egui::Shape::closed_line(pts, Stroke::new(1.4_f32, color)));
 }
 
 /// The small settings file (alongside the rules): whether
@@ -1404,8 +1574,91 @@ impl FluxApp {
 
     }
 
+    /// The Network card at the Dashboard header's right
+    /// (the design the user approved 2026-11-22): Wi-Fi
+    /// glyph, "Network", the connected SSID and its state —
+    /// real data from netsh, refreshed in the background at
+    /// most every 20 s; clicking the card refreshes it now.
+    fn network_card(&mut self, ui: &mut egui::Ui) {
+        let stale = self
+            .net_info_at
+            .map(|t| t.elapsed() > std::time::Duration::from_secs(20))
+            .unwrap_or(true);
+        if stale {
+            self.net_info_at = Some(Instant::now());
+            spawn_net_info_refresh(&self.net_info);
+        }
+        let info = self.net_info.lock().ok().and_then(|g| g.clone());
+        let (name, connected) = match &info {
+            Some((ssid, conn)) => {
+                let mut n = ssid.clone();
+                if n.chars().count() > 24 {
+                    n = n.chars().take(23).collect::<String>() + "\u{2026}";
+                }
+                (n, *conn)
+            }
+            None => ("Wi-Fi".to_string(), false),
+        };
+        let (rect, resp) =
+            ui.allocate_exact_size(Vec2::new(228.0, 56.0), egui::Sense::click());
+        let p = ui.painter();
+        p.rect_filled(
+            rect,
+            12.0,
+            if resp.hovered() { pal().dd_hover } else { pal().card },
+        );
+        p.rect_stroke(rect, 12.0, Stroke::new(1.0_f32, pal().border));
+        let state_color = if connected { GREEN } else { pal().muted };
+        paint_wifi(p, egui::pos2(rect.min.x + 27.0, rect.center().y + 4.0), state_color);
+        let tx = rect.min.x + 50.0;
+        p.text(
+            egui::pos2(tx, rect.min.y + 8.0),
+            egui::Align2::LEFT_TOP,
+            "Network",
+            egui::FontId::proportional(10.5),
+            pal().muted,
+        );
+        p.text(
+            egui::pos2(tx, rect.min.y + 21.0),
+            egui::Align2::LEFT_TOP,
+            &name,
+            egui::FontId::proportional(13.0),
+            pal().text,
+        );
+        p.text(
+            egui::pos2(tx, rect.min.y + 38.0),
+            egui::Align2::LEFT_TOP,
+            if connected { "Connected" } else { "Not connected" },
+            egui::FontId::proportional(11.0),
+            state_color,
+        );
+        p.text(
+            egui::pos2(rect.max.x - 13.0, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            "\u{2304}",
+            egui::FontId::proportional(15.0),
+            pal().muted,
+        );
+        if resp.clicked() {
+            self.net_info_at = None;
+        }
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+
+    /// The translucent accent tile behind a KPI card's
+    /// glyph (44 px, the approved design's icon size).
+    fn kpi_tile(p: &egui::Painter, rect: egui::Rect, accent: Color32) {
+        p.rect_filled(
+            rect,
+            10.0,
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 36),
+        );
+    }
+
     fn dashboard_body(&mut self, ui: &mut egui::Ui) {
-        // ---- stat cards ----
+        // ---- KPI cards (approved design, 2026-11-22):
+        // a 44 px icon tile + label + value; the Download /
+        // Upload sparklines are gone at the user's word.
         let (d_down, d_up) = self.stats.today();
         let (m_down, m_up) = self.stats.current_month();
         let month_total = m_down + m_up;
@@ -1413,85 +1666,815 @@ impl FluxApp {
         let month_frac = month_total as f32 / quota as f32;
         ui.columns(4, |cols| {
             Self::card(&mut cols[0], |ui| {
-                ui.set_min_height(114.0);
-                Self::card_header_with_badge(ui, "Download", "\u{2193}", GREEN);
-                ui.add_space(2.0);
-                Self::metric_value(ui, &format_speed(self.snap.down_bps, self.use_bits));
-                ui.add_space(4.0);
-                Self::sparkline(ui, &self.history, 0, GREEN);
+                ui.set_min_height(80.0);
+                ui.horizontal(|ui| {
+                    let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
+                    Self::kpi_tile(ui.painter(), tile, GREEN);
+                    ui.painter().text(
+                        tile.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "\u{2193}",
+                        egui::FontId::proportional(21.0),
+                        GREEN,
+                    );
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Download").size(12.5).color(pal().muted));
+                        Self::metric_value(ui, &format_speed(self.snap.down_bps, self.use_bits));
+                    });
+                });
             });
             Self::card(&mut cols[1], |ui| {
-                ui.set_min_height(114.0);
-                Self::card_header_with_badge(ui, "Upload", "\u{2191}", BLUE);
-                ui.add_space(2.0);
-                Self::metric_value(ui, &format_speed(self.snap.up_bps, self.use_bits));
-                ui.add_space(4.0);
-                Self::sparkline(ui, &self.history, 1, BLUE);
+                ui.set_min_height(80.0);
+                ui.horizontal(|ui| {
+                    let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
+                    Self::kpi_tile(ui.painter(), tile, BLUE);
+                    ui.painter().text(
+                        tile.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "\u{2191}",
+                        egui::FontId::proportional(21.0),
+                        BLUE,
+                    );
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Upload").size(12.5).color(pal().muted));
+                        Self::metric_value(ui, &format_speed(self.snap.up_bps, self.use_bits));
+                    });
+                });
             });
             Self::card(&mut cols[2], |ui| {
-                ui.set_min_height(114.0);
-                Self::card_header_with_badge(ui, "Daily Usage", "24h", pal().muted);
-                ui.add_space(2.0);
-                Self::metric_value(ui, &format_bytes(d_down + d_up));
-                ui.add_space(4.0);
-                // Segmented day split: Down (Green) vs Up (Blue)
-                let day_total = (d_down + d_up).max(1) as f32;
-                let down_frac = (d_down as f32 / day_total).clamp(0.0, 1.0);
-                // A zero-usage day paints the bare track
-                // only — without this guard the upload
-                // segment fills the whole bar and the card
-                // claims the day was all upload.
-                let has_day = d_down + d_up > 0;
-                let w = ui.available_width();
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 6.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 3.0, pal().card_inner);
-                if has_day && down_frac > 0.0 {
-                    let mut d_rect = rect;
-                    d_rect.max.x = rect.min.x + w * down_frac;
-                    ui.painter().rect_filled(d_rect, 3.0, GREEN);
-                }
-                if has_day && down_frac < 1.0 {
-                    let mut u_rect = rect;
-                    u_rect.min.x = rect.min.x + w * down_frac;
-                    ui.painter().rect_filled(u_rect, 3.0, BLUE);
-                }
-                ui.add_space(3.0);
+                ui.set_min_height(80.0);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.label(RichText::new(format!("\u{2193} {}", format_bytes(d_down))).color(GREEN).size(10.5));
-                    ui.label(RichText::new(format!("\u{2191} {}", format_bytes(d_up))).color(BLUE).size(10.5));
+                    let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
+                    Self::kpi_tile(ui.painter(), tile, PURPLE);
+                    paint_database(ui.painter(), tile.center(), PURPLE);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Daily Usage").size(12.5).color(pal().muted));
+                        Self::metric_value(ui, &format_bytes(d_down + d_up));
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(RichText::new(format!("\u{2193} {}", format_bytes(d_down))).color(GREEN).size(11.0));
+                            ui.label(RichText::new(format!("\u{2191} {}", format_bytes(d_up))).color(BLUE).size(11.0));
+                        });
+                    });
                 });
             });
             Self::card(&mut cols[3], |ui| {
-                ui.set_min_height(114.0);
-                Self::card_header_with_badge(ui, "Monthly Usage", "%", pal().muted);
-                ui.add_space(2.0);
+                ui.set_min_height(80.0);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let mb_str = format_bytes(month_total);
-                    if let Some((v, u)) = mb_str.split_once(' ') {
-                        ui.label(RichText::new(v).size(23.0).strong().color(pal().text));
-                        ui.label(RichText::new(format!("{u} / {MONTHLY_QUOTA_GB} GB")).size(13.0).color(pal().muted));
-                    } else {
-                        ui.label(RichText::new(&mb_str).size(23.0).strong().color(pal().text));
-                    }
-                });
-                ui.add_space(4.0);
-                let bar_color = if month_frac >= 0.9 { RED } else if month_frac >= 0.7 { AMBER } else { GREEN };
-                Self::progress_bar(ui, month_frac, bar_color);
-                ui.add_space(3.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{:.1}% used", month_frac * 100.0)).color(bar_color).size(10.5).strong());
-                    let remaining = quota.saturating_sub(month_total);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{} left", format_bytes(remaining))).color(pal().muted).size(10.5));
+                    let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
+                    Self::kpi_tile(ui.painter(), tile, pal().muted);
+                    paint_calendar(ui.painter(), tile.center(), pal().muted);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Monthly Usage").size(12.5).color(pal().muted));
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let mb_str = format_bytes(month_total);
+                            if let Some((v, u)) = mb_str.split_once(' ') {
+                                ui.label(RichText::new(v).size(20.0).strong().color(pal().text));
+                                ui.label(RichText::new(format!("{u} / {MONTHLY_QUOTA_GB} GB")).size(12.0).color(pal().muted));
+                            } else {
+                                ui.label(RichText::new(&mb_str).size(20.0).strong().color(pal().text));
+                            }
+                        });
+                        ui.add_space(3.0);
+                        ui.horizontal(|ui| {
+                            let bar_color = if month_frac >= 0.9 { RED } else if month_frac >= 0.7 { AMBER } else { GREEN };
+                            let bw = (ui.available_width() - 40.0).max(30.0);
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(bw, 7.0), egui::Sense::hover());
+                            ui.painter().rect_filled(rect, 3.5, pal().card_inner);
+                            let mut fill = rect;
+                            fill.max.x = rect.min.x + bw * month_frac.clamp(0.0, 1.0);
+                            ui.painter().rect_filled(fill, 3.5, bar_color);
+                            ui.label(RichText::new(format!("{:.0}%", month_frac * 100.0)).size(11.5).color(pal().muted));
+                        });
                     });
                 });
             });
         });
         ui.add_space(12.0);
 
-        self.apps_table_card(ui);
+        self.dashboard_top_cards(ui);
+        ui.add_space(12.0);
+        self.dashboard_apps_card(ui);
+    }
+
+    /// The Dashboard's middle row (approved design,
+    /// 2026-11-22): Top Applications (Today) with a See All
+    /// jump to the Applications page, beside the Daily
+    /// Usage (Last 7 Days) stacked-bar chart with its GB
+    /// axis and legend.
+    fn dashboard_top_cards(&mut self, ui: &mut egui::Ui) {
+        let total_w = ui.available_width();
+        let gap = 12.0;
+        let left_w = ((total_w - gap) * 0.46).max(280.0);
+        let right_w = (total_w - gap - left_w).max(280.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.allocate_ui_with_layout(
+                egui::vec2(left_w, 246.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    Self::card(ui, |ui| {
+                        ui.set_min_height(214.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Top Applications").size(15.0).strong().color(pal().text));
+                            ui.label(RichText::new("(Today)").size(12.0).color(pal().muted));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let r = ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new("See All \u{2192}").size(12.0).color(BLUE),
+                                        )
+                                        .sense(egui::Sense::click()),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if r.clicked() {
+                                    self.page = Page::Applications;
+                                }
+                            });
+                        });
+                        ui.add_space(10.0);
+                        let entries = self.stats.today_apps();
+                        if entries.is_empty() {
+                            ui.label(
+                                RichText::new("No per-app usage recorded yet today — it builds up while the measurement engine runs.")
+                                    .color(pal().muted)
+                                    .size(11.5),
+                            );
+                        }
+                        let peak = entries
+                            .iter()
+                            .take(5)
+                            .map(|t| t.2 + t.3)
+                            .max()
+                            .unwrap_or(1)
+                            .max(1) as f32;
+                        for (i, e) in entries.iter().take(5).enumerate() {
+                            let (key, name, down, up) = (&e.0, &e.1, e.2, e.3);
+                            let total = down + up;
+                            let exe = if key == "System" {
+                                String::new()
+                            } else {
+                                key.clone()
+                            };
+                            let tex = self.app_icon(ui.ctx(), &exe);
+                            ui.horizontal(|ui| {
+                                Self::icon_slot(ui, &tex);
+                                ui.add_sized(
+                                    [148.0, 18.0],
+                                    egui::Label::new(
+                                        RichText::new(name).size(12.5).color(pal().text),
+                                    )
+                                    .truncate(),
+                                );
+                                let bar_w = (ui.available_width() - 62.0).max(40.0);
+                                let (rect, _) =
+                                    ui.allocate_exact_size(Vec2::new(bar_w, 8.0), egui::Sense::hover());
+                                let p = ui.painter();
+                                p.rect_filled(rect, 4.0, pal().card_inner);
+                                let mut fill = rect;
+                                fill.max.x = rect.min.x + (bar_w * total as f32 / peak).max(5.0);
+                                p.rect_filled(fill, 4.0, if i == 0 { GREEN } else { BLUE });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(RichText::new(format_bytes(total)).size(12.0).color(pal().muted));
+                                });
+                            });
+                            ui.add_space(7.0);
+                        }
+                    });
+                },
+            );
+            ui.allocate_ui_with_layout(
+                egui::vec2(right_w, 246.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    Self::card(ui, |ui| {
+                        ui.set_min_height(214.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Daily Usage").size(15.0).strong().color(pal().text));
+                            ui.label(RichText::new("(Last 7 Days)").size(12.0).color(pal().muted));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(RichText::new("Upload").size(11.5).color(pal().text));
+                                let (sq, _) = ui.allocate_exact_size(Vec2::splat(9.0), egui::Sense::hover());
+                                ui.painter().rect_filled(sq, 2.0, BLUE);
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("Download").size(11.5).color(pal().text));
+                                let (sq, _) = ui.allocate_exact_size(Vec2::splat(9.0), egui::Sense::hover());
+                                ui.painter().rect_filled(sq, 2.0, GREEN);
+                            });
+                        });
+                        ui.add_space(10.0);
+                        let days = self.stats.last_days(7);
+                        const GB: u64 = 1024 * 1024 * 1024;
+                        let peak = days.iter().map(|(_, r, s)| r + s).max().unwrap_or(0);
+                        let axis_gb = [2u64, 4, 6, 8, 10, 12, 16, 20, 40, 60, 100, 200, 400]
+                            .iter()
+                            .copied()
+                            .find(|g| g * GB >= peak)
+                            .unwrap_or(400);
+                        let axis = (axis_gb * GB) as f32;
+                        let (rect, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 160.0),
+                            egui::Sense::hover(),
+                        );
+                        let p = ui.painter();
+                        let plot = egui::Rect::from_min_max(
+                            egui::pos2(rect.min.x + 38.0, rect.min.y + 4.0),
+                            egui::pos2(rect.max.x, rect.max.y - 20.0),
+                        );
+                        for i in 0..=4 {
+                            let f = i as f32 / 4.0;
+                            let y = plot.max.y - f * plot.height();
+                            p.line_segment(
+                                [egui::pos2(plot.min.x, y), egui::pos2(plot.max.x, y)],
+                                Stroke::new(1.0_f32, pal().row_line),
+                            );
+                            let val = axis_gb as f32 * f;
+                            let txt = if i == 0 {
+                                "0".to_string()
+                            } else if val == val.trunc() {
+                                format!("{} GB", val as u64)
+                            } else {
+                                format!("{val:.1} GB")
+                            };
+                            p.text(
+                                egui::pos2(rect.min.x + 32.0, y),
+                                egui::Align2::RIGHT_CENTER,
+                                txt,
+                                egui::FontId::proportional(10.0),
+                                pal().muted,
+                            );
+                        }
+                        let slot = plot.width() / days.len() as f32;
+                        const MON: [&str; 12] = [
+                            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep",
+                            "Oct", "Nov", "Dec",
+                        ];
+                        for (i, (date, r, s)) in days.iter().enumerate() {
+                            let cx = plot.min.x + slot * i as f32 + slot / 2.0;
+                            let bw = (slot * 0.52).min(40.0);
+                            let down_h = *r as f32 / axis * plot.height();
+                            let up_h = *s as f32 / axis * plot.height();
+                            if down_h > 0.5 {
+                                p.rect_filled(
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(cx - bw / 2.0, plot.max.y - down_h),
+                                        egui::pos2(cx + bw / 2.0, plot.max.y),
+                                    ),
+                                    2.0,
+                                    GREEN,
+                                );
+                            }
+                            if up_h > 0.5 {
+                                p.rect_filled(
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(cx - bw / 2.0, plot.max.y - down_h - up_h),
+                                        egui::pos2(cx + bw / 2.0, plot.max.y - down_h),
+                                    ),
+                                    2.0,
+                                    BLUE,
+                                );
+                            }
+                            let label = if date.len() == 10 {
+                                let m: usize = date[5..7].parse().unwrap_or(1);
+                                let d: u32 = date[8..10].parse().unwrap_or(0);
+                                format!("{} {}", MON[(m - 1).clamp(0, 11)], d)
+                            } else {
+                                date.clone()
+                            };
+                            p.text(
+                                egui::pos2(cx, rect.max.y - 15.0),
+                                egui::Align2::CENTER_TOP,
+                                label,
+                                egui::FontId::proportional(10.5),
+                                pal().muted,
+                            );
+                        }
+                    });
+                },
+            );
+        });
+    }
+
+    /// The Dashboard's Active Applications table (approved
+    /// design, 2026-11-22): Application / Status / Download /
+    /// Upload / Total / Limit Download / Limit Upload /
+    /// Action — deliberately NO Rule column (the user's
+    /// standing ruling). Limits are per-row dropdowns here;
+    /// the shield toggles the firewall block with its apply
+    /// state; the kebab carries the row's other actions.
+    /// The Applications page keeps its detailed table.
+    fn dashboard_apps_card(&mut self, ui: &mut egui::Ui) {
+        let fw_states_snap: std::collections::HashMap<String, FwState> = self
+            .fw_states
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
+        Self::card(ui, |ui| {
+            // ---- card header: title, filter, search ----
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Active Applications").size(15.0).strong().color(pal().text));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let cur = ["All Connections", "Active only", "Idle only"][self.dash_filter as usize];
+                    egui::ComboBox::from_id_salt("dash-filter")
+                        .selected_text(RichText::new(cur).size(12.0))
+                        .width(148.0)
+                        .show_ui(ui, |ui| {
+                            for (idx, label) in ["All Connections", "Active only", "Idle only"].iter().enumerate() {
+                                let mut v = self.dash_filter;
+                                if ui.selectable_value(&mut v, idx as u8, *label).changed() {
+                                    self.dash_filter = v;
+                                }
+                            }
+                        });
+                    ui.add_space(6.0);
+                    egui::Frame::none()
+                        .fill(pal().card_inner)
+                        .stroke(Stroke::new(1.0_f32, pal().border))
+                        .rounding(9.0)
+                        .inner_margin(egui::Margin::symmetric(9.0, 4.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (icon_rect, _) = ui.allocate_exact_size(
+                                    Vec2::splat(13.0),
+                                    egui::Sense::hover(),
+                                );
+                                let c = egui::pos2(
+                                    icon_rect.min.x + 5.5,
+                                    icon_rect.center().y - 0.5,
+                                );
+                                let p = ui.painter();
+                                p.circle_stroke(c, 4.2, Stroke::new(1.6_f32, pal().muted));
+                                p.line_segment(
+                                    [
+                                        egui::pos2(c.x + 3.2, c.y + 3.2),
+                                        egui::pos2(c.x + 6.2, c.y + 6.2),
+                                    ],
+                                    Stroke::new(1.6_f32, pal().muted),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.dash_search)
+                                        .hint_text("Search applications...")
+                                        .desired_width(150.0)
+                                        .frame(false),
+                                );
+                                if !self.dash_search.is_empty() {
+                                    if ui
+                                        .add(egui::Button::new(RichText::new("\u{00d7}").size(12.0).color(pal().muted)).frame(false))
+                                        .clicked()
+                                    {
+                                        self.dash_search.clear();
+                                    }
+                                }
+                            });
+                        });
+                });
+            });
+            ui.add_space(8.0);
+            if !self.snap.etw_active {
+                match self.snap.etw_error {
+                    Some(5) => {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Per-app usage is off — the app itself must run as administrator.").color(pal().muted).size(11.0));
+                            if ui.small_button("Restart as administrator").clicked()
+                                && fluxlimiter::shell_actions::relaunch_elevated()
+                            {
+                                std::process::exit(0);
+                            }
+                        });
+                    }
+                    Some(code) => {
+                        ui.label(
+                            RichText::new(format!(
+                                "Per-app usage is off — the measurement engine failed to start (Windows error {code})."
+                            ))
+                            .color(pal().muted)
+                            .size(11.0),
+                        );
+                    }
+                    None => {
+                        ui.label(RichText::new("Per-app usage is starting\u{2026}").color(pal().muted).size(11.0));
+                    }
+                }
+                ui.add_space(4.0);
+            }
+
+            // ---- rows, filtered + sorted (busiest first) ----
+            let q = self.dash_search.to_lowercase();
+            let mut apps: Vec<AppTraffic> = self
+                .snap
+                .apps
+                .iter()
+                .filter(|a| {
+                    let active = a.connections > 0 || a.down_rate > 0.0 || a.up_rate > 0.0;
+                    (self.dash_filter == 0
+                        || (self.dash_filter == 1 && active)
+                        || (self.dash_filter == 2 && !active))
+                        && (q.is_empty() || a.name.to_lowercase().contains(&q))
+                })
+                .cloned()
+                .collect();
+            apps.sort_by(|a, b| {
+                (b.down_rate + b.up_rate)
+                    .partial_cmp(&(a.down_rate + a.up_rate))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| (b.down_bytes + b.up_bytes).cmp(&(a.down_bytes + a.up_bytes)))
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
+
+            // ---- column geometry (header and rows share it) ----
+            let row_w = ui.available_width();
+            let status_w = 96.0;
+            let down_w = 118.0;
+            let up_w = 108.0;
+            let total_w = 86.0;
+            let lim_w = 150.0;
+            let action_w = 92.0;
+            let app_w = (row_w - status_w - down_w - up_w - total_w - 2.0 * lim_w - action_w).max(170.0);
+            let x_status = app_w;
+            let x_down = x_status + status_w;
+            let x_up = x_down + down_w;
+            let x_total = x_up + up_w;
+            let x_lim_d = x_total + total_w;
+            let x_lim_u = x_lim_d + lim_w;
+            let x_action = x_lim_u + lim_w;
+
+            // ---- column headers ----
+            let (hrect, _) = ui.allocate_exact_size(Vec2::new(row_w, 26.0), egui::Sense::hover());
+            {
+                let p = ui.painter();
+                let hy = hrect.center().y;
+                let hf = egui::FontId::proportional(11.5);
+                let mut label = |x: f32, text: &str| {
+                    p.text(
+                        egui::pos2(hrect.min.x + x, hy),
+                        egui::Align2::LEFT_CENTER,
+                        text,
+                        hf.clone(),
+                        pal().muted,
+                    );
+                };
+                label(2.0, "Application");
+                label(x_status, "Status");
+                label(x_down, "Download \u{2193}");
+                label(x_up, "Upload \u{2191}");
+                label(x_total, "Total");
+                label(x_lim_d, "Limit Download");
+                label(x_lim_u, "Limit Upload");
+                label(x_action, "Action");
+                p.line_segment(
+                    [
+                        egui::pos2(hrect.min.x, hrect.max.y - 0.5),
+                        egui::pos2(hrect.max.x, hrect.max.y - 0.5),
+                    ],
+                    Stroke::new(1.0_f32, pal().row_line),
+                );
+            }
+
+            if apps.is_empty() {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("No applications match — the list fills as apps use the network.")
+                        .color(pal().muted)
+                        .size(11.5),
+                );
+            }
+
+            let scroll_h = (ui.available_height() - 6.0).max(160.0);
+            egui::ScrollArea::vertical()
+                .max_height(scroll_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for app in &apps {
+                        let key = app_key(app);
+                        let has_path = !app.exe_path.is_empty();
+                        let is_system_row = !has_path && app.name == "System";
+                        let mut rule: Rule = self.rules.get_or_default(&key, &app.name);
+                        let prev_blocked = rule.blocked;
+                        let mut changed = false;
+                        let active = app.connections > 0 || app.down_rate > 0.0 || app.up_rate > 0.0;
+                        let tex = self.app_icon(ui.ctx(), &app.exe_path);
+                        ui.push_id(&key, |ui| {
+                            let (rect, tile_resp) =
+                                ui.allocate_exact_size(Vec2::new(row_w, 46.0), egui::Sense::click());
+                            let p = ui.painter().clone();
+                            let cy = rect.center().y;
+                            if rule.blocked {
+                                p.rect_filled(
+                                    rect,
+                                    0.0,
+                                    Color32::from_rgba_unmultiplied(244, 63, 94, 20),
+                                );
+                            } else if tile_resp.hovered() {
+                                p.rect_filled(rect, 0.0, pal().card_inner);
+                            }
+                            // icon + name (name clips before the BLOCKED badge)
+                            if let Some(t) = &tex {
+                                p.image(
+                                    t.id(),
+                                    egui::Rect::from_min_size(
+                                        egui::pos2(rect.min.x + 2.0, cy - 10.0),
+                                        Vec2::splat(20.0),
+                                    ),
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(0.0, 0.0),
+                                        egui::pos2(1.0, 1.0),
+                                    ),
+                                    Color32::WHITE,
+                                );
+                            }
+                            let badge_w = if rule.blocked {
+                                ui.ctx().fonts(|f| {
+                                    f.layout_no_wrap(
+                                        "BLOCKED".to_string(),
+                                        egui::FontId::proportional(9.0),
+                                        danger_text(),
+                                    )
+                                    .size()
+                                    .x
+                                }) + 12.0
+                            } else {
+                                0.0
+                            };
+                            let name_clip = egui::Rect::from_min_max(
+                                rect.min,
+                                egui::pos2(
+                                    rect.min.x + app_w - badge_w - if rule.blocked { 8.0 } else { 4.0 },
+                                    rect.max.y,
+                                ),
+                            );
+                            p.with_clip_rect(name_clip).text(
+                                egui::pos2(rect.min.x + 28.0, cy),
+                                egui::Align2::LEFT_CENTER,
+                                &app.name,
+                                egui::FontId::proportional(13.0),
+                                pal().text,
+                            );
+                            if rule.blocked {
+                                let br = egui::Rect::from_min_size(
+                                    egui::pos2(rect.min.x + app_w - badge_w - 2.0, cy - 7.5),
+                                    Vec2::new(badge_w, 15.0),
+                                );
+                                p.rect_filled(br, 5.0, danger_bg());
+                                p.rect_stroke(br, 5.0, Stroke::new(1.0_f32, danger_line()));
+                                p.text(
+                                    br.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    "BLOCKED",
+                                    egui::FontId::proportional(9.0),
+                                    danger_text(),
+                                );
+                            }
+                            // status
+                            let sx = rect.min.x + x_status;
+                            p.circle_filled(
+                                egui::pos2(sx + 4.0, cy),
+                                3.5,
+                                if active { GREEN } else { Color32::from_rgb(100, 116, 139) },
+                            );
+                            p.text(
+                                egui::pos2(sx + 14.0, cy),
+                                egui::Align2::LEFT_CENTER,
+                                if active { "Active" } else { "Idle" },
+                                egui::FontId::proportional(12.0),
+                                if active { pal().text } else { pal().muted },
+                            );
+                            // rates + total
+                            let cell = egui::FontId::proportional(12.5);
+                            p.text(
+                                egui::pos2(rect.min.x + x_down, cy),
+                                egui::Align2::LEFT_CENTER,
+                                format_speed(app.down_rate, self.use_bits),
+                                cell.clone(),
+                                if app.down_rate > 0.0 { GREEN } else { pal().muted },
+                            );
+                            p.text(
+                                egui::pos2(rect.min.x + x_up, cy),
+                                egui::Align2::LEFT_CENTER,
+                                format_speed(app.up_rate, self.use_bits),
+                                cell.clone(),
+                                if app.up_rate > 0.0 { BLUE } else { pal().muted },
+                            );
+                            p.text(
+                                egui::pos2(rect.min.x + x_total, cy),
+                                egui::Align2::LEFT_CENTER,
+                                format_bytes(app.down_bytes + app.up_bytes),
+                                cell.clone(),
+                                pal().nav_text,
+                            );
+                            // limit dropdowns (path rows only)
+                            if has_path {
+                                for is_down in [true, false] {
+                                    let lx = rect.min.x + if is_down { x_lim_d } else { x_lim_u };
+                                    let cur = if is_down {
+                                        rule.limit_down_kbps
+                                    } else {
+                                        rule.limit_up_kbps
+                                    };
+                                    let mut label = limit_label(cur);
+                                    let crect = egui::Rect::from_min_size(
+                                        egui::pos2(lx, cy - 13.0),
+                                        Vec2::new(140.0, 26.0),
+                                    );
+                                    let mut cui = ui.child_ui(
+                                        crect,
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        None,
+                                    );
+                                    egui::ComboBox::from_id_salt(format!(
+                                        "dash-lim-{key}-{is_down}"
+                                    ))
+                                    .selected_text(RichText::new(label.clone()).size(12.0))
+                                    .width(140.0)
+                                    .show_ui(&mut cui, |ui| {
+                                        for preset in LIMIT_PRESETS_KBPS {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut label,
+                                                    preset.to_string(),
+                                                    preset,
+                                                )
+                                                .changed()
+                                            {
+                                                let v = parse_limit_kbps(&label);
+                                                if is_down {
+                                                    rule.limit_down_kbps = v;
+                                                } else {
+                                                    rule.limit_up_kbps = v;
+                                                }
+                                                changed = true;
+                                            }
+                                        }
+                                    });
+                                }
+                            } else {
+                                for lx in [x_lim_d, x_lim_u] {
+                                    p.text(
+                                        egui::pos2(rect.min.x + lx, cy),
+                                        egui::Align2::LEFT_CENTER,
+                                        "\u{2014}",
+                                        cell.clone(),
+                                        pal().muted,
+                                    );
+                                }
+                            }
+                            // actions: shield (block toggle) + kebab menu
+                            let ax = rect.min.x + x_action;
+                            if has_path || is_system_row {
+                                let srect = egui::Rect::from_min_size(
+                                    egui::pos2(ax + 2.0, cy - 13.0),
+                                    Vec2::splat(26.0),
+                                );
+                                let sresp = ui.interact(
+                                    srect,
+                                    egui::Id::new("dash-shield"),
+                                    egui::Sense::click(),
+                                );
+                                paint_shield(&p, srect, rule.blocked, sresp.hovered());
+                                match fw_states_snap.get(&rule.exe_path) {
+                                    Some(FwState::Pending) => {
+                                        p.circle_filled(
+                                            egui::pos2(srect.min.x + 3.0, srect.min.y + 3.0),
+                                            2.5,
+                                            warn_text(),
+                                        );
+                                    }
+                                    Some(FwState::Failed) => {
+                                        p.circle_filled(
+                                            egui::pos2(srect.min.x + 3.0, srect.min.y + 3.0),
+                                            2.5,
+                                            danger_text(),
+                                        );
+                                    }
+                                    Some(FwState::Applied) if rule.blocked => {
+                                        p.text(
+                                            egui::pos2(srect.min.x + 1.0, srect.min.y + 1.0),
+                                            egui::Align2::LEFT_TOP,
+                                            "\u{2713}",
+                                            egui::FontId::proportional(9.0),
+                                            ok_text(),
+                                        );
+                                    }
+                                    _ => {}
+                                }
+                                if sresp.clicked() {
+                                    rule.blocked = !rule.blocked;
+                                    changed = true;
+                                }
+                                sresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            }
+                            if has_path {
+                                let krect = egui::Rect::from_min_size(
+                                    egui::pos2(ax + 36.0, cy - 13.0),
+                                    Vec2::splat(26.0),
+                                );
+                                let mut kui = ui.child_ui(
+                                    krect,
+                                    egui::Layout::top_down(egui::Align::Center),
+                                    None,
+                                );
+                                kui.style_mut().visuals.widgets.inactive.weak_bg_fill =
+                                    Color32::TRANSPARENT;
+                                kui.style_mut().visuals.widgets.inactive.bg_stroke =
+                                    Stroke::NONE;
+                                kui.style_mut().visuals.widgets.hovered.weak_bg_fill = cap_fill();
+                                kui.style_mut().visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+                                let mut open_quick = false;
+                                let mut toggle_block = false;
+                                kui.menu_button(
+                                    RichText::new("\u{22EE}").size(15.0).color(pal().muted),
+                                    |ui| {
+                                        ui.set_min_width(190.0);
+                                        if ui.button("Set limit...").clicked() {
+                                            open_quick = true;
+                                            ui.close_menu();
+                                        }
+                                        ui.separator();
+                                        if ui
+                                            .add_enabled(
+                                                fluxlimiter::shell_actions::AVAILABLE,
+                                                egui::Button::new("Open file location"),
+                                            )
+                                            .clicked()
+                                        {
+                                            fluxlimiter::shell_actions::open_file_location(
+                                                &app.exe_path,
+                                            );
+                                            ui.close_menu();
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                fluxlimiter::shell_actions::AVAILABLE,
+                                                egui::Button::new("Properties"),
+                                            )
+                                            .clicked()
+                                        {
+                                            fluxlimiter::shell_actions::file_properties(
+                                                &app.exe_path,
+                                            );
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Copy path").clicked() {
+                                            ui.ctx().copy_text(app.exe_path.clone());
+                                            ui.close_menu();
+                                        }
+                                        ui.separator();
+                                        if ui
+                                            .button(if rule.blocked { "Unblock" } else { "Block" })
+                                            .clicked()
+                                        {
+                                            toggle_block = true;
+                                            ui.close_menu();
+                                        }
+                                    },
+                                );
+                                if open_quick {
+                                    self.quick_limit = Some(QuickLimit::from_rule(&rule));
+                                }
+                                if toggle_block {
+                                    rule.blocked = !rule.blocked;
+                                    changed = true;
+                                }
+                            }
+                            // row divider
+                            p.line_segment(
+                                [
+                                    egui::pos2(rect.min.x, rect.max.y - 0.5),
+                                    egui::pos2(rect.max.x, rect.max.y - 0.5),
+                                ],
+                                Stroke::new(1.0_f32, pal().row_line),
+                            );
+                            // right-click menu + click = open in Applications
+                            app_context_menu(
+                                &tile_resp,
+                                app,
+                                &mut self.rules,
+                                &self.fw_result,
+                                &self.fw_states,
+                                &mut self.quick_limit,
+                            );
+                            if tile_resp.clicked() {
+                                self.selected_app = Some(key.clone());
+                                self.page = Page::Applications;
+                            }
+                        });
+                        if changed {
+                            let now_blocked = rule.blocked;
+                            let fw_target = rule.exe_path.clone();
+                            self.rules.set(rule);
+                            if now_blocked != prev_blocked {
+                                queue_firewall(
+                                    &self.fw_result,
+                                    &self.fw_states,
+                                    &fw_target,
+                                    &app.name,
+                                    now_blocked,
+                                );
+                            }
+                        }
+                    }
+                });
+        });
     }
 
     /// The Active Applications card (search + table), shared by
@@ -3332,6 +4315,13 @@ impl eframe::App for FluxApp {
                     ui.label(RichText::new(self.page.subtitle()).color(pal().muted));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                  if self.page == Page::Dashboard {
+                    // The Dashboard header carries the
+                    // Network card instead (the design the
+                    // user approved 2026-11-22); the other
+                    // pages keep the LIVE capsule.
+                    self.network_card(ui);
+                  } else {
                     // Live indicator in the standard
                     // capsule (the soft-glass degree the
                     // user set as the app-wide reference).
@@ -3361,6 +4351,7 @@ impl eframe::App for FluxApp {
                                 );
                     });
                     });
+                  }
                 });
             });
             ui.add_space(10.0);
