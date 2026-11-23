@@ -1617,86 +1617,6 @@ impl FluxApp {
             });
         });
         ui.add_space(12.0);
-
-    }
-
-    /// The Network card at the Dashboard header's right
-    /// (the design the user approved 2026-11-22): Wi-Fi
-    /// glyph, "Network", the connected network's name and
-    /// its state — real data from the Network List Manager
-    /// (netsh fallback), refreshed in the background at
-    /// most every 20 s; clicking the card refreshes it now.
-    fn network_card(&mut self, ui: &mut egui::Ui) {
-        let stale = self
-            .net_info_at
-            .map(|t| t.elapsed() > std::time::Duration::from_secs(20))
-            .unwrap_or(true);
-        if stale {
-            self.net_info_at = Some(Instant::now());
-            spawn_net_info_refresh(&self.net_info);
-        }
-        let info = self.net_info.lock().ok().and_then(|g| g.clone());
-        let (name, connected) = match &info {
-            Some((ssid, conn)) => {
-                let mut n = ssid.clone();
-                if n.chars().count() > 24 {
-                    n = n.chars().take(23).collect::<String>() + "\u{2026}";
-                }
-                (n, *conn)
-            }
-            None => ("Wi-Fi".to_string(), false),
-        };
-        let (rect, resp) =
-            ui.allocate_exact_size(Vec2::new(228.0, 56.0), egui::Sense::click());
-        let p = ui.painter();
-        p.rect_filled(
-            rect,
-            12.0,
-            if resp.hovered() { pal().dd_hover } else { pal().card },
-        );
-        p.rect_stroke(rect, 12.0, Stroke::new(1.0_f32, pal().border));
-        let state_color = if connected { GREEN } else { pal().muted };
-        paint_wifi(p, egui::pos2(rect.min.x + 27.0, rect.center().y + 4.0), state_color);
-        let tx = rect.min.x + 50.0;
-        p.text(
-            egui::pos2(tx, rect.min.y + 8.0),
-            egui::Align2::LEFT_TOP,
-            "Network",
-            egui::FontId::proportional(10.5),
-            pal().muted,
-        );
-        p.text(
-            egui::pos2(tx, rect.min.y + 21.0),
-            egui::Align2::LEFT_TOP,
-            &name,
-            egui::FontId::proportional(13.0),
-            pal().text,
-        );
-        p.text(
-            egui::pos2(tx, rect.min.y + 38.0),
-            egui::Align2::LEFT_TOP,
-            if connected { "Connected" } else { "Not connected" },
-            egui::FontId::proportional(11.0),
-            state_color,
-        );
-        // The card's chevron is painted, not a font glyph:
-        // U+2304 renders as an empty box on the user's
-        // system (the same failure as the table's kebab).
-        let chx = rect.max.x - 16.0;
-        let chy = rect.center().y;
-        let chs = Stroke::new(1.6_f32, pal().muted);
-        p.line_segment(
-            [egui::pos2(chx - 4.0, chy - 2.0), egui::pos2(chx, chy + 2.5)],
-            chs,
-        );
-        p.line_segment(
-            [egui::pos2(chx, chy + 2.5), egui::pos2(chx + 4.0, chy - 2.0)],
-            chs,
-        );
-        if resp.clicked() {
-            self.net_info_at = None;
-        }
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
 
     /// The translucent accent tile behind a KPI card's
@@ -1710,101 +1630,189 @@ impl FluxApp {
     }
 
     fn dashboard_body(&mut self, ui: &mut egui::Ui) {
-        // ---- KPI cards (approved design, 2026-11-22):
-        // a 44 px icon tile + label + value; the Download /
-        // Upload sparklines are gone at the user's word.
+        // ---- KPI cards (approved design, 2026-11-22;
+        // the Network card joined the row as the fifth
+        // card and every card's content is vertically
+        // centred, 2026-11-23): a 44 px icon tile +
+        // label + value; the Download / Upload
+        // sparklines are gone at the user's word.
         let (d_down, d_up) = self.stats.today();
         let (m_down, m_up) = self.stats.current_month();
         let month_total = m_down + m_up;
         let quota = MONTHLY_QUOTA_GB * 1024 * 1024 * 1024;
         let month_frac = month_total as f32 / quota as f32;
-        ui.columns(4, |cols| {
+        // The Network card is the fifth KPI card now
+        // (approved 2026-11-23; it lived in the page
+        // header before). Same data and 20 s staleness
+        // rule as the header version; clicking the card
+        // forces a refresh.
+        let stale = self
+            .net_info_at
+            .map(|t| t.elapsed() > std::time::Duration::from_secs(20))
+            .unwrap_or(true);
+        if stale {
+            self.net_info_at = Some(Instant::now());
+            spawn_net_info_refresh(&self.net_info);
+        }
+        let info = self.net_info.lock().ok().and_then(|g| g.clone());
+        let (net_name, net_connected) = match &info {
+            Some((ssid, conn)) => {
+                let mut n = ssid.clone();
+                if n.chars().count() > 24 {
+                    n = n.chars().take(23).collect::<String>() + "\u{2026}";
+                }
+                (n, *conn)
+            }
+            None => ("Wi-Fi".to_string(), false),
+        };
+        let net_state_color = if net_connected { GREEN } else { pal().muted };
+        let mut net_clicked = false;
+        ui.columns(5, |cols| {
             Self::card(&mut cols[0], |ui| {
                 ui.set_min_height(80.0);
-                ui.horizontal(|ui| {
-                    let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                    Self::kpi_tile(ui.painter(), tile, GREEN);
-                    ui.painter().text(
-                        tile.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "\u{2193}",
-                        egui::FontId::proportional(21.0),
-                        GREEN,
-                    );
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Download").size(12.5).color(pal().muted));
-                        Self::metric_value(ui, &format_speed(self.snap.down_bps, self.use_bits));
-                    });
-                });
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 80.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
+                        Self::kpi_tile(ui.painter(), tile, GREEN);
+                        ui.painter().text(
+                            tile.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "\u{2193}",
+                            egui::FontId::proportional(21.0),
+                            GREEN,
+                        );
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("Download").size(12.5).color(pal().muted));
+                            Self::metric_value(ui, &format_speed(self.snap.down_bps, self.use_bits));
+                        });
+                    },
+                );
             });
             Self::card(&mut cols[1], |ui| {
                 ui.set_min_height(80.0);
-                ui.horizontal(|ui| {
-                    let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                    Self::kpi_tile(ui.painter(), tile, BLUE);
-                    ui.painter().text(
-                        tile.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "\u{2191}",
-                        egui::FontId::proportional(21.0),
-                        BLUE,
-                    );
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Upload").size(12.5).color(pal().muted));
-                        Self::metric_value(ui, &format_speed(self.snap.up_bps, self.use_bits));
-                    });
-                });
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 80.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
+                        Self::kpi_tile(ui.painter(), tile, BLUE);
+                        ui.painter().text(
+                            tile.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "\u{2191}",
+                            egui::FontId::proportional(21.0),
+                            BLUE,
+                        );
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("Upload").size(12.5).color(pal().muted));
+                            Self::metric_value(ui, &format_speed(self.snap.up_bps, self.use_bits));
+                        });
+                    },
+                );
             });
             Self::card(&mut cols[2], |ui| {
                 ui.set_min_height(80.0);
-                ui.horizontal(|ui| {
-                    let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                    Self::kpi_tile(ui.painter(), tile, PURPLE);
-                    paint_database(ui.painter(), tile.center(), PURPLE);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Daily Usage").size(12.5).color(pal().muted));
-                        Self::metric_value(ui, &format_bytes(d_down + d_up));
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            ui.label(RichText::new(format!("\u{2193} {}", format_bytes(d_down))).color(GREEN).size(11.0));
-                            ui.label(RichText::new(format!("\u{2191} {}", format_bytes(d_up))).color(BLUE).size(11.0));
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 80.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
+                        Self::kpi_tile(ui.painter(), tile, PURPLE);
+                        paint_database(ui.painter(), tile.center(), PURPLE);
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("Daily Usage").size(12.5).color(pal().muted));
+                            Self::metric_value(ui, &format_bytes(d_down + d_up));
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                ui.label(RichText::new(format!("\u{2193} {}", format_bytes(d_down))).color(GREEN).size(11.0));
+                                ui.label(RichText::new(format!("\u{2191} {}", format_bytes(d_up))).color(BLUE).size(11.0));
+                            });
                         });
-                    });
-                });
+                    },
+                );
             });
             Self::card(&mut cols[3], |ui| {
                 ui.set_min_height(80.0);
-                ui.horizontal(|ui| {
-                    let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                    Self::kpi_tile(ui.painter(), tile, pal().muted);
-                    paint_calendar(ui.painter(), tile.center(), pal().muted);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Monthly Usage").size(12.5).color(pal().muted));
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            let mb_str = format_bytes(month_total);
-                            if let Some((v, u)) = mb_str.split_once(' ') {
-                                ui.label(RichText::new(v).size(20.0).strong().color(pal().text));
-                                ui.label(RichText::new(format!("{u} / {MONTHLY_QUOTA_GB} GB")).size(12.0).color(pal().muted));
-                            } else {
-                                ui.label(RichText::new(&mb_str).size(20.0).strong().color(pal().text));
-                            }
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 80.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
+                        Self::kpi_tile(ui.painter(), tile, pal().muted);
+                        paint_calendar(ui.painter(), tile.center(), pal().muted);
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("Monthly Usage").size(12.5).color(pal().muted));
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let mb_str = format_bytes(month_total);
+                                if let Some((v, u)) = mb_str.split_once(' ') {
+                                    ui.label(RichText::new(v).size(20.0).strong().color(pal().text));
+                                    ui.label(RichText::new(format!("{u} / {MONTHLY_QUOTA_GB} GB")).size(12.0).color(pal().muted));
+                                } else {
+                                    ui.label(RichText::new(&mb_str).size(20.0).strong().color(pal().text));
+                                }
+                            });
+                            ui.add_space(3.0);
+                            ui.horizontal(|ui| {
+                                let bar_color = if month_frac >= 0.9 { RED } else if month_frac >= 0.7 { AMBER } else { GREEN };
+                                let bw = (ui.available_width() - 40.0).max(30.0);
+                                let (rect, _) = ui.allocate_exact_size(Vec2::new(bw, 8.0), egui::Sense::hover());
+                                ui.painter().rect_filled(rect, 4.0, pal().card_inner);
+                                let mut fill = rect;
+                                fill.max.x = rect.min.x + bw * month_frac.clamp(0.0, 1.0);
+                                ui.painter().rect_filled(fill, 4.0, bar_color);
+                                ui.label(RichText::new(format!("{:.0}%", month_frac * 100.0)).size(11.5).color(pal().muted));
+                            });
                         });
-                        ui.add_space(3.0);
-                        ui.horizontal(|ui| {
-                            let bar_color = if month_frac >= 0.9 { RED } else if month_frac >= 0.7 { AMBER } else { GREEN };
-                            let bw = (ui.available_width() - 40.0).max(30.0);
-                            let (rect, _) = ui.allocate_exact_size(Vec2::new(bw, 8.0), egui::Sense::hover());
-                            ui.painter().rect_filled(rect, 4.0, pal().card_inner);
-                            let mut fill = rect;
-                            fill.max.x = rect.min.x + bw * month_frac.clamp(0.0, 1.0);
-                            ui.painter().rect_filled(fill, 4.0, bar_color);
-                            ui.label(RichText::new(format!("{:.0}%", month_frac * 100.0)).size(11.5).color(pal().muted));
+                    },
+                );
+            });
+            Self::card(&mut cols[4], |ui| {
+                ui.set_min_height(80.0);
+                let row = ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 80.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
+                        Self::kpi_tile(ui.painter(), tile, net_state_color);
+                        paint_wifi(ui.painter(), tile.center() + egui::vec2(0.0, 4.0), net_state_color);
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("Network").size(12.5).color(pal().muted));
+                            ui.label(RichText::new(&net_name).size(13.5).strong().color(pal().text));
+                            ui.label(RichText::new(if net_connected { "Connected" } else { "Not connected" }).size(11.0).color(net_state_color));
                         });
-                    });
-                });
+                    },
+                );
+                // The chevron is painted, not a font glyph
+                // (U+2304 renders as an empty box on the
+                // user's system, the same failure as the
+                // table's kebab); a click on the card
+                // forces a network refresh.
+                let rr = row.response.rect;
+                let chx = rr.max.x - 4.0;
+                let chy = rr.center().y;
+                let chs = Stroke::new(1.6_f32, pal().muted);
+                let p = ui.painter();
+                p.line_segment(
+                    [egui::pos2(chx - 4.0, chy - 2.0), egui::pos2(chx, chy + 2.5)],
+                    chs,
+                );
+                p.line_segment(
+                    [egui::pos2(chx, chy + 2.5), egui::pos2(chx + 4.0, chy - 2.0)],
+                    chs,
+                );
+                let resp = ui.interact(rr, egui::Id::new("net-kpi-card"), egui::Sense::click());
+                if resp.clicked() {
+                    net_clicked = true;
+                }
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             });
         });
+        if net_clicked {
+            self.net_info_at = None;
+        }
         ui.add_space(12.0);
 
         self.dashboard_top_cards(ui);
@@ -4430,13 +4438,11 @@ impl eframe::App for FluxApp {
                     ui.label(RichText::new(self.page.subtitle()).color(pal().muted));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                  if self.page == Page::Dashboard {
-                    // The Dashboard header carries the
-                    // Network card instead (the design the
-                    // user approved 2026-11-22); the other
-                    // pages keep the LIVE capsule.
-                    self.network_card(ui);
-                  } else {
+                  if self.page != Page::Dashboard {
+                    // The other pages keep the LIVE capsule.
+                    // (The Dashboard's Network card moved
+                    // into the KPI row, approved 2026-11-23,
+                    // so its header keeps just the title.)
                     // Live indicator in the standard
                     // capsule (the soft-glass degree the
                     // user set as the app-wide reference).
