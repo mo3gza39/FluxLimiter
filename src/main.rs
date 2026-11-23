@@ -916,6 +916,28 @@ fn paint_wifi(p: &egui::Painter, c: egui::Pos2, color: Color32) {
     p.circle_filled(egui::pos2(c.x, c.y + 1.5), 2.2, color);
 }
 
+/// The Download / Upload arrow for the KPI tiles, painted
+/// (from the user's dashboard file, approved 2026-11-23)
+/// instead of the Segoe UI arrow characters: a shaft with
+/// a two-line head, flipped for upload.
+fn paint_arrow(p: &egui::Painter, c: egui::Pos2, color: Color32, down: bool) {
+    let s = Stroke::new(2.4_f32, color);
+    let dir = if down { 1.0_f32 } else { -1.0 };
+    p.line_segment(
+        [egui::pos2(c.x, c.y - 8.0 * dir), egui::pos2(c.x, c.y + 8.0 * dir)],
+        s,
+    );
+    for sx in [-1.0_f32, 1.0] {
+        p.line_segment(
+            [
+                egui::pos2(c.x + 5.5 * sx, c.y + 2.5 * dir),
+                egui::pos2(c.x, c.y + 8.5 * dir),
+            ],
+            s,
+        );
+    }
+}
+
 /// The database glyph for the Daily Usage tile: a cylinder
 /// outline (top rim, sides, middle and bottom rims).
 fn paint_database(p: &egui::Painter, c: egui::Pos2, color: Color32) {
@@ -1676,13 +1698,7 @@ impl FluxApp {
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
                         Self::kpi_tile(ui.painter(), tile, GREEN);
-                        ui.painter().text(
-                            tile.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "\u{2193}",
-                            egui::FontId::proportional(21.0),
-                            GREEN,
-                        );
+                        paint_arrow(ui.painter(), tile.center(), GREEN, true);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Download").size(12.5).color(pal().muted));
                             Self::metric_value(ui, &format_speed(self.snap.down_bps, self.use_bits));
@@ -1698,13 +1714,7 @@ impl FluxApp {
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
                         Self::kpi_tile(ui.painter(), tile, BLUE);
-                        ui.painter().text(
-                            tile.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "\u{2191}",
-                            egui::FontId::proportional(21.0),
-                            BLUE,
-                        );
+                        paint_arrow(ui.painter(), tile.center(), BLUE, false);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Upload").size(12.5).color(pal().muted));
                             Self::metric_value(ui, &format_speed(self.snap.up_bps, self.use_bits));
@@ -1777,6 +1787,19 @@ impl FluxApp {
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
                         Self::kpi_tile(ui.painter(), tile, net_state_color);
+                        // The tinted disc behind the Wi-Fi
+                        // glyph (from the user's dashboard
+                        // file, approved 2026-11-23).
+                        ui.painter().circle_filled(
+                            tile.center() + egui::vec2(0.0, 4.0),
+                            17.0,
+                            Color32::from_rgba_unmultiplied(
+                                net_state_color.r(),
+                                net_state_color.g(),
+                                net_state_color.b(),
+                                52,
+                            ),
+                        );
                         paint_wifi(ui.painter(), tile.center() + egui::vec2(0.0, 4.0), net_state_color);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Network").size(12.5).color(pal().muted));
@@ -2000,7 +2023,19 @@ impl FluxApp {
                                 pal().muted,
                             );
                         }
+                        // The concept's full grid (approved
+                        // 2026-11-23): a frame around the plot
+                        // and a vertical division for every
+                        // day column, under the bars.
+                        p.rect_stroke(plot, 0.0, Stroke::new(1.0_f32, pal().row_line));
                         let slot = plot.width() / days.len() as f32;
+                        for i in 1..days.len() {
+                            let x = plot.min.x + slot * i as f32;
+                            p.line_segment(
+                                [egui::pos2(x, plot.min.y), egui::pos2(x, plot.max.y)],
+                                Stroke::new(1.0_f32, pal().row_line),
+                            );
+                        }
                         const MON: [&str; 12] = [
                             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep",
                             "Oct", "Nov", "Dec",
@@ -2070,12 +2105,12 @@ impl FluxApp {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Active Applications").size(15.0).strong().color(pal().text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let cur = ["All Connections", "Active only", "Idle only"][self.dash_filter as usize];
+                    let cur = ["All Connections", "Active only", "Idle only", "Limited Only"][self.dash_filter as usize];
                     egui::ComboBox::from_id_salt("dash-filter")
                         .selected_text(RichText::new(cur).size(12.0))
                         .width(148.0)
                         .show_ui(ui, |ui| {
-                            for (idx, label) in ["All Connections", "Active only", "Idle only"].iter().enumerate() {
+                            for (idx, label) in ["All Connections", "Active only", "Idle only", "Limited Only"].iter().enumerate() {
                                 let mut v = self.dash_filter;
                                 if ui.selectable_value(&mut v, idx as u8, *label).changed() {
                                     self.dash_filter = v;
@@ -2162,9 +2197,19 @@ impl FluxApp {
                 .iter()
                 .filter(|a| {
                     let active = a.connections > 0 || a.down_rate > 0.0 || a.up_rate > 0.0;
+                    // "Limited Only" (from the user's
+                    // dashboard file, approved 2026-11-23):
+                    // the app has a saved limit or a block.
+                    let limited = if self.dash_filter == 3 {
+                        let r = self.rules.get_or_default(&app_key(a), &a.name);
+                        r.limit_down_kbps.is_some() || r.limit_up_kbps.is_some() || r.blocked
+                    } else {
+                        false
+                    };
                     (self.dash_filter == 0
                         || (self.dash_filter == 1 && active)
-                        || (self.dash_filter == 2 && !active))
+                        || (self.dash_filter == 2 && !active)
+                        || (self.dash_filter == 3 && limited))
                         && (q.is_empty() || a.name.to_lowercase().contains(&q))
                 })
                 .cloned()
