@@ -531,7 +531,7 @@ fn theme_visuals(light: bool) -> egui::Visuals {
     v.extreme_bg_color = p.card_inner;
     v.faint_bg_color = p.card_inner;
     v.window_rounding = egui::Rounding::same(16.0);
-    v.menu_rounding = egui::Rounding::same(12.0);
+    v.menu_rounding = egui::Rounding::same(8.0);
     v.window_shadow = theme_shadow(light);
     v.popup_shadow = theme_shadow(light);
     for w in [
@@ -1412,10 +1412,11 @@ impl FluxApp {
                     .show(vctx, |ui| {
                         let rect = ui.max_rect();
                         let resp = ui.interact(rect, egui::Id::new("strip_area"), egui::Sense::click());
-                        ui.label(RichText::new(format!("Down {down}")).color(GREEN).size(13.0));
                         ui.label(RichText::new(format!("Up {up}")).color(BLUE).size(13.0));
+                        ui.label(RichText::new(format!("Down {down}")).color(GREEN).size(13.0));
                         resp.clone().on_hover_text(&hover_text);
                         resp.context_menu(|ui| {
+                            menu_item_style(ui);
                             ui.set_min_width(180.0);
                             let set = |a: StripAction| {
                                 if let Ok(mut slot) = action_slot.lock() {
@@ -1641,12 +1642,13 @@ impl FluxApp {
         ui.add_space(12.0);
     }
 
-    /// The tile behind a KPI card's glyph (44 px): one
-    /// neutral fill for every card (option D, the user's
-    /// pick 2026-11-23) — the colour lives in the glyph,
-    /// not in the tile.
-    fn kpi_tile(p: &egui::Painter, rect: egui::Rect) {
-        p.rect_filled(rect, 10.0, pal().card_inner);
+    /// The tile behind a KPI card's glyph (44 px): a
+    /// solid accent fill with a white glyph (the user's
+    /// final pick 2026-11-23, after the neutral-tile
+    /// trial) — the Network tile's accent stays dynamic,
+    /// following the connection state.
+    fn kpi_tile(p: &egui::Painter, rect: egui::Rect, accent: Color32) {
+        p.rect_filled(rect, 10.0, accent);
     }
 
     fn dashboard_body(&mut self, ui: &mut egui::Ui) {
@@ -1695,8 +1697,8 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile);
-                        paint_arrow(ui.painter(), tile.center(), GREEN, true);
+                        Self::kpi_tile(ui.painter(), tile, GREEN);
+                        paint_arrow(ui.painter(), tile.center(), Color32::WHITE, true);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Download").size(12.5).color(pal().muted));
                             Self::metric_value(ui, &format_speed(self.snap.down_bps, self.use_bits));
@@ -1711,8 +1713,8 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile);
-                        paint_arrow(ui.painter(), tile.center(), BLUE, false);
+                        Self::kpi_tile(ui.painter(), tile, BLUE);
+                        paint_arrow(ui.painter(), tile.center(), Color32::WHITE, false);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Upload").size(12.5).color(pal().muted));
                             Self::metric_value(ui, &format_speed(self.snap.up_bps, self.use_bits));
@@ -1727,8 +1729,8 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile);
-                        paint_database(ui.painter(), tile.center(), PURPLE);
+                        Self::kpi_tile(ui.painter(), tile, PURPLE);
+                        paint_database(ui.painter(), tile.center(), Color32::WHITE);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Daily Usage").size(12.5).color(pal().muted));
                             Self::metric_value(ui, &format_bytes(d_down + d_up));
@@ -1748,8 +1750,8 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile);
-                        paint_calendar(ui.painter(), tile.center(), pal().muted);
+                        Self::kpi_tile(ui.painter(), tile, pal().muted);
+                        paint_calendar(ui.painter(), tile.center(), Color32::WHITE);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Monthly Usage").size(12.5).color(pal().muted));
                             ui.horizontal(|ui| {
@@ -1784,8 +1786,8 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile);
-                        paint_wifi(ui.painter(), tile.center() + egui::vec2(0.0, 4.0), net_state_color);
+                        Self::kpi_tile(ui.painter(), tile, net_state_color);
+                        paint_wifi(ui.painter(), tile.center() + egui::vec2(0.0, 4.0), Color32::WHITE);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Network").size(12.5).color(pal().muted));
                             ui.label(RichText::new(&net_name).size(13.5).strong().color(pal().text));
@@ -2091,7 +2093,25 @@ impl FluxApp {
                 ui.label(RichText::new("Active Applications").size(15.0).strong().color(pal().text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let cur = ["All Connections", "Active only", "Idle only", "Limited Only"][self.dash_filter as usize];
-                    egui::ComboBox::from_id_salt("dash-filter")
+                    // The filter wears the same dropdown
+                    // styling as the rows' limit dropdowns
+                    // (dark dd fill, solid line, 7px corners)
+                    // so the card's controls read as one set.
+                    ui.scope(|ui| {
+                        let v = &mut ui.style_mut().visuals;
+                        v.widgets.inactive.bg_fill = pal().dd_fill;
+                        v.widgets.inactive.weak_bg_fill = pal().dd_fill;
+                        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal().dd_stroke);
+                        v.widgets.inactive.rounding = egui::Rounding::same(7.0);
+                        v.widgets.hovered.bg_fill = pal().dd_hover;
+                        v.widgets.hovered.weak_bg_fill = pal().dd_hover;
+                        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal().dd_stroke);
+                        v.widgets.hovered.rounding = egui::Rounding::same(7.0);
+                        v.widgets.open.bg_fill = pal().dd_fill;
+                        v.widgets.open.weak_bg_fill = pal().dd_fill;
+                        v.widgets.open.bg_stroke = Stroke::new(1.0_f32, pal().dd_stroke);
+                        v.widgets.open.rounding = egui::Rounding::same(7.0);
+                        egui::ComboBox::from_id_salt("dash-filter")
                         .selected_text(RichText::new(cur).size(12.0))
                         .width(148.0)
                         .show_ui(ui, |ui| {
@@ -2102,6 +2122,7 @@ impl FluxApp {
                                 }
                             }
                         });
+                    });
                     ui.add_space(6.0);
                     egui::Frame::none()
                         .fill(pal().card_inner)
@@ -2416,14 +2437,20 @@ impl FluxApp {
                                     cui.style_mut().visuals.widgets.inactive.weak_bg_fill = pal().dd_fill;
                                     cui.style_mut().visuals.widgets.inactive.bg_stroke =
                                         Stroke::new(1.0_f32, pal().dd_stroke);
+                                    cui.style_mut().visuals.widgets.inactive.rounding =
+                                        egui::Rounding::same(7.0);
                                     cui.style_mut().visuals.widgets.hovered.bg_fill = pal().dd_hover;
                                     cui.style_mut().visuals.widgets.hovered.weak_bg_fill = pal().dd_hover;
                                     cui.style_mut().visuals.widgets.hovered.bg_stroke =
                                         Stroke::new(1.0_f32, pal().dd_stroke);
+                                    cui.style_mut().visuals.widgets.hovered.rounding =
+                                        egui::Rounding::same(7.0);
                                     cui.style_mut().visuals.widgets.open.bg_fill = pal().dd_fill;
                                     cui.style_mut().visuals.widgets.open.weak_bg_fill = pal().dd_fill;
                                     cui.style_mut().visuals.widgets.open.bg_stroke =
                                         Stroke::new(1.0_f32, pal().dd_stroke);
+                                    cui.style_mut().visuals.widgets.open.rounding =
+                                        egui::Rounding::same(7.0);
                                     egui::ComboBox::from_id_salt(format!(
                                         "dash-lim-{key}-{is_down}"
                                     ))
@@ -2526,6 +2553,7 @@ impl FluxApp {
                                 let mut open_quick = false;
                                 let mut toggle_block = false;
                                 let kresp = kui.menu_button("", |ui| {
+                                        menu_item_style(ui);
                                         ui.set_min_width(190.0);
                                         if ui.button("Set limit...").clicked() {
                                             open_quick = true;
@@ -3112,7 +3140,9 @@ impl FluxApp {
                         );
                         // The limit pill in the on-tile
                         // capsule degree (fuller fill, softer
-                        // line, moderate 9px corners),
+                        // line, tighter 6px corners — 9px
+                        // read too round, the user's call
+                        // 2026-11-23),
                         // brightening a touch under the
                         // pointer since it is clickable.
                         let pill_hover = ui
@@ -3120,10 +3150,10 @@ impl FluxApp {
                             .is_some_and(|hp| pill.contains(hp));
                         p.rect_filled(
                             pill,
-                            9.0,
+                            6.0,
                             if pill_hover { cap_hover_row() } else { cap_fill_row() },
                         );
-                        p.rect_stroke(pill, 9.0, Stroke::new(1.0_f32, cap_stroke_row()));
+                        p.rect_stroke(pill, 6.0, Stroke::new(1.0_f32, cap_stroke_row()));
                         let d_arrow = p.text(
                             pill.left_center() + egui::vec2(10.0, 0.0),
                             egui::Align2::LEFT_CENTER,
@@ -4057,6 +4087,25 @@ fn queue_firewall(
 /// Right-click menu for an application row (table and Top
 /// Applications alike), NetLimiter-style: jump to the file in
 /// Explorer, open its Properties sheet, copy its path, block it.
+/// Inside a popup menu the items read as plain rows,
+/// not capsules: the theme's per-widget capsule fill
+/// and line are stripped and only a hover highlight
+/// remains (the user's call, 2026-11-23 — the menu
+/// "was not styled right").
+fn menu_item_style(ui: &mut egui::Ui) {
+    let v = &mut ui.style_mut().visuals;
+    for w in [&mut v.widgets.inactive, &mut v.widgets.active] {
+        w.bg_fill = Color32::TRANSPARENT;
+        w.weak_bg_fill = Color32::TRANSPARENT;
+        w.bg_stroke = Stroke::NONE;
+        w.rounding = egui::Rounding::same(6.0);
+    }
+    v.widgets.hovered.bg_fill = cap_hover();
+    v.widgets.hovered.weak_bg_fill = cap_hover();
+    v.widgets.hovered.bg_stroke = Stroke::NONE;
+    v.widgets.hovered.rounding = egui::Rounding::same(6.0);
+}
+
 fn app_context_menu(
     resp: &egui::Response,
     app: &AppTraffic,
@@ -4074,6 +4123,7 @@ fn app_context_menu(
     let blocked = rule.blocked;
     let exe = app.exe_path.clone();
     resp.context_menu(|ui| {
+        menu_item_style(ui);
         ui.set_min_width(190.0);
         if ui.button("Set limit...").clicked() {
             *quick = Some(QuickLimit::from_rule(&rule));

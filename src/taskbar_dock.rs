@@ -916,8 +916,8 @@ unsafe fn paint(hwnd: HWND) {
         let _ = SetTextColor(hdc, fg);
         let _ = TextOutW(hdc, 6, y, &wtext[..wtext.len().saturating_sub(1)]);
     };
-    line(&format!("\u{2193} {down}"), ty(0));
-    line(&format!("\u{2191} {up}"), ty(1));
+    line(&format!("\u{2193} {down}"), ty(1));
+    line(&format!("\u{2191} {up}"), ty(0));
     let _ = SelectObject(hdc, old_font);
     let _ = DeleteObject(font);
     let _ = EndPaint(hwnd, &ps);
