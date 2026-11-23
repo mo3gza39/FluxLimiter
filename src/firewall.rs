@@ -39,6 +39,27 @@ fn legacy_rule_name(exe_path: &str, dir: &str) -> String {
 /// executable. On success returns the executable path the rules
 /// point at, verified by reading the rules back.
 pub fn set_blocked(exe_path: &str, blocked: bool) -> Result<String, String> {
+    // The path is interpolated into an elevated cmd.exe
+    // command line (see run_netsh). cmd metacharacters or a
+    // quote in it could break out of the program="..."
+    // quoting and run arbitrary commands as Administrator,
+    // so refuse them outright: a real executable path never
+    // contains them (a quote is illegal in Windows file
+    // names, and & | % ^ < > do not appear in install
+    // paths) — the realistic source is a hand-edited
+    // rules.json entry.
+    if exe_path
+        .chars()
+        .any(|c| matches!(c, '"' | '&' | '|' | '%' | '^' | '<' | '>') || c.is_control())
+    {
+        return Err(format!(
+            "refused: this path contains characters that cannot be used safely: {exe_path}"
+        ));
+    }
+    // Serialize applies: rapid toggles from several rows
+    // must not interleave their netsh runs and read-backs.
+    static FW_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = FW_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     #[cfg(windows)]
     {
         // Clean up rules left by the first builds' name scheme,
@@ -129,7 +150,19 @@ fn inspect_rule(name: &str, exe_path: &str) -> (bool, bool) {
     match output {
         Ok(out) if out.status.success() => {
             let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
-            (true, text.contains(&exe_path.to_lowercase()))
+            // Compare the `Program:` line's value exactly —
+            // a whole-output substring match can be
+            // satisfied by the path appearing anywhere else
+            // in the dump and report a block that is not
+            // really in place.
+            let want = exe_path.to_lowercase();
+            let program_ok = text.lines().any(|line| {
+                line.trim()
+                    .strip_prefix("program:")
+                    .map(|value| value.trim() == want)
+                    .unwrap_or(false)
+            });
+            (true, program_ok)
         }
         _ => (false, false),
     }
@@ -152,7 +185,17 @@ fn run_netsh(params: &str, ignore_exit: bool) -> Result<(), String> {
     };
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
-    let out_file = std::env::temp_dir().join("fluxlimiter-netsh.txt");
+    // A unique output file per invocation: the old fixed
+    // name let a stale file from a crashed run (or any
+    // overlap the FW_LOCK does not cover) feed one
+    // operation's netsh words into another's result.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let out_file = std::env::temp_dir().join(format!(
+        "fluxlimiter-netsh-{}-{}.txt",
+        std::process::id(),
+        seq
+    ));
     let _ = std::fs::remove_file(&out_file);
     let command = format!(
         "/c netsh {params} > \"{}\" 2>&1",
@@ -212,5 +255,6 @@ fn run_netsh(params: &str, ignore_exit: bool) -> Result<(), String> {
     unsafe {
         let _ = CloseHandle(process);
     }
+    let _ = std::fs::remove_file(&out_file);
     result
 }

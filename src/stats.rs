@@ -42,10 +42,14 @@ struct DailyFile {
 pub struct StatsStore {
     path: PathBuf,
     file: DailyFile,
+    /// Set when new deltas were folded in since the last
+    /// flush, so the per-second poll only pays the disk
+    /// write when something actually changed.
+    dirty: bool,
 }
 
 #[cfg(windows)]
-fn today_string() -> String {
+pub(crate) fn today_string() -> String {
     // Days are LOCAL calendar days: ask the OS for its local date so
     // day/month rollovers follow the user's timezone, not UTC.
     use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -54,7 +58,7 @@ fn today_string() -> String {
 }
 
 #[cfg(not(windows))]
-fn today_string() -> String {
+pub(crate) fn today_string() -> String {
     // Non-Windows fallback (library tests on other hosts): UTC date.
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -108,11 +112,21 @@ impl StatsStore {
     }
 
     pub fn load(path: PathBuf) -> Self {
-        let file = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
-        Self { path, file }
+        // A file that does not parse is quarantined, not
+        // silently replaced: the next flush would otherwise
+        // overwrite the user's whole history without a trace
+        // (the rules store has done it this way all along).
+        let mut file = DailyFile::default();
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            match serde_json::from_str(&text) {
+                Ok(parsed) => file = parsed,
+                Err(_) => {
+                    let bad = path.with_extension("json.corrupt");
+                    let _ = std::fs::rename(&path, bad);
+                }
+            }
+        }
+        Self { path, file, dirty: false }
     }
 
     pub fn add(&mut self, received_delta: u64, sent_delta: u64) {
@@ -127,15 +141,20 @@ impl StatsStore {
             date: date.to_string(),
             ..Default::default()
         });
-        day.received += received_delta;
-        day.sent += sent_delta;
+        day.received = day.received.saturating_add(received_delta);
+        day.sent = day.sent.saturating_add(sent_delta);
+        self.dirty = true;
     }
 
-    pub fn flush(&self) {
+    pub fn flush(&mut self) {
+        if !self.dirty {
+            return;
+        }
         let tmp = self.path.with_extension("json.tmp");
         if let Ok(text) = serde_json::to_string_pretty(&self.file) {
             if std::fs::write(&tmp, text).is_ok() {
                 let _ = std::fs::rename(&tmp, &self.path);
+                self.dirty = false;
             }
         }
     }
@@ -165,8 +184,9 @@ impl StatsStore {
         if !name.is_empty() {
             entry.name = name.to_string();
         }
-        entry.received += received_delta;
-        entry.sent += sent_delta;
+        entry.received = entry.received.saturating_add(received_delta);
+        entry.sent = entry.sent.saturating_add(sent_delta);
+        self.dirty = true;
     }
 
     /// A day's per-app usage, biggest total first:
@@ -182,7 +202,7 @@ impl StatsStore {
                     .collect()
             })
             .unwrap_or_default();
-        v.sort_by(|a, b| (b.2 + b.3).cmp(&(a.2 + a.3)));
+        v.sort_by(|a, b| b.2.saturating_add(b.3).cmp(&a.2.saturating_add(a.3)));
         v
     }
 
@@ -215,15 +235,15 @@ impl StatsStore {
                 if e.0.is_empty() && !u.name.is_empty() {
                     e.0 = u.name.clone();
                 }
-                e.1 += u.received;
-                e.2 += u.sent;
+                e.1 = e.1.saturating_add(u.received);
+                e.2 = e.2.saturating_add(u.sent);
             }
         }
         let mut v: Vec<(String, String, u64, u64)> = acc
             .into_iter()
             .map(|(p, (n, r, s))| (p, n, r, s))
             .collect();
-        v.sort_by(|a, b| (b.2 + b.3).cmp(&(a.2 + a.3)));
+        v.sort_by(|a, b| b.2.saturating_add(b.3).cmp(&a.2.saturating_add(a.3)));
         v
     }
 
@@ -260,9 +280,21 @@ impl StatsStore {
         let (mut r, mut s) = (0u64, 0u64);
         for (date, d) in &self.file.days {
             if date.starts_with(yyyy_mm) {
-                r += d.received;
-                s += d.sent;
+                r = r.saturating_add(d.received);
+                s = s.saturating_add(d.sent);
             }
+        }
+        (r, s)
+    }
+
+    /// Sum over every recorded day — the "All recorded"
+    /// total, without materialising thousands of date
+    /// strings the way a `last_days(3650)` scan did.
+    pub fn total_all(&self) -> (u64, u64) {
+        let (mut r, mut s) = (0u64, 0u64);
+        for d in self.file.days.values() {
+            r = r.saturating_add(d.received);
+            s = s.saturating_add(d.sent);
         }
         (r, s)
     }
@@ -273,16 +305,16 @@ impl StatsStore {
     }
 
     /// The last `n` days ending today, oldest first: (date, received, sent).
+    /// Anchored on the LOCAL calendar day like everything
+    /// else in this store — deriving "today" from the UTC
+    /// clock here shifted every chart window by a day
+    /// whenever the local date differed from UTC.
     pub fn last_days(&self, n: usize) -> Vec<(String, u64, u64)> {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let today_days = (secs / 86_400) as i64;
+        let today = today_string();
         (0..n)
             .rev()
             .map(|i| {
-                let date = civil_from_days(today_days - i as i64);
+                let date = date_shift(&today, -(i as i64));
                 let (r, s) = self.day(&date);
                 (date, r, s)
             })

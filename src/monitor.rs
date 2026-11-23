@@ -74,8 +74,27 @@ pub struct NetworkMonitor {
     pub up_history: Vec<f64>,
     #[cfg(windows)]
     etw: Option<crate::etw::EtwEngine>,
-    /// pid -> exe path cache for ETW attribution.
-    pid_paths: HashMap<u32, String>,
+    /// pid -> (exe path, creation time) cache for ETW
+    /// attribution. The creation time guards against PID
+    /// reuse: when a recycled PID belongs to a different
+    /// process, the cached path is re-resolved and the
+    /// engine total accumulated under that PID so far is
+    /// moved into `pid_offsets`, so the old process's bytes
+    /// are never credited to the new one.
+    pid_paths: HashMap<u32, (String, u64)>,
+    /// pid -> engine totals at the moment its identity
+    /// last changed; subtracted before aggregation.
+    pid_offsets: HashMap<u32, (u64, u64)>,
+    /// The local calendar day the seed/baseline belong
+    /// to. When a poll finds a new day, the seed (which
+    /// holds the old day's stored totals) is dropped and
+    /// the per-path session totals are baselined, so the
+    /// live table shows the new day only — matching what
+    /// the persistent store reports after midnight.
+    current_day: String,
+    /// Per-path cumulative engine totals at the last
+    /// midnight rollover; display subtracts them.
+    day_baseline: HashMap<String, (u64, u64)>,
     /// lowercased exe path -> cumulative (down, up) at the
     /// previous poll, for per-app rate computation.
     prev_path_totals: HashMap<String, (u64, u64)>,
@@ -158,6 +177,9 @@ impl NetworkMonitor {
             #[cfg(windows)]
             etw: Some(crate::etw::EtwEngine::start()),
             pid_paths: HashMap::new(),
+            pid_offsets: HashMap::new(),
+            current_day: crate::stats::today_string(),
+            day_baseline: HashMap::new(),
             prev_path_totals: HashMap::new(),
             seen_apps: Vec::new(),
             seen_index: HashMap::new(),
@@ -173,6 +195,23 @@ impl NetworkMonitor {
         self.last_recv = recv;
         self.last_sent = sent;
         self.last_time = Instant::now();
+
+        // Midnight rollover: the seed holds the OLD day's
+        // stored totals, so keeping it (or the raw session
+        // totals) past midnight would show yesterday inside
+        // today. Baseline the session totals, drop the seed,
+        // and zero the session rows; the store itself keys
+        // new deltas to the new day on its own.
+        let today = crate::stats::today_string();
+        if today != self.current_day {
+            self.current_day = today;
+            self.day_baseline = self.prev_path_totals.clone();
+            self.seed.clear();
+            for row in &mut self.seen_apps {
+                row.down_bytes = 0;
+                row.up_bytes = 0;
+            }
+        }
 
         let mut snap = Snapshot {
             down_bps: d_recv as f64 / dt,
@@ -212,6 +251,21 @@ impl NetworkMonitor {
             snap.etw_error = Some(code);
         }
         if !snap.etw_active {
+            // No live measurement, but the day's stored
+            // totals are still real: show them (the merge
+            // below would otherwise overwrite the seeded
+            // session rows with the zeros these rows carry).
+            // The empty key belongs to the System row only.
+            for app in &mut snap.apps {
+                if app.exe_path.is_empty() && app.name != "System" {
+                    continue;
+                }
+                let key = app.exe_path.to_ascii_lowercase();
+                if let Some(&(sd, su)) = self.seed.get(&key) {
+                    app.down_bytes = sd;
+                    app.up_bytes = su;
+                }
+            }
             return;
         }
         // Aggregate per exe path (lowercased key). PIDs 0/4
@@ -221,27 +275,65 @@ impl NetworkMonitor {
         for (pid, (down, up)) in etw.totals() {
             let path = if pid <= 4 {
                 String::new()
-            } else if let Some(p) = self.pid_paths.get(&pid) {
-                p.clone()
             } else {
-                let p = crate::win_tables::pid_path(pid);
-                self.pid_paths.insert(pid, p.clone());
-                p
+                let created = crate::win_tables::pid_creation(pid);
+                let cached = self.pid_paths.get(&pid);
+                let cache_hit = matches!(
+                    cached,
+                    Some((_, c)) if *c != 0 && created != 0 && *c == created
+                );
+                if cache_hit {
+                    cached.map(|(p, _)| p.clone()).unwrap_or_default()
+                } else {
+                    // First sight, a dead cache entry, or a
+                    // recycled PID: when the creation time
+                    // proves the PID changed hands, the
+                    // engine total so far belongs to the old
+                    // process — offset it away so the new
+                    // process starts from its own zero.
+                    if let Some((_, old_created)) = cached {
+                        if created != 0 && *old_created != 0 && created != *old_created {
+                            self.pid_offsets.insert(pid, (down, up));
+                        }
+                    }
+                    let p = crate::win_tables::pid_path(pid);
+                    if p.is_empty() {
+                        // Never cache a failure: the process
+                        // may only be briefly unqueryable,
+                        // and a cached "" would merge its
+                        // bytes into System for the whole
+                        // session.
+                        self.pid_paths.remove(&pid);
+                    } else {
+                        self.pid_paths.insert(pid, (p.clone(), created));
+                    }
+                    p
+                }
             };
+            let (od, ou) = self.pid_offsets.get(&pid).copied().unwrap_or((0, 0));
             let entry = per_path.entry(path.to_ascii_lowercase()).or_insert((0, 0));
-            entry.0 += down;
-            entry.1 += up;
+            entry.0 += down.saturating_sub(od);
+            entry.1 += up.saturating_sub(ou);
         }
         for app in &mut snap.apps {
             let key = app.exe_path.to_ascii_lowercase();
+            // A path-less row that is not the System row has
+            // no honest claim on the empty key's totals —
+            // copying them here duplicated the whole System
+            // total onto unrelated protected processes.
+            if key.is_empty() && app.name != "System" {
+                continue;
+            }
             // Displayed totals are the whole day's: the
             // stored seed plus this session's engine total
-            // (or the seed alone for an app that has a stored
-            // total but no traffic yet this session).
+            // since the day baseline (or the seed alone for
+            // an app that has a stored total but no traffic
+            // yet this session).
             let (sd, su) = self.seed.get(&key).copied().unwrap_or((0, 0));
+            let (bd, bu) = self.day_baseline.get(&key).copied().unwrap_or((0, 0));
             if let Some(&(down, up)) = per_path.get(&key) {
-                app.down_bytes = sd + down;
-                app.up_bytes = su + up;
+                app.down_bytes = sd + down.saturating_sub(bd);
+                app.up_bytes = su + up.saturating_sub(bu);
                 if let Some(&(prev_down, prev_up)) = self.prev_path_totals.get(&key) {
                     app.down_rate = (down.saturating_sub(prev_down) as f64 / dt).max(0.0);
                     app.up_rate = (up.saturating_sub(prev_up) as f64 / dt).max(0.0);
@@ -249,6 +341,30 @@ impl NetworkMonitor {
             } else if sd > 0 || su > 0 {
                 app.down_bytes = sd;
                 app.up_bytes = su;
+            }
+        }
+        // Session rows for apps with no connections at this
+        // poll (between connections, or already exited) are
+        // not in `snap.apps`, so the loop above never reaches
+        // them — refresh their stored totals from the same
+        // per-path figures, or an app's final bytes would
+        // never render in the table even though the engine
+        // measured them (they do reach the persistent store
+        // via `app_deltas` below either way).
+        for row in &mut self.seen_apps {
+            let key = if row.exe_path.is_empty() {
+                if row.name != "System" {
+                    continue;
+                }
+                String::new()
+            } else {
+                row.exe_path.to_ascii_lowercase()
+            };
+            if let Some(&(down, up)) = per_path.get(&key) {
+                let (sd, su) = self.seed.get(&key).copied().unwrap_or((0, 0));
+                let (bd, bu) = self.day_baseline.get(&key).copied().unwrap_or((0, 0));
+                row.down_bytes = sd + down.saturating_sub(bd);
+                row.up_bytes = su + up.saturating_sub(bu);
             }
         }
         // The deltas this poll adds, for the persistent

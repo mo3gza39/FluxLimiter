@@ -36,7 +36,7 @@ pub fn format_speed(bytes_per_sec: f64, bits: bool) -> String {
         format!("{v:.1} {}", U[i])
     } else {
         let kb = bytes_per_sec.max(0.0) / 1024.0;
-        if kb < 1000.0 {
+        if kb < 1024.0 {
             format!("{kb:.1} KB/s")
         } else {
             format!("{:.2} MB/s", kb / 1024.0)
@@ -46,6 +46,15 @@ pub fn format_speed(bytes_per_sec: f64, bits: bool) -> String {
 
 /// Parse a limit preset label. Limits are entered in KB/s (binary),
 /// matching the previous project: `None` means unlimited.
+///
+/// Bit rates are recognised BEFORE the byte units on
+/// purpose: "2 Mbps" contains "mb", and checking "mb"
+/// first read it as 2 MB/s (2048 KB/s) — sixteen times the
+/// limit the user typed. Mbps/Kbps are decimal, as ISPs
+/// quote them, and convert through bytes (8 bits = 1
+/// byte). A value that rounds to 0 is rejected, like the
+/// service does: a zero limit is not a limit, and storing
+/// one would read as a total block that does not exist.
 pub fn parse_limit_kbps(text: &str) -> Option<u32> {
     let t = text.trim();
     if t.eq_ignore_ascii_case("unlimited") || t == "—" || t == "-" || t.is_empty() {
@@ -54,14 +63,30 @@ pub fn parse_limit_kbps(text: &str) -> Option<u32> {
     let num: String = t.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
     let v: f64 = num.parse().ok()?;
     let lower = t.to_ascii_lowercase();
-    let kbps = if lower.contains("mb") {
+    let kbps = if lower.contains("bps") || lower.contains("bit") {
+        let bits = if lower.contains('g') {
+            v * 1_000_000_000.0
+        } else if lower.contains('m') {
+            v * 1_000_000.0
+        } else if lower.contains('k') {
+            v * 1_000.0
+        } else {
+            v
+        };
+        bits / 8.0 / 1024.0
+    } else if lower.contains("mb") {
         v * 1024.0
     } else if lower.contains("gb") {
         v * 1024.0 * 1024.0
     } else {
         v // KB/s by default
     };
-    Some(kbps.round() as u32)
+    let rounded = kbps.round();
+    if !rounded.is_finite() || rounded < 1.0 {
+        None
+    } else {
+        Some(rounded as u32)
+    }
 }
 
 pub const LIMIT_PRESETS_KBPS: [&str; 9] = [

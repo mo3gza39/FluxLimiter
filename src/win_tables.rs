@@ -100,7 +100,10 @@ pub fn pid_path(pid: u32) -> String {
             Ok(h) => h,
             Err(_) => return String::new(),
         };
-        let mut buf = [0u16; 260];
+        // 1024 UTF-16 units: the old 260 (MAX_PATH) silently
+        // failed every longer install path, merging those
+        // processes' bytes into the System row.
+        let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
         let result = QueryFullProcessImageNameW(
             handle,
@@ -112,6 +115,34 @@ pub fn pid_path(pid: u32) -> String {
         match result {
             Ok(()) => String::from_utf16_lossy(&buf[..len as usize]),
             Err(_) => String::new(),
+        }
+    }
+}
+
+/// A process's creation time as a single u64 (the raw
+/// FILETIME pair combined), or 0 when it cannot be read.
+/// Used as a PID-reuse guard: Windows recycles PIDs, and a
+/// creation time is what tells "the same process as last
+/// poll" apart from "a new process wearing a recycled PID".
+pub fn pid_creation(pid: u32) -> u64 {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let handle = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(h) => h,
+            Err(_) => return 0,
+        };
+        let mut creation = FILETIME::default();
+        let mut exit = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        let result = GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user);
+        let _ = windows::Win32::Foundation::CloseHandle(handle);
+        match result {
+            Ok(()) => ((creation.dwHighDateTime as u64) << 32) | creation.dwLowDateTime as u64,
+            Err(_) => 0,
         }
     }
 }

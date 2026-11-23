@@ -96,6 +96,12 @@ impl RulesStore {
         self.save();
     }
 
+    /// Number of stored rules — the sidebar badge used to
+    /// clone the whole rule set every frame just to count it.
+    pub fn len(&self) -> usize {
+        self.rules.len()
+    }
+
     pub fn all(&self) -> Vec<Rule> {
         self.rules.values().cloned().collect()
     }

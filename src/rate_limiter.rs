@@ -35,7 +35,14 @@ pub struct SharedRateLimiter {
 }
 
 pub fn direction_key(scope: &str, download: bool) -> String {
-    format!("{}:{}", if download { "down" } else { "up" }, scope.trim())
+    // Lowercased like every other rule key in the app, so
+    // "C:\Apps\X.exe" and "c:\apps\x.exe" address one bucket
+    // instead of silently splitting the shared limit in two.
+    format!(
+        "{}:{}",
+        if download { "down" } else { "up" },
+        scope.trim().to_ascii_lowercase()
+    )
 }
 
 impl SharedRateLimiter {

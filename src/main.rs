@@ -20,6 +20,7 @@ use fluxlimiter::format::{format_bytes, format_speed, limit_label, parse_limit_k
 use fluxlimiter::monitor::{AppTraffic, NetworkMonitor, Snapshot};
 use fluxlimiter::rules::{Rule, RulesStore};
 use fluxlimiter::stats::StatsStore;
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -680,8 +681,19 @@ struct FluxApp {
     use_bits: bool,
     bits_saved: bool,
     show_strip: bool,
+    strip_saved: bool,
     light_mode: bool,
+    light_saved: bool,
     theme_dirty: bool,
+    /// The (use_bits, light_mode, show_strip) tuple the
+    /// taskbar dock was last synced with — the dock is only
+    /// re-synced on a poll or when one of these changes,
+    /// not on every frame.
+    dock_state: (bool, bool, bool),
+    /// The data directory, resolved once at startup (the
+    /// Settings page used to re-run its create_dir_all on
+    /// every frame just to print the path).
+    data_dir: std::path::PathBuf,
     search: String,
     /// Apps-table sorting: the clicked header's column and
     /// direction (None = the monitor's natural order).
@@ -744,6 +756,7 @@ struct FluxApp {
 
 impl Default for FluxApp {
     fn default() -> Self {
+        let settings = load_settings();
         let stats = StatsStore::load_default();
         let mut monitor = NetworkMonitor::new();
         // Step 4: the table's per-app totals start from
@@ -766,11 +779,15 @@ impl Default for FluxApp {
             rules: RulesStore::load_default(),
             snap,
             last_poll: Instant::now(),
-            use_bits: load_use_bits(),
-            bits_saved: load_use_bits(),
-            show_strip: true,
-            light_mode: load_light_mode(),
+            use_bits: settings.use_bits,
+            bits_saved: settings.use_bits,
+            show_strip: settings.show_strip,
+            strip_saved: settings.show_strip,
+            light_mode: settings.light_mode,
+            light_saved: settings.light_mode,
             theme_dirty: true,
+            dock_state: (settings.use_bits, settings.light_mode, settings.show_strip),
+            data_dir: fluxlimiter::rules::user_data_dir(),
             search: String::new(),
             sort_col: None,
             sort_asc: false,
@@ -791,7 +808,7 @@ impl Default for FluxApp {
             icon_cache: std::collections::HashMap::new(),
             version_cache: std::collections::HashMap::new(),
             selected_app: None,
-            notice_dismissed: load_notice_dismissed(),
+            notice_dismissed: settings.notice_dismissed,
             dash_search: String::new(),
             dash_filter: 0,
             net_info: Arc::new(Mutex::new(None)),
@@ -1018,42 +1035,61 @@ fn paint_shield(p: &egui::Painter, rect: egui::Rect, blocked: bool, hovered: boo
     p.add(egui::Shape::closed_line(pts, Stroke::new(1.4_f32, color)));
 }
 
-/// The small settings file (alongside the rules): whether
-/// the floating enforcement notice was dismissed, and
-/// whether light mode is on. Read with plain substring
-/// checks, written whole — two keys do not need a parser.
-fn load_notice_dismissed() -> bool {
-    let path = fluxlimiter::rules::user_data_dir().join("settings.json");
-    std::fs::read_to_string(path)
-        .map(|s| s.contains("\"notice_dismissed\": true") || s.contains("\"notice_dismissed\":true"))
-        .unwrap_or(false)
+/// The small settings file (alongside the rules). Parsed
+/// properly with serde since v0.3.7 — the old substring
+/// checks and whole-file rewrite could neither quarantine
+/// a corrupt file nor grow a new key safely. Defaults:
+/// bits are the speed unit (the user's call in v0.2.7 —
+/// NetLimiter migrants expect bits), so only an explicit
+/// saved `"use_bits": false` turns byte units back on; the
+/// taskbar strip starts visible.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    notice_dismissed: bool,
+    light_mode: bool,
+    use_bits: bool,
+    show_strip: bool,
 }
 
-fn load_light_mode() -> bool {
-    let path = fluxlimiter::rules::user_data_dir().join("settings.json");
-    std::fs::read_to_string(path)
-        .map(|s| s.contains("\"light_mode\": true") || s.contains("\"light_mode\":true"))
-        .unwrap_or(false)
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            notice_dismissed: false,
+            light_mode: false,
+            use_bits: true,
+            show_strip: true,
+        }
+    }
 }
 
-fn save_settings(notice_dismissed: bool, light_mode: bool, use_bits: bool) {
+fn load_settings() -> Settings {
+    let path = fluxlimiter::rules::user_data_dir().join("settings.json");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(settings) => settings,
+            Err(_) => {
+                // Quarantine instead of silently resetting
+                // every preference on the next save.
+                let bad = path.with_extension("json.corrupt");
+                let _ = std::fs::rename(&path, bad);
+                Settings::default()
+            }
+        },
+        Err(_) => Settings::default(),
+    }
+}
+
+fn save_settings(settings: &Settings) {
     let dir = fluxlimiter::rules::user_data_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(
-        dir.join("settings.json"),
-        format!("{{\n  \"notice_dismissed\": {notice_dismissed},\n  \"light_mode\": {light_mode},\n  \"use_bits\": {use_bits}\n}}\n"),
-    );
-}
-
-/// Speeds display unit. Since v0.2.7 the default is bits (the
-/// user's call on review point 5 — NetLimiter migrants expect
-/// bits), so only an explicit saved "use_bits": false turns
-/// byte units back on.
-fn load_use_bits() -> bool {
-    let path = fluxlimiter::rules::user_data_dir().join("settings.json");
-    std::fs::read_to_string(path)
-        .map(|s| !(s.contains("\"use_bits\": false") || s.contains("\"use_bits\":false")))
-        .unwrap_or(true)
+    let path = dir.join("settings.json");
+    let tmp = path.with_extension("json.tmp");
+    if let Ok(text) = serde_json::to_string_pretty(settings) {
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
 }
 
 /// Display name for a per-app store key (a lowercased exe
@@ -1078,7 +1114,9 @@ fn app_category(app: &AppTraffic) -> &'static str {
     if app.exe_path.is_empty() {
         return "System";
     }
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    static ROOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let root = ROOT
+        .get_or_init(|| std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string()));
     let p = app.exe_path.replace('/', "\\").to_lowercase();
     let r = root.replace('/', "\\").to_lowercase();
     if p.starts_with(&r) {
@@ -1147,24 +1185,41 @@ impl FluxApp {
         }
     }
 
-    fn poll_if_due(&mut self) {
-        if self.last_poll.elapsed() >= Duration::from_secs(1) {
-            self.snap = self.monitor.poll();
-            self.stats.add(self.snap.down_delta, self.snap.up_delta);
-            // Step 4: fold this poll's measured per-app
-            // deltas into the persistent daily store, so
-            // per-app totals survive restarts.
-            for (key, dd, du) in &self.snap.app_deltas {
-                let name = app_name_for_key(&self.snap.apps, key);
-                self.stats.add_app(key, &name, *dd, *du);
-            }
-            self.stats.flush();
-            self.history.push((self.snap.down_bps as f32, self.snap.up_bps as f32));
-            if self.history.len() > HISTORY_LEN {
-                self.history.remove(0);
-            }
-            self.last_poll = Instant::now();
+    /// Persist the current preferences (called by the
+    /// change watchers in `update`, never at startup —
+    /// merely launching the app must not rewrite the file).
+    fn persist_settings(&self) {
+        save_settings(&Settings {
+            notice_dismissed: self.notice_dismissed,
+            light_mode: self.light_mode,
+            use_bits: self.use_bits,
+            show_strip: self.show_strip,
+        });
+    }
+
+    /// Poll the monitor if a second has passed; returns
+    /// whether a poll happened (the dock sync keys off it).
+    fn poll_if_due(&mut self) -> bool {
+        if self.last_poll.elapsed() < Duration::from_secs(1) {
+            return false;
         }
+        self.snap = self.monitor.poll();
+        self.stats.add(self.snap.down_delta, self.snap.up_delta);
+        // Step 4: fold this poll's measured per-app
+        // deltas into the persistent daily store, so
+        // per-app totals survive restarts.
+        for (key, dd, du) in &self.snap.app_deltas {
+            let name = app_name_for_key(&self.snap.apps, key);
+            self.stats.add_app(key, &name, *dd, *du);
+        }
+        // Writes only when new deltas actually landed.
+        self.stats.flush();
+        self.history.push((self.snap.down_bps as f32, self.snap.up_bps as f32));
+        if self.history.len() > HISTORY_LEN {
+            self.history.remove(0);
+        }
+        self.last_poll = Instant::now();
+        true
     }
 
     fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) {
@@ -1462,13 +1517,13 @@ impl FluxApp {
         let peak = entries
             .iter()
             .take(limit)
-            .map(|t| t.2 + t.3)
+            .map(|t| t.2.saturating_add(t.3))
             .max()
             .unwrap_or(1)
             .max(1);
         for entry in entries.iter().take(limit) {
             let (path, name, down, up) = (&entry.0, &entry.1, &entry.2, &entry.3);
-            let total = down + up;
+            let total = down.saturating_add(*up);
             // A stand-in row so the icon, the click
             // and the context menu behave exactly
             // like the live table's rows. The System
@@ -2265,8 +2320,8 @@ impl FluxApp {
                 label(x_down, "Download \u{2193}");
                 label(x_up, "Upload \u{2191}");
                 label(x_total, "Total");
-                label(x_lim_d, "Limit Download");
-                label(x_lim_u, "Limit Upload");
+                label(x_lim_d, "Limit Download (saved)");
+                label(x_lim_u, "Limit Upload (saved)");
                 label(x_action, "Action");
                 p.line_segment(
                     [
@@ -2385,26 +2440,45 @@ impl FluxApp {
                                 egui::FontId::proportional(12.0),
                                 if active { pal().text } else { pal().muted },
                             );
-                            // rates + total
+                            // rates + total — while the
+                            // measurement engine is off,
+                            // a rate cell shows "—" rather
+                            // than a flat zero that reads
+                            // as measured (the totals keep
+                            // showing the day's stored
+                            // figures, which are real).
                             let cell = egui::FontId::proportional(12.5);
+                            let dash = "\u{2014}".to_string();
                             p.text(
                                 egui::pos2(rect.min.x + x_down, cy),
                                 egui::Align2::LEFT_CENTER,
-                                format_speed(app.down_rate, self.use_bits),
+                                if self.snap.etw_active {
+                                    format_speed(app.down_rate, self.use_bits)
+                                } else {
+                                    dash.clone()
+                                },
                                 cell.clone(),
                                 if app.down_rate > 0.0 { GREEN } else { pal().muted },
                             );
                             p.text(
                                 egui::pos2(rect.min.x + x_up, cy),
                                 egui::Align2::LEFT_CENTER,
-                                format_speed(app.up_rate, self.use_bits),
+                                if self.snap.etw_active {
+                                    format_speed(app.up_rate, self.use_bits)
+                                } else {
+                                    dash.clone()
+                                },
                                 cell.clone(),
                                 if app.up_rate > 0.0 { BLUE } else { pal().muted },
                             );
                             p.text(
                                 egui::pos2(rect.min.x + x_total, cy),
                                 egui::Align2::LEFT_CENTER,
-                                format_bytes(app.down_bytes + app.up_bytes),
+                                if !self.snap.etw_active && app.down_bytes + app.up_bytes == 0 {
+                                    dash
+                                } else {
+                                    format_bytes(app.down_bytes.saturating_add(app.up_bytes))
+                                },
                                 cell.clone(),
                                 pal().nav_text,
                             );
@@ -3728,6 +3802,11 @@ impl FluxApp {
                         .color(pal().muted)
                         .size(10.5),
                 );
+                ui.label(
+                    RichText::new("Limits are saved only — not enforced yet.")
+                        .color(warn_text())
+                        .size(10.5),
+                );
                 ui.add_space(6.0);
                 Self::toggle_row(ui, "Block internet", &mut q.blocked);
                 ui.add_space(8.0);
@@ -3735,7 +3814,7 @@ impl FluxApp {
                     if ui
                         .add_sized(
                             [86.0, 24.0],
-                            egui::Button::new(RichText::new("Apply").color(Color32::WHITE)).fill(BLUE),
+                            egui::Button::new(RichText::new("Save").color(Color32::WHITE)).fill(BLUE),
                         )
                         .clicked()
                     {
@@ -3802,7 +3881,7 @@ impl FluxApp {
                     if rule.blocked {
                         ui.add_sized([70.0, 20.0], egui::Label::new(RichText::new("Blocked").color(RED)));
                     } else if rule.has_limit() {
-                        ui.add_sized([70.0, 20.0], egui::Label::new(RichText::new("Limited").color(AMBER)));
+                        ui.add_sized([70.0, 20.0], egui::Label::new(RichText::new("Saved only").color(AMBER)));
                     } else {
                         ui.add_sized([70.0, 20.0], egui::Label::new("-"));
                     }
@@ -3829,10 +3908,20 @@ impl FluxApp {
             queue_firewall(&self.fw_result, &self.fw_states, &exe, &name, blocked);
         }
         if let Some(mut rule) = delete {
+            // Deleting a BLOCKED rule must also lift the
+            // block: clearing the flag in the store alone
+            // left the Windows Firewall rules in place,
+            // blocking the app forever with nothing in the
+            // UI able to undo it.
+            let was_blocked = rule.blocked;
+            let (exe, name) = (rule.exe_path.clone(), rule.name.clone());
             rule.limit_down_kbps = None;
             rule.limit_up_kbps = None;
             rule.blocked = false;
             self.rules.set(rule);
+            if was_blocked {
+                queue_firewall(&self.fw_result, &self.fw_states, &exe, &name, false);
+            }
         }
     }
 
@@ -3870,7 +3959,7 @@ impl FluxApp {
             Self::toggle_row_desc(
                 ui,
                 "Show speeds in bits",
-                "Speeds are binary KB/s by default; this switches every speed readout to bits (Kb/s).",
+                "Speeds are shown in bits (Kb/s) by default; turn this off for binary KB/s (1 KB = 1024 bytes).",
                 &mut self.use_bits,
             );
         });
@@ -3881,7 +3970,7 @@ impl FluxApp {
             ui.label(
                 RichText::new(format!(
                     "Rules and usage statistics are stored in {}",
-                    fluxlimiter::rules::user_data_dir().display()
+                    self.data_dir.display()
                 ))
                 .color(pal().muted)
                 .size(12.0),
@@ -3891,9 +3980,7 @@ impl FluxApp {
                 .add_sized([110.0, 26.0], egui::Button::new("Open folder"))
                 .clicked()
             {
-                fluxlimiter::shell_actions::open_folder(
-                    &fluxlimiter::rules::user_data_dir(),
-                );
+                fluxlimiter::shell_actions::open_folder(&self.data_dir);
             }
         });
         ui.add_space(12.0);
@@ -3985,16 +4072,20 @@ impl FluxApp {
     /// Statistics page: totals over recorded history.
     fn statistics_page(&mut self, ui: &mut egui::Ui) {
         self.usage_overview_cards(ui);
-        let all = self.stats.last_days(3650);
-        let total_all: u64 = all.iter().map(|d| d.1 + d.2).sum();
+        let (ad, au) = self.stats.total_all();
+        let total_all: u64 = ad.saturating_add(au);
         let (td, tu) = self.stats.today();
-        let last7: u64 = self.stats.last_days(7).iter().map(|d| d.1 + d.2).sum();
+        let last7: u64 = self
+            .stats
+            .last_days(7)
+            .iter()
+            .fold(0u64, |acc, d| acc.saturating_add(d.1).saturating_add(d.2));
         let (md, mu) = self.stats.current_month();
         ui.columns(4, |cols| {
             for (i, (label, value)) in [
-                ("Today", td + tu),
+                ("Today", td.saturating_add(tu)),
                 ("Last 7 days", last7),
-                ("This month", md + mu),
+                ("This month", md.saturating_add(mu)),
                 ("All recorded", total_all),
             ]
             .iter()
@@ -4010,12 +4101,17 @@ impl FluxApp {
         });
         ui.add_space(12.0);
         let days14 = self.stats.last_days(14);
-        let max_day = days14.iter().map(|d| d.1 + d.2).max().unwrap_or(1).max(1);
+        let max_day = days14
+            .iter()
+            .map(|d| d.1.saturating_add(d.2))
+            .max()
+            .unwrap_or(1)
+            .max(1);
         Self::card(ui, |ui| {
             Self::card_label(ui, "Last 14 days", pal().muted);
             ui.add_space(6.0);
             for (date, down, up) in days14.iter().rev() {
-                let day_total = down + up;
+                let day_total = down.saturating_add(*up);
                 ui.horizontal(|ui| {
                     ui.add_sized([86.0, 18.0], egui::Label::new(date.as_str()));
                     let w = (ui.available_width() - 210.0).max(60.0);
@@ -4167,28 +4263,48 @@ fn app_context_menu(
 impl eframe::App for FluxApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Apply a theme change (or the saved theme at
-        // startup): flip the palette static, hand egui its
-        // matching widget colours, and persist the choice.
+        // startup): flip the palette static and hand egui
+        // its matching widget colours. Applying is not
+        // persisting — the watchers below save only real
+        // changes, so a plain launch no longer rewrites
+        // settings.json.
         if self.theme_dirty {
             LIGHT_MODE.store(
                 self.light_mode,
                 std::sync::atomic::Ordering::Relaxed,
             );
             ctx.set_visuals(theme_visuals(self.light_mode));
-            save_settings(self.notice_dismissed, self.light_mode, self.use_bits);
             self.theme_dirty = false;
         }
-        // Persist the units choice whenever it flips (the
-        // Settings toggle or either strip menu) — bits are
-        // the default since v0.2.7, bytes the opt-out.
+        // Persist a preference whenever it actually flips
+        // (Settings toggles or the strip menus) — bits are
+        // the default since v0.2.7, bytes the opt-out; the
+        // strip's visibility is a preference since v0.3.7.
         if self.use_bits != self.bits_saved {
             self.bits_saved = self.use_bits;
-            save_settings(self.notice_dismissed, self.light_mode, self.use_bits);
+            self.persist_settings();
         }
-        self.poll_if_due();
+        if self.light_mode != self.light_saved {
+            self.light_saved = self.light_mode;
+            self.persist_settings();
+        }
+        if self.show_strip != self.strip_saved {
+            self.strip_saved = self.show_strip;
+            self.persist_settings();
+        }
+        let polled = self.poll_if_due();
         ctx.request_repaint_after(Duration::from_millis(250));
+        // Sync the taskbar dock on a poll (its speed
+        // strings change then) or when a preference it
+        // mirrors flips — not on every frame.
         #[cfg(windows)]
-        self.sync_dock();
+        {
+            let dock_now = (self.use_bits, self.light_mode, self.show_strip);
+            if polled || dock_now != self.dock_state {
+                self.dock_state = dock_now;
+                self.sync_dock();
+            }
+        }
         // Pick up any finished firewall apply for the note line.
         if let Some(note) = self.fw_result.lock().ok().and_then(|mut s| s.take()) {
             self.fw_note = Some(note);
@@ -4234,7 +4350,7 @@ impl eframe::App for FluxApp {
                 });
             if !open {
                 self.notice_dismissed = true;
-                save_settings(self.notice_dismissed, self.light_mode, self.use_bits);
+                self.persist_settings();
             }
         }
 
@@ -4450,7 +4566,7 @@ impl eframe::App for FluxApp {
                             painter.text(badge_rect.center(), egui::Align2::CENTER_CENTER, count_str, badge_font, badge_fg);
                         }
                     } else if *page == Page::Rules {
-                        let rules_count = self.rules.all().len();
+                        let rules_count = self.rules.len();
                         if rules_count > 0 {
                             let count_str = format!("{rules_count}");
                             let badge_fg = if selected { AMBER } else { pal().muted };
