@@ -1641,14 +1641,12 @@ impl FluxApp {
         ui.add_space(12.0);
     }
 
-    /// The translucent accent tile behind a KPI card's
-    /// glyph (44 px, the approved design's icon size).
-    fn kpi_tile(p: &egui::Painter, rect: egui::Rect, accent: Color32) {
-        p.rect_filled(
-            rect,
-            10.0,
-            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 36),
-        );
+    /// The tile behind a KPI card's glyph (44 px): one
+    /// neutral fill for every card (option D, the user's
+    /// pick 2026-11-23) — the colour lives in the glyph,
+    /// not in the tile.
+    fn kpi_tile(p: &egui::Painter, rect: egui::Rect) {
+        p.rect_filled(rect, 10.0, pal().card_inner);
     }
 
     fn dashboard_body(&mut self, ui: &mut egui::Ui) {
@@ -1697,7 +1695,7 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile, GREEN);
+                        Self::kpi_tile(ui.painter(), tile);
                         paint_arrow(ui.painter(), tile.center(), GREEN, true);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Download").size(12.5).color(pal().muted));
@@ -1713,7 +1711,7 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile, BLUE);
+                        Self::kpi_tile(ui.painter(), tile);
                         paint_arrow(ui.painter(), tile.center(), BLUE, false);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Upload").size(12.5).color(pal().muted));
@@ -1729,7 +1727,7 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile, PURPLE);
+                        Self::kpi_tile(ui.painter(), tile);
                         paint_database(ui.painter(), tile.center(), PURPLE);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Daily Usage").size(12.5).color(pal().muted));
@@ -1750,7 +1748,7 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile, pal().muted);
+                        Self::kpi_tile(ui.painter(), tile);
                         paint_calendar(ui.painter(), tile.center(), pal().muted);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Monthly Usage").size(12.5).color(pal().muted));
@@ -1786,20 +1784,7 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile, net_state_color);
-                        // The tinted disc behind the Wi-Fi
-                        // glyph (from the user's dashboard
-                        // file, approved 2026-11-23).
-                        ui.painter().circle_filled(
-                            tile.center() + egui::vec2(0.0, 4.0),
-                            17.0,
-                            Color32::from_rgba_unmultiplied(
-                                net_state_color.r(),
-                                net_state_color.g(),
-                                net_state_color.b(),
-                                52,
-                            ),
-                        );
+                        Self::kpi_tile(ui.painter(), tile);
                         paint_wifi(ui.painter(), tile.center() + egui::vec2(0.0, 4.0), net_state_color);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Network").size(12.5).color(pal().muted));
