@@ -1697,13 +1697,14 @@ impl FluxApp {
         ui.add_space(12.0);
     }
 
-    /// The tile behind a KPI card's glyph (44 px): a
-    /// solid accent fill with a white glyph (the user's
-    /// final pick 2026-11-23, after the neutral-tile
-    /// trial) — the Network tile's accent stays dynamic,
-    /// following the connection state.
-    fn kpi_tile(p: &egui::Painter, rect: egui::Rect, accent: Color32) {
-        p.rect_filled(rect, 10.0, accent);
+    /// The tile behind a KPI card's glyph (44 px):
+    /// neutral — the card's inner fill, with the colour
+    /// living in the glyph only. The solid-accent trial
+    /// (v0.3.6) read on-device as a row of mismatched
+    /// bright blocks, and the user returned to this
+    /// treatment (his pick أ, 2026-11-23).
+    fn kpi_tile(p: &egui::Painter, rect: egui::Rect) {
+        p.rect_filled(rect, 10.0, pal().card_inner);
     }
 
     fn dashboard_body(&mut self, ui: &mut egui::Ui) {
@@ -1752,8 +1753,8 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile, GREEN);
-                        paint_arrow(ui.painter(), tile.center(), Color32::WHITE, true);
+                        Self::kpi_tile(ui.painter(), tile);
+                        paint_arrow(ui.painter(), tile.center(), GREEN, true);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Download").size(12.5).color(pal().muted));
                             Self::metric_value(ui, &format_speed(self.snap.down_bps, self.use_bits));
@@ -1768,8 +1769,8 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile, BLUE);
-                        paint_arrow(ui.painter(), tile.center(), Color32::WHITE, false);
+                        Self::kpi_tile(ui.painter(), tile);
+                        paint_arrow(ui.painter(), tile.center(), BLUE, false);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Upload").size(12.5).color(pal().muted));
                             Self::metric_value(ui, &format_speed(self.snap.up_bps, self.use_bits));
@@ -1784,8 +1785,8 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile, PURPLE);
-                        paint_database(ui.painter(), tile.center(), Color32::WHITE);
+                        Self::kpi_tile(ui.painter(), tile);
+                        paint_database(ui.painter(), tile.center(), PURPLE);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Daily Usage").size(12.5).color(pal().muted));
                             Self::metric_value(ui, &format_bytes(d_down + d_up));
@@ -1805,8 +1806,8 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile, pal().muted);
-                        paint_calendar(ui.painter(), tile.center(), Color32::WHITE);
+                        Self::kpi_tile(ui.painter(), tile);
+                        paint_calendar(ui.painter(), tile.center(), pal().muted);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Monthly Usage").size(12.5).color(pal().muted));
                             ui.horizontal(|ui| {
@@ -1841,8 +1842,8 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile, net_state_color);
-                        paint_wifi(ui.painter(), tile.center() + egui::vec2(0.0, 4.0), Color32::WHITE);
+                        Self::kpi_tile(ui.painter(), tile);
+                        paint_wifi(ui.painter(), tile.center() + egui::vec2(0.0, 4.0), net_state_color);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Network").size(12.5).color(pal().muted));
                             ui.label(RichText::new(&net_name).size(13.5).strong().color(pal().text));
@@ -2148,24 +2149,26 @@ impl FluxApp {
                 ui.label(RichText::new("Active Applications").size(15.0).strong().color(pal().text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let cur = ["All Connections", "Active only", "Idle only", "Limited Only"][self.dash_filter as usize];
-                    // The filter wears the same dropdown
-                    // styling as the rows' limit dropdowns
-                    // (dark dd fill, solid line, 7px corners)
-                    // so the card's controls read as one set.
+                    // The filter wears the SEARCH pill's
+                    // design (card-inner fill, card border,
+                    // 9px corners, the same ~32px height) —
+                    // the user's word: every control in this
+                    // card header is one family.
                     ui.scope(|ui| {
+                        ui.style_mut().spacing.button_padding = egui::vec2(8.0, 6.0);
                         let v = &mut ui.style_mut().visuals;
-                        v.widgets.inactive.bg_fill = pal().dd_fill;
-                        v.widgets.inactive.weak_bg_fill = pal().dd_fill;
-                        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal().dd_stroke);
-                        v.widgets.inactive.rounding = egui::Rounding::same(7.0);
+                        v.widgets.inactive.bg_fill = pal().card_inner;
+                        v.widgets.inactive.weak_bg_fill = pal().card_inner;
+                        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal().border);
+                        v.widgets.inactive.rounding = egui::Rounding::same(9.0);
                         v.widgets.hovered.bg_fill = pal().dd_hover;
                         v.widgets.hovered.weak_bg_fill = pal().dd_hover;
-                        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal().dd_stroke);
-                        v.widgets.hovered.rounding = egui::Rounding::same(7.0);
-                        v.widgets.open.bg_fill = pal().dd_fill;
-                        v.widgets.open.weak_bg_fill = pal().dd_fill;
-                        v.widgets.open.bg_stroke = Stroke::new(1.0_f32, pal().dd_stroke);
-                        v.widgets.open.rounding = egui::Rounding::same(7.0);
+                        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal().border);
+                        v.widgets.hovered.rounding = egui::Rounding::same(9.0);
+                        v.widgets.open.bg_fill = pal().card_inner;
+                        v.widgets.open.weak_bg_fill = pal().card_inner;
+                        v.widgets.open.bg_stroke = Stroke::new(1.0_f32, pal().border);
+                        v.widgets.open.rounding = egui::Rounding::same(9.0);
                         egui::ComboBox::from_id_salt("dash-filter")
                         .selected_text(RichText::new(cur).size(12.0))
                         .width(148.0)
@@ -2493,38 +2496,40 @@ impl FluxApp {
                                     };
                                     let mut label = limit_label(cur);
                                     let crect = egui::Rect::from_min_size(
-                                        egui::pos2(lx, cy - 13.0),
-                                        Vec2::new(140.0, 26.0),
+                                        egui::pos2(lx, cy - 16.0),
+                                        Vec2::new(140.0, 32.0),
                                     );
                                     let mut cui = ui.child_ui(
                                         crect,
                                         egui::Layout::top_down(egui::Align::Min),
                                         None,
                                     );
-                                    // The approved design's dropdowns
-                                    // are dark and integrated — the
-                                    // opaque dd_fill with the solid
-                                    // input border — not the theme's
-                                    // translucent capsule fill, which
-                                    // read as a light stock widget.
-                                    cui.style_mut().visuals.widgets.inactive.bg_fill = pal().dd_fill;
-                                    cui.style_mut().visuals.widgets.inactive.weak_bg_fill = pal().dd_fill;
+                                    // The search pill's design, like
+                                    // the filter above (the user's
+                                    // word): card-inner fill, card
+                                    // border, 9px corners — and
+                                    // taller than the old 26px
+                                    // capsule (32px, still inside
+                                    // the 46px row).
+                                    cui.style_mut().spacing.button_padding = egui::vec2(8.0, 6.0);
+                                    cui.style_mut().visuals.widgets.inactive.bg_fill = pal().card_inner;
+                                    cui.style_mut().visuals.widgets.inactive.weak_bg_fill = pal().card_inner;
                                     cui.style_mut().visuals.widgets.inactive.bg_stroke =
-                                        Stroke::new(1.0_f32, pal().dd_stroke);
+                                        Stroke::new(1.0_f32, pal().border);
                                     cui.style_mut().visuals.widgets.inactive.rounding =
-                                        egui::Rounding::same(7.0);
+                                        egui::Rounding::same(9.0);
                                     cui.style_mut().visuals.widgets.hovered.bg_fill = pal().dd_hover;
                                     cui.style_mut().visuals.widgets.hovered.weak_bg_fill = pal().dd_hover;
                                     cui.style_mut().visuals.widgets.hovered.bg_stroke =
-                                        Stroke::new(1.0_f32, pal().dd_stroke);
+                                        Stroke::new(1.0_f32, pal().border);
                                     cui.style_mut().visuals.widgets.hovered.rounding =
-                                        egui::Rounding::same(7.0);
-                                    cui.style_mut().visuals.widgets.open.bg_fill = pal().dd_fill;
-                                    cui.style_mut().visuals.widgets.open.weak_bg_fill = pal().dd_fill;
+                                        egui::Rounding::same(9.0);
+                                    cui.style_mut().visuals.widgets.open.bg_fill = pal().card_inner;
+                                    cui.style_mut().visuals.widgets.open.weak_bg_fill = pal().card_inner;
                                     cui.style_mut().visuals.widgets.open.bg_stroke =
-                                        Stroke::new(1.0_f32, pal().dd_stroke);
+                                        Stroke::new(1.0_f32, pal().border);
                                     cui.style_mut().visuals.widgets.open.rounding =
-                                        egui::Rounding::same(7.0);
+                                        egui::Rounding::same(9.0);
                                     egui::ComboBox::from_id_salt(format!(
                                         "dash-lim-{key}-{is_down}"
                                     ))
