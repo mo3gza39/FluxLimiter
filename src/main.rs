@@ -293,6 +293,10 @@ struct Palette {
     card_inner: Color32,
     tile: Color32,
     border: Color32,
+    bar_track: Color32,
+    tile_green: (Color32, Color32),
+    tile_blue: (Color32, Color32),
+    tile_purple: (Color32, Color32),
     row_line: Color32,
     muted: Color32,
     text: Color32,
@@ -309,14 +313,19 @@ struct Palette {
 /// approved on 2026-11-22 ("the colours in this screenshot are
 /// the ones I want") — app #0a1526, sidebar #081120, card
 /// #101f38, search/inner #16273f, pill #1b2c47, card border
-/// #1a2c48, input border #2a4066, row divider #142441.
+/// #172434 (concept-measured, 2026-11-23), input border
+/// #2a4066, row divider #142441.
 const DARK_PALETTE: Palette = Palette {
     bg: Color32::from_rgb(10, 21, 38),
     sidebar: Color32::from_rgb(8, 17, 32),
     card: Color32::from_rgb(16, 31, 56),
     card_inner: Color32::from_rgb(22, 39, 63),
     tile: Color32::from_rgb(19, 36, 61),
-    border: Color32::from_rgb(26, 44, 72),
+    border: Color32::from_rgb(23, 36, 52),
+    bar_track: Color32::from_rgb(18, 35, 51),
+    tile_green: (Color32::from_rgb(4, 64, 44), Color32::from_rgb(24, 96, 66)),
+    tile_blue: (Color32::from_rgb(5, 45, 90), Color32::from_rgb(26, 72, 122)),
+    tile_purple: (Color32::from_rgb(42, 32, 86), Color32::from_rgb(68, 56, 112)),
     row_line: Color32::from_rgb(20, 36, 65),
     muted: Color32::from_rgb(139, 160, 194),
     text: Color32::from_rgb(240, 246, 255),
@@ -336,6 +345,10 @@ const LIGHT_PALETTE: Palette = Palette {
     card_inner: Color32::from_rgb(238, 243, 249),
     tile: Color32::from_rgb(243, 247, 251),
     border: Color32::from_rgb(186, 205, 226),
+    bar_track: Color32::from_rgb(225, 231, 239),
+    tile_green: (Color32::from_rgb(220, 245, 230), Color32::from_rgb(168, 219, 189)),
+    tile_blue: (Color32::from_rgb(222, 236, 252), Color32::from_rgb(173, 204, 240)),
+    tile_purple: (Color32::from_rgb(238, 230, 252), Color32::from_rgb(204, 189, 240)),
     row_line: Color32::from_rgb(231, 238, 245),
     muted: Color32::from_rgb(93, 113, 134),
     text: Color32::from_rgb(13, 27, 42),
@@ -568,6 +581,8 @@ const BLUE: Color32 = Color32::from_rgb(59, 130, 246); // Blue-500 (dashboard re
 const AMBER: Color32 = Color32::from_rgb(245, 158, 11); // Amber-500
 const RED: Color32 = Color32::from_rgb(244, 63, 94);   // Rose-500
 const PURPLE: Color32 = Color32::from_rgb(139, 92, 246); // Violet-500 (Daily Usage tile)
+const TOP_BAR_GREEN: Color32 = Color32::from_rgb(0, 200, 110); // Top Apps leader bar (concept-measured, 2026-11-23)
+const TOP_BAR_BLUE: Color32 = Color32::from_rgb(10, 125, 220); // Top Apps bars (concept-measured, 2026-11-23)
 const MONTHLY_QUOTA_GB: u64 = 200;
 const HISTORY_LEN: usize = 40;
 
@@ -1702,14 +1717,15 @@ impl FluxApp {
         ui.add_space(12.0);
     }
 
-    /// The tile behind a KPI card's glyph (44 px):
-    /// neutral — the card's inner fill, with the colour
-    /// living in the glyph only. The solid-accent trial
-    /// (v0.3.6) read on-device as a row of mismatched
-    /// bright blocks, and the user returned to this
-    /// treatment (his pick أ, 2026-11-23).
-    fn kpi_tile(p: &egui::Painter, rect: egui::Rect) {
-        p.rect_filled(rect, 10.0, pal().card_inner);
+    /// The tile behind a KPI card's glyph (44 px): the
+    /// concept's own treatment (measured from his concept
+    /// image, 2026-11-23) — a DEEP tint of the accent with
+    /// a 1 px rim a step lighter, the glyph in the full
+    /// accent on top. Not the bright solid fill he
+    /// rejected in v0.3.6, and not flat neutral either.
+    fn kpi_tile(p: &egui::Painter, rect: egui::Rect, fill: Color32, rim: Color32) {
+        p.rect_filled(rect, 10.0, fill);
+        p.rect_stroke(rect, 10.0, Stroke::new(1.0, rim));
     }
 
     fn dashboard_body(&mut self, ui: &mut egui::Ui) {
@@ -1770,7 +1786,7 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile);
+                        Self::kpi_tile(ui.painter(), tile, pal().tile_green.0, pal().tile_green.1);
                         paint_arrow(ui.painter(), tile.center(), GREEN, true);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Download").size(12.5).color(pal().muted));
@@ -1788,7 +1804,7 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile);
+                        Self::kpi_tile(ui.painter(), tile, pal().tile_blue.0, pal().tile_blue.1);
                         paint_arrow(ui.painter(), tile.center(), BLUE, false);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Upload").size(12.5).color(pal().muted));
@@ -1806,7 +1822,7 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile);
+                        Self::kpi_tile(ui.painter(), tile, pal().tile_purple.0, pal().tile_purple.1);
                         paint_database(ui.painter(), tile.center(), PURPLE);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Daily Usage").size(12.5).color(pal().muted));
@@ -1829,7 +1845,7 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile);
+                        Self::kpi_tile(ui.painter(), tile, pal().card_inner, pal().border);
                         paint_calendar(ui.painter(), tile.center(), pal().muted);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Monthly Usage").size(12.5).color(pal().muted));
@@ -1867,7 +1883,8 @@ impl FluxApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                        Self::kpi_tile(ui.painter(), tile);
+                        let (tf, tr) = if net_connected { pal().tile_green } else { (pal().card_inner, pal().border) };
+                        Self::kpi_tile(ui.painter(), tile, tf, tr);
                         paint_wifi(ui.painter(), tile.center() + egui::vec2(0.0, 4.0), net_state_color);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Network").size(12.5).color(pal().muted));
@@ -1994,7 +2011,7 @@ impl FluxApp {
                                     }
                                 }
                                 ui.allocate_ui_with_layout(
-                                    Vec2::new(170.0, 24.0),
+                                    Vec2::new(200.0, 28.0),
                                     egui::Layout::left_to_right(egui::Align::Center),
                                     |ui| {
                                         ui.add(
@@ -2005,27 +2022,33 @@ impl FluxApp {
                                         );
                                     },
                                 );
-                                let bar_w = (ui.available_width() - 62.0).max(40.0);
+                                // The concept's row division: a
+                                // fixed name zone, then a BOUNDED
+                                // bar column (max 300 px), then
+                                // the amount right-aligned — the
+                                // bar never stretches across the
+                                // whole card.
+                                let bar_w = (ui.available_width() - 62.0).max(40.0).min(300.0);
                                 let (region, _) =
-                                    ui.allocate_exact_size(Vec2::new(bar_w, 24.0), egui::Sense::hover());
+                                    ui.allocate_exact_size(Vec2::new(bar_w, 28.0), egui::Sense::hover());
                                 let p = ui.painter();
                                 let track = egui::Rect::from_min_max(
-                                    egui::pos2(region.min.x, region.center().y - 6.0),
-                                    egui::pos2(region.max.x, region.center().y + 6.0),
+                                    egui::pos2(region.min.x, region.center().y - 7.5),
+                                    egui::pos2(region.max.x, region.center().y + 7.5),
                                 );
-                                p.rect_filled(track, 6.0, pal().card_inner);
+                                p.rect_filled(track, 7.0, pal().bar_track);
                                 let mut fill = track;
                                 fill.max.x = track.min.x + (bar_w * total as f32 / peak).max(5.0);
-                                p.rect_filled(fill, 6.0, if i == 0 { GREEN } else { BLUE });
+                                p.rect_filled(fill, 7.0, if i == 0 { TOP_BAR_GREEN } else { TOP_BAR_BLUE });
                                 ui.allocate_ui_with_layout(
-                                    Vec2::new(ui.available_width(), 24.0),
+                                    Vec2::new(ui.available_width(), 28.0),
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         ui.label(RichText::new(format_bytes(total)).size(12.5).color(pal().muted));
                                     },
                                 );
                             });
-                            ui.add_space(7.0);
+                            ui.add_space(12.0);
                         }
                     });
                 },
