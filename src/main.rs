@@ -1872,11 +1872,20 @@ impl FluxApp {
                                 key.clone()
                             };
                             let tex = self.app_icon(ui.ctx(), &exe);
-                            ui.horizontal_centered(|ui| {
+                            ui.horizontal(|ui| {
                                 // 24 px icons and a LEFT-aligned
                                 // name, as in the approved design
                                 // (add_sized centred the name —
                                 // the mismatch the user flagged).
+                                // Plain horizontal, NOT
+                                // horizontal_centered: in egui
+                                // 0.29 that allocates the row the
+                                // parent's FULL remaining height
+                                // (available_size_before_wrap in
+                                // its source) and centres the row
+                                // inside it — the v0.3.1 bug that
+                                // stretched this card. The bar is
+                                // centred by painting instead.
                                 match &tex {
                                     Some(t) => {
                                         ui.add(egui::Image::new((t.id(), Vec2::splat(24.0))));
@@ -1898,16 +1907,24 @@ impl FluxApp {
                                     },
                                 );
                                 let bar_w = (ui.available_width() - 62.0).max(40.0);
-                                let (rect, _) =
-                                    ui.allocate_exact_size(Vec2::new(bar_w, 12.0), egui::Sense::hover());
+                                let (region, _) =
+                                    ui.allocate_exact_size(Vec2::new(bar_w, 24.0), egui::Sense::hover());
                                 let p = ui.painter();
-                                p.rect_filled(rect, 6.0, pal().card_inner);
-                                let mut fill = rect;
-                                fill.max.x = rect.min.x + (bar_w * total as f32 / peak).max(5.0);
+                                let track = egui::Rect::from_min_max(
+                                    egui::pos2(region.min.x, region.center().y - 6.0),
+                                    egui::pos2(region.max.x, region.center().y + 6.0),
+                                );
+                                p.rect_filled(track, 6.0, pal().card_inner);
+                                let mut fill = track;
+                                fill.max.x = track.min.x + (bar_w * total as f32 / peak).max(5.0);
                                 p.rect_filled(fill, 6.0, if i == 0 { GREEN } else { BLUE });
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(RichText::new(format_bytes(total)).size(12.0).color(pal().muted));
-                                });
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(ui.available_width(), 24.0),
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(RichText::new(format_bytes(total)).size(12.0).color(pal().muted));
+                                    },
+                                );
                             });
                             ui.add_space(7.0);
                         }
