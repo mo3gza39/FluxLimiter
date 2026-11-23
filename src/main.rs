@@ -1278,11 +1278,11 @@ impl FluxApp {
         if let Some((val, unit)) = text.split_once(' ') {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new(val).size(23.0).strong().color(pal().text));
-                ui.label(RichText::new(unit).size(13.0).color(pal().muted));
+                ui.add(egui::Label::new(RichText::new(val).size(23.0).strong().color(pal().text)).truncate());
+                ui.add(egui::Label::new(RichText::new(unit).size(13.0).color(pal().muted)).truncate());
             });
         } else {
-            ui.label(RichText::new(text).size(23.0).strong().color(pal().text));
+            ui.add(egui::Label::new(RichText::new(text).size(23.0).strong().color(pal().text)).truncate());
         }
     }
 
@@ -1714,6 +1714,13 @@ impl FluxApp {
         // centred, 2026-11-23): a 44 px icon tile +
         // label + value; the Download / Upload
         // sparklines are gone at the user's word.
+        // The five rectangles are FIXED and equal (his
+        // word, 2026-11-23 16:05): a card's size never
+        // follows its content — only the number inside
+        // changes. Each card clips its content to its
+        // own rect and the long labels truncate, so a
+        // long value or network name can never widen
+        // or overflow its card.
         let (d_down, d_up) = self.stats.today();
         let (m_down, m_up) = self.stats.current_month();
         let month_total = m_down + m_up;
@@ -1747,6 +1754,7 @@ impl FluxApp {
         let mut net_clicked = false;
         ui.columns(5, |cols| {
             Self::card(&mut cols[0], |ui| {
+                ui.set_clip_rect(ui.max_rect());
                 ui.set_min_height(80.0);
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 80.0),
@@ -1763,6 +1771,7 @@ impl FluxApp {
                 );
             });
             Self::card(&mut cols[1], |ui| {
+                ui.set_clip_rect(ui.max_rect());
                 ui.set_min_height(80.0);
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 80.0),
@@ -1779,6 +1788,7 @@ impl FluxApp {
                 );
             });
             Self::card(&mut cols[2], |ui| {
+                ui.set_clip_rect(ui.max_rect());
                 ui.set_min_height(80.0);
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 80.0),
@@ -1792,14 +1802,15 @@ impl FluxApp {
                             Self::metric_value(ui, &format_bytes(d_down + d_up));
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                ui.label(RichText::new(format!("\u{2193} {}", format_bytes(d_down))).color(GREEN).size(11.0));
-                                ui.label(RichText::new(format!("\u{2191} {}", format_bytes(d_up))).color(BLUE).size(11.0));
+                                ui.add(egui::Label::new(RichText::new(format!("\u{2193} {}", format_bytes(d_down))).color(GREEN).size(11.0)).truncate());
+                                ui.add(egui::Label::new(RichText::new(format!("\u{2191} {}", format_bytes(d_up))).color(BLUE).size(11.0)).truncate());
                             });
                         });
                     },
                 );
             });
             Self::card(&mut cols[3], |ui| {
+                ui.set_clip_rect(ui.max_rect());
                 ui.set_min_height(80.0);
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 80.0),
@@ -1815,7 +1826,7 @@ impl FluxApp {
                                 let mb_str = format_bytes(month_total);
                                 if let Some((v, u)) = mb_str.split_once(' ') {
                                     ui.label(RichText::new(v).size(20.0).strong().color(pal().text));
-                                    ui.label(RichText::new(format!("{u} / {MONTHLY_QUOTA_GB} GB")).size(12.0).color(pal().muted));
+                                    ui.add(egui::Label::new(RichText::new(format!("{u} / {MONTHLY_QUOTA_GB} GB")).size(12.0).color(pal().muted)).truncate());
                                 } else {
                                     ui.label(RichText::new(&mb_str).size(20.0).strong().color(pal().text));
                                 }
@@ -1823,19 +1834,20 @@ impl FluxApp {
                             ui.add_space(3.0);
                             ui.horizontal(|ui| {
                                 let bar_color = if month_frac >= 0.9 { RED } else if month_frac >= 0.7 { AMBER } else { GREEN };
-                                let bw = (ui.available_width() - 40.0).max(30.0);
+                                let bw = (ui.available_width() - 40.0).max(10.0);
                                 let (rect, _) = ui.allocate_exact_size(Vec2::new(bw, 8.0), egui::Sense::hover());
                                 ui.painter().rect_filled(rect, 4.0, pal().card_inner);
                                 let mut fill = rect;
                                 fill.max.x = rect.min.x + bw * month_frac.clamp(0.0, 1.0);
                                 ui.painter().rect_filled(fill, 4.0, bar_color);
-                                ui.label(RichText::new(format!("{:.0}%", month_frac * 100.0)).size(11.5).color(pal().muted));
+                                ui.add(egui::Label::new(RichText::new(format!("{:.0}%", month_frac * 100.0)).size(11.5).color(pal().muted)).truncate());
                             });
                         });
                     },
                 );
             });
             Self::card(&mut cols[4], |ui| {
+                ui.set_clip_rect(ui.max_rect());
                 ui.set_min_height(80.0);
                 let row = ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 80.0),
@@ -1846,7 +1858,7 @@ impl FluxApp {
                         paint_wifi(ui.painter(), tile.center() + egui::vec2(0.0, 4.0), net_state_color);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Network").size(12.5).color(pal().muted));
-                            ui.label(RichText::new(&net_name).size(13.5).strong().color(pal().text));
+                            ui.add(egui::Label::new(RichText::new(&net_name).size(13.5).strong().color(pal().text)).truncate());
                             ui.label(RichText::new(if net_connected { "Connected" } else { "Not connected" }).size(11.0).color(net_state_color));
                         });
                     },
