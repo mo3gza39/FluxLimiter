@@ -599,10 +599,15 @@ fn setup_fonts(ctx: &egui::Context) {
             .insert(0, "consolas".to_owned());
     }
     ctx.set_fonts(fonts);
+    // Type scale (approved 2026-11-23, app-wide): six
+    // steps only — 23 hero numbers, 15 titles, 13.5
+    // primary list text / menus / buttons, 12.5
+    // secondary, 12 muted, 11 column headers / badges.
+    // No other sizes anywhere in the UI.
     let mut style = (*ctx.style()).clone();
     style
         .text_styles
-        .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(13.5));
     style
         .text_styles
         .insert(egui::TextStyle::Button, egui::FontId::proportional(13.5));
@@ -1279,7 +1284,7 @@ impl FluxApp {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.add(egui::Label::new(RichText::new(val).size(23.0).strong().color(pal().text)).truncate());
-                ui.add(egui::Label::new(RichText::new(unit).size(13.0).color(pal().muted)).truncate());
+                ui.add(egui::Label::new(RichText::new(unit).size(12.0).color(pal().muted)).truncate());
             });
         } else {
             ui.add(egui::Label::new(RichText::new(text).size(23.0).strong().color(pal().text)).truncate());
@@ -1336,7 +1341,7 @@ impl FluxApp {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(RichText::new(label).color(pal().text));
-                ui.label(RichText::new(desc).color(pal().muted).size(11.0));
+                ui.label(RichText::new(desc).color(pal().muted).size(12.0));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 Self::toggle_switch(ui, on);
@@ -1467,8 +1472,8 @@ impl FluxApp {
                     .show(vctx, |ui| {
                         let rect = ui.max_rect();
                         let resp = ui.interact(rect, egui::Id::new("strip_area"), egui::Sense::click());
-                        ui.label(RichText::new(format!("Up {up}")).color(BLUE).size(13.0));
-                        ui.label(RichText::new(format!("Down {down}")).color(GREEN).size(13.0));
+                        ui.label(RichText::new(format!("Up {up}")).color(BLUE).size(13.5));
+                        ui.label(RichText::new(format!("Down {down}")).color(GREEN).size(13.5));
                         resp.clone().on_hover_text(&hover_text);
                         resp.context_menu(|ui| {
                             menu_item_style(ui);
@@ -1561,7 +1566,7 @@ impl FluxApp {
                 let mut fill = rect;
                 fill.max.x = rect.min.x + w.max(6.0);
                 ui.painter().rect_filled(fill, 4.0, GREEN);
-                ui.label(RichText::new(format_bytes(total)).color(pal().muted).size(11.0));
+                ui.label(RichText::new(format_bytes(total)).color(pal().muted).size(12.0));
             });
             if let Some(resp) = &name_resp {
                 app_context_menu(resp, &app, &mut self.rules, &self.fw_result, &self.fw_states, &mut self.quick_limit);
@@ -1600,8 +1605,8 @@ impl FluxApp {
         ui.columns(2, |cols| {
             Self::card(&mut cols[0], |ui| {
                 ui.set_min_height(row_h);
-                ui.label(RichText::new("Top Applications").size(14.0).strong().color(pal().text));
-                ui.label(RichText::new("Ranked by measured data usage").color(pal().muted).size(11.0));
+                ui.label(RichText::new("Top Applications").size(15.0).strong().color(pal().text));
+                ui.label(RichText::new("Ranked by measured data usage").color(pal().muted).size(12.0));
                 // Period selector: the persistent per-app
                 // store summed over today, the last 7 days,
                 // or this calendar month.
@@ -1611,7 +1616,7 @@ impl FluxApp {
                         let selected = self.stats_period == idx;
                         let btn = egui::Button::new(
                             RichText::new(label)
-                                .size(11.5)
+                                .size(12.5)
                                 .color(if selected { pal().text } else { pal().muted }),
                         )
                         .fill(if selected { cap_hover() } else { cap_fill() })
@@ -1636,10 +1641,10 @@ impl FluxApp {
             Self::card(&mut cols[1], |ui| {
                 ui.set_min_height(row_h);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Usage - Last 7 Days").size(14.0).strong().color(pal().text));
+                    ui.label(RichText::new("Usage - Last 7 Days").size(15.0).strong().color(pal().text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("Upload").color(BLUE).strong().size(11.0));
-                        ui.label(RichText::new("Download").color(GREEN).strong().size(11.0));
+                        ui.label(RichText::new("Upload").color(BLUE).strong().size(12.0));
+                        ui.label(RichText::new("Download").color(GREEN).strong().size(12.0));
                     });
                 });
                 ui.add_space(6.0);
@@ -1690,7 +1695,7 @@ impl FluxApp {
                         format_bytes(peak_up)
                     ))
                     .color(pal().muted)
-                    .size(11.0),
+                    .size(12.0),
                 );
             });
         });
@@ -1808,8 +1813,8 @@ impl FluxApp {
                             Self::metric_value(ui, &format_bytes(d_down + d_up));
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                ui.add(egui::Label::new(RichText::new(format!("\u{2193} {}", format_bytes(d_down))).color(GREEN).size(11.0)).truncate());
-                                ui.add(egui::Label::new(RichText::new(format!("\u{2191} {}", format_bytes(d_up))).color(BLUE).size(11.0)).truncate());
+                                ui.add(egui::Label::new(RichText::new(format!("\u{2193} {}", format_bytes(d_down))).color(GREEN).size(12.0)).truncate());
+                                ui.add(egui::Label::new(RichText::new(format!("\u{2191} {}", format_bytes(d_up))).color(BLUE).size(12.0)).truncate());
                             });
                         });
                     },
@@ -1832,10 +1837,10 @@ impl FluxApp {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 let mb_str = format_bytes(month_total);
                                 if let Some((v, u)) = mb_str.split_once(' ') {
-                                    ui.label(RichText::new(v).size(20.0).strong().color(pal().text));
+                                    ui.label(RichText::new(v).size(23.0).strong().color(pal().text));
                                     ui.add(egui::Label::new(RichText::new(format!("{u} / {MONTHLY_QUOTA_GB} GB")).size(12.0).color(pal().muted)).truncate());
                                 } else {
-                                    ui.label(RichText::new(&mb_str).size(20.0).strong().color(pal().text));
+                                    ui.label(RichText::new(&mb_str).size(23.0).strong().color(pal().text));
                                 }
                             });
                             ui.add_space(3.0);
@@ -1847,7 +1852,7 @@ impl FluxApp {
                                 let mut fill = rect;
                                 fill.max.x = rect.min.x + bw * month_frac.clamp(0.0, 1.0);
                                 ui.painter().rect_filled(fill, 4.0, bar_color);
-                                ui.add(egui::Label::new(RichText::new(format!("{:.0}%", month_frac * 100.0)).size(11.5).color(pal().muted)).truncate());
+                                ui.add(egui::Label::new(RichText::new(format!("{:.0}%", month_frac * 100.0)).size(12.0).color(pal().muted)).truncate());
                             });
                         });
                     },
@@ -1867,7 +1872,7 @@ impl FluxApp {
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Network").size(12.5).color(pal().muted));
                             ui.add(egui::Label::new(RichText::new(&net_name).size(13.5).strong().color(pal().text)).truncate());
-                            ui.label(RichText::new(if net_connected { "Connected" } else { "Not connected" }).size(11.0).color(net_state_color));
+                            ui.label(RichText::new(if net_connected { "Connected" } else { "Not connected" }).size(12.5).color(net_state_color));
                         });
                     },
                 );
@@ -1931,7 +1936,7 @@ impl FluxApp {
                                 let r = ui
                                     .add(
                                         egui::Label::new(
-                                            RichText::new("See All \u{2192}").size(12.0).color(BLUE),
+                                            RichText::new("See All \u{2192}").size(12.5).color(BLUE),
                                         )
                                         .sense(egui::Sense::click()),
                                     )
@@ -1947,7 +1952,7 @@ impl FluxApp {
                             ui.label(
                                 RichText::new("No per-app usage recorded yet today — it builds up while the measurement engine runs.")
                                     .color(pal().muted)
-                                    .size(11.5),
+                                    .size(12.0),
                             );
                         }
                         let peak = entries
@@ -1994,7 +1999,7 @@ impl FluxApp {
                                     |ui| {
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(name).size(13.0).color(pal().text),
+                                                RichText::new(name).size(13.5).color(pal().text),
                                             )
                                             .truncate(),
                                         );
@@ -2016,7 +2021,7 @@ impl FluxApp {
                                     Vec2::new(ui.available_width(), 24.0),
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        ui.label(RichText::new(format_bytes(total)).size(12.0).color(pal().muted));
+                                        ui.label(RichText::new(format_bytes(total)).size(12.5).color(pal().muted));
                                     },
                                 );
                             });
@@ -2035,11 +2040,11 @@ impl FluxApp {
                             ui.label(RichText::new("Daily Usage").size(15.0).strong().color(pal().text));
                             ui.label(RichText::new("(Last 7 Days)").size(12.0).color(pal().muted));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(RichText::new("Upload").size(11.5).color(pal().text));
+                                ui.label(RichText::new("Upload").size(12.0).color(pal().text));
                                 let (sq, _) = ui.allocate_exact_size(Vec2::splat(9.0), egui::Sense::hover());
                                 ui.painter().rect_filled(sq, 2.0, BLUE);
                                 ui.add_space(6.0);
-                                ui.label(RichText::new("Download").size(11.5).color(pal().text));
+                                ui.label(RichText::new("Download").size(12.0).color(pal().text));
                                 let (sq, _) = ui.allocate_exact_size(Vec2::splat(9.0), egui::Sense::hover());
                                 ui.painter().rect_filled(sq, 2.0, GREEN);
                             });
@@ -2190,7 +2195,7 @@ impl FluxApp {
                         v.widgets.open.bg_stroke = Stroke::new(1.0_f32, pal().border);
                         v.widgets.open.rounding = egui::Rounding::same(9.0);
                         egui::ComboBox::from_id_salt("dash-filter")
-                        .selected_text(RichText::new(cur).size(12.0))
+                        .selected_text(RichText::new(cur).size(13.5))
                         .width(148.0)
                         .show_ui(ui, |ui| {
                             for (idx, label) in ["All Connections", "Active only", "Idle only", "Limited Only"].iter().enumerate() {
@@ -2249,7 +2254,7 @@ impl FluxApp {
                 match self.snap.etw_error {
                     Some(5) => {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Per-app usage is off — the app itself must run as administrator.").color(pal().muted).size(11.0));
+                            ui.label(RichText::new("Per-app usage is off — the app itself must run as administrator.").color(pal().muted).size(12.0));
                             if ui.small_button("Restart as administrator").clicked()
                                 && fluxlimiter::shell_actions::relaunch_elevated()
                             {
@@ -2263,11 +2268,11 @@ impl FluxApp {
                                 "Per-app usage is off — the measurement engine failed to start (Windows error {code})."
                             ))
                             .color(pal().muted)
-                            .size(11.0),
+                            .size(12.0),
                         );
                     }
                     None => {
-                        ui.label(RichText::new("Per-app usage is starting\u{2026}").color(pal().muted).size(11.0));
+                        ui.label(RichText::new("Per-app usage is starting\u{2026}").color(pal().muted).size(12.0));
                     }
                 }
                 ui.add_space(4.0);
@@ -2360,7 +2365,7 @@ impl FluxApp {
                 ui.label(
                     RichText::new("No applications match — the list fills as apps use the network.")
                         .color(pal().muted)
-                        .size(11.5),
+                        .size(12.0),
                 );
             }
 
@@ -2553,7 +2558,7 @@ impl FluxApp {
                                     egui::ComboBox::from_id_salt(format!(
                                         "dash-lim-{key}-{is_down}"
                                     ))
-                                    .selected_text(RichText::new(label.clone()).size(12.0))
+                                    .selected_text(RichText::new(label.clone()).size(13.5))
                                     .width(140.0)
                                     .show_ui(&mut cui, |ui| {
                                         for preset in LIMIT_PRESETS_KBPS {
@@ -2843,7 +2848,7 @@ impl FluxApp {
                     // prompt elevates netsh only, never the app.)
                     Some(5) => {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Per-app usage is off — the app itself must run as administrator.").color(pal().muted).size(11.0));
+                            ui.label(RichText::new("Per-app usage is off — the app itself must run as administrator.").color(pal().muted).size(12.0));
                             if ui.small_button("Restart as administrator").clicked()
                                 && fluxlimiter::shell_actions::relaunch_elevated()
                             {
@@ -2857,11 +2862,11 @@ impl FluxApp {
                                 "Per-app usage is off — the measurement engine failed to start (Windows error {code})."
                             ))
                             .color(pal().muted)
-                            .size(11.0),
+                            .size(12.0),
                         );
                     }
                     None => {
-                        ui.label(RichText::new("Per-app usage is starting…").color(pal().muted).size(11.0));
+                        ui.label(RichText::new("Per-app usage is starting…").color(pal().muted).size(12.0));
                     }
                 }
                 ui.add_space(4.0);
@@ -3315,11 +3320,11 @@ impl FluxApp {
                             Vec2::new(64.0, 22.0),
                         );
                         let btn = if rule.blocked {
-                            egui::Button::new(RichText::new("Unblock").color(Color32::from_rgb(251, 113, 133)).size(12.0))
+                            egui::Button::new(RichText::new("Unblock").color(Color32::from_rgb(251, 113, 133)).size(12.5))
                                 .fill(Color32::from_rgba_unmultiplied(244, 63, 94, 41))
                                 .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(244, 63, 94, 61)))
                         } else {
-                            egui::Button::new(RichText::new("Block").color(pal().text).size(12.0))
+                            egui::Button::new(RichText::new("Block").color(pal().text).size(12.5))
                                 .fill(cap_fill_row())
                                 .stroke(Stroke::new(1.0_f32, cap_stroke_row()))
                         };
@@ -3383,11 +3388,11 @@ impl FluxApp {
                                 Vec2::new(64.0, 22.0),
                             );
                             let btn = if rule.blocked {
-                                egui::Button::new(RichText::new("Unblock").color(Color32::from_rgb(251, 113, 133)).size(12.0))
+                                egui::Button::new(RichText::new("Unblock").color(Color32::from_rgb(251, 113, 133)).size(12.5))
                                     .fill(Color32::from_rgba_unmultiplied(244, 63, 94, 41))
                                     .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(244, 63, 94, 61)))
                             } else {
-                                egui::Button::new(RichText::new("Block").color(pal().text).size(12.0))
+                                egui::Button::new(RichText::new("Block").color(pal().text).size(12.5))
                                     .fill(cap_fill_row())
                                     .stroke(Stroke::new(1.0_f32, cap_stroke_row()))
                             };
@@ -3567,7 +3572,7 @@ impl FluxApp {
                     }
                 }
                 ui.add_space(6.0);
-                ui.label(RichText::new(&app.name).size(16.5).strong().color(pal().text));
+                ui.label(RichText::new(&app.name).size(15.0).strong().color(pal().text));
                 // The exe file name is only a second
                 // line when it says something the name
                 // does not (for most apps they are the
@@ -3580,17 +3585,17 @@ impl FluxApp {
                     ui.label(RichText::new(format!("Version {v}")).size(12.0).color(pal().text));
                 }
                 if has_path {
-                    ui.label(RichText::new(&path_disp).size(10.5).color(pal().muted));
+                    ui.label(RichText::new(&path_disp).size(12.0).color(pal().muted));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        if ui.add(egui::Button::new(RichText::new("Open location").size(12.0).color(pal().nav_text))).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("Open location").size(13.5).color(pal().nav_text))).clicked() {
                             fluxlimiter::shell_actions::open_file_location(&app.exe_path);
                         }
-                        if ui.add(egui::Button::new(RichText::new("Properties").size(12.0).color(pal().nav_text))).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("Properties").size(13.5).color(pal().nav_text))).clicked() {
                             fluxlimiter::shell_actions::file_properties(&app.exe_path);
                         }
-                        if ui.add(egui::Button::new(RichText::new("Copy path").size(12.0).color(pal().nav_text))).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("Copy path").size(13.5).color(pal().nav_text))).clicked() {
                             ui.output_mut(|o| o.copied_text = app.exe_path.clone());
                         }
                     });
@@ -3603,18 +3608,18 @@ impl FluxApp {
                 Self::card_label(ui, "Current Usage", pal().muted);
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("↓").size(17.0).strong().color(GREEN));
+                    ui.label(RichText::new("↓").size(15.0).strong().color(GREEN));
                     ui.label(
                         RichText::new(format_speed(app.down_rate, use_bits))
-                            .size(17.0)
+                            .size(15.0)
                             .strong()
                             .color(GREEN),
                     );
                     ui.add_space(22.0);
-                    ui.label(RichText::new("↑").size(17.0).strong().color(BLUE));
+                    ui.label(RichText::new("↑").size(15.0).strong().color(BLUE));
                     ui.label(
                         RichText::new(format_speed(app.up_rate, use_bits))
-                            .size(17.0)
+                            .size(15.0)
                             .strong()
                             .color(BLUE),
                     );
@@ -3623,18 +3628,18 @@ impl FluxApp {
                 Self::card_label(ui, "Usage today", pal().muted);
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("↓").size(17.0).strong().color(GREEN));
+                    ui.label(RichText::new("↓").size(15.0).strong().color(GREEN));
                     ui.label(
                         RichText::new(format_bytes(app.down_bytes))
-                            .size(17.0)
+                            .size(15.0)
                             .strong()
                             .color(GREEN),
                     );
                     ui.add_space(22.0);
-                    ui.label(RichText::new("↑").size(17.0).strong().color(BLUE));
+                    ui.label(RichText::new("↑").size(15.0).strong().color(BLUE));
                     ui.label(
                         RichText::new(format_bytes(app.up_bytes))
-                            .size(17.0)
+                            .size(15.0)
                             .strong()
                             .color(BLUE),
                     );
@@ -3707,7 +3712,7 @@ impl FluxApp {
                                     .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(244, 63, 94, 84)))
                                 } else {
                                     egui::Button::new(
-                                        RichText::new("Block").size(12.5).color(pal().text),
+                                        RichText::new("Block").size(13.5).color(pal().text),
                                     )
                                 },
                             )
@@ -3724,7 +3729,7 @@ impl FluxApp {
                 ui.label(
                     RichText::new("Windows does not expose this process's executable path, so no version, limits or blocking are available for it.")
                         .color(pal().muted)
-                        .size(11.5),
+                        .size(12.0),
                 );
             }
             ui.add_space(12.0);
@@ -3735,7 +3740,7 @@ impl FluxApp {
                 .show(ui, |ui| {
                     ui.label(
                         RichText::new("SAVED RULE")
-                            .size(10.0)
+                            .size(11.0)
                             .strong()
                             .color(pal().muted),
                     );
@@ -3825,12 +3830,12 @@ impl FluxApp {
                 ui.label(
                     RichText::new("Type any value - e.g. 750 KB/s or 2 MB/s - or press Unlimited.")
                         .color(pal().muted)
-                        .size(10.5),
+                        .size(12.0),
                 );
                 ui.label(
                     RichText::new("Limits are saved only — not enforced yet.")
                         .color(warn_text())
-                        .size(10.5),
+                        .size(12.0),
                 );
                 ui.add_space(6.0);
                 Self::toggle_row(ui, "Block internet", &mut q.blocked);
@@ -3918,7 +3923,7 @@ impl FluxApp {
                     }
                 });
                 });
-                ui.label(RichText::new(&rule.exe_path).color(pal().muted).size(10.5));
+                ui.label(RichText::new(&rule.exe_path).color(pal().muted).size(12.0));
                 if i + 1 < count {
                     ui.add_space(3.0);
                     Self::divider(ui);
@@ -3955,7 +3960,7 @@ impl FluxApp {
     /// stored and an About block.
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         Self::card(ui, |ui| {
-            ui.label(RichText::new("Appearance").size(14.0).strong().color(pal().text));
+            ui.label(RichText::new("Appearance").size(15.0).strong().color(pal().text));
             ui.add_space(8.0);
             let was_light = self.light_mode;
             Self::toggle_row_desc(
@@ -3970,7 +3975,7 @@ impl FluxApp {
         });
         ui.add_space(12.0);
         Self::card(ui, |ui| {
-            ui.label(RichText::new("General").size(14.0).strong().color(pal().text));
+            ui.label(RichText::new("General").size(15.0).strong().color(pal().text));
             ui.add_space(8.0);
             Self::toggle_row_desc(
                 ui,
@@ -3990,7 +3995,7 @@ impl FluxApp {
         });
         ui.add_space(12.0);
         Self::card(ui, |ui| {
-            ui.label(RichText::new("Data").size(14.0).strong().color(pal().text));
+            ui.label(RichText::new("Data").size(15.0).strong().color(pal().text));
             ui.add_space(8.0);
             ui.label(
                 RichText::new(format!(
@@ -4010,7 +4015,7 @@ impl FluxApp {
         });
         ui.add_space(12.0);
         Self::card(ui, |ui| {
-            ui.label(RichText::new("About").size(14.0).strong().color(pal().text));
+            ui.label(RichText::new("About").size(15.0).strong().color(pal().text));
             ui.add_space(8.0);
                         // The version IS the tracking number now
             // (the user's ask): semantic, bumped on
@@ -4054,7 +4059,7 @@ impl FluxApp {
         });
         ui.add_space(6.0);
         ui.add(egui::ProgressBar::new((total as f32 / quota as f32).min(1.0)).desired_width(360.0));
-        ui.label(RichText::new(format!("of the {MONTHLY_QUOTA_GB} GB monthly quota")).color(pal().muted).size(11.0));
+        ui.label(RichText::new(format!("of the {MONTHLY_QUOTA_GB} GB monthly quota")).color(pal().muted).size(12.0));
         ui.add_space(12.0);
         let max_day = month_days.iter().map(|d| d.1 + d.2).max().unwrap_or(1).max(1);
         Self::card(ui, |ui| {
@@ -4072,7 +4077,7 @@ impl FluxApp {
                         fill.max.x = fill.min.x + fill.width() * (day_total as f32 / max_day as f32);
                         ui.painter().rect_filled(fill, 3.0, BLUE);
                         ui.add_sized([96.0, 18.0], egui::Label::new(format_bytes(day_total)));
-                        ui.label(RichText::new(format!("D {} / U {}", format_bytes(*down), format_bytes(*up))).color(pal().muted).size(11.0));
+                        ui.label(RichText::new(format!("D {} / U {}", format_bytes(*down), format_bytes(*up))).color(pal().muted).size(12.0));
                     });
                     ui.add_space(4.0);
                 }
@@ -4120,7 +4125,7 @@ impl FluxApp {
                     ui.set_min_height(64.0);
                     Self::card_label(ui, label, pal().muted);
                     ui.add_space(4.0);
-                    ui.label(RichText::new(format_bytes(*value)).size(19.0).strong().color(pal().text));
+                    ui.label(RichText::new(format_bytes(*value)).size(23.0).strong().color(pal().text));
                 });
             }
         });
@@ -4432,8 +4437,8 @@ impl eframe::App for FluxApp {
                         }
                     }
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("FluxLimiter").size(16.0).strong().color(pal().text));
-                        ui.label(RichText::new("Network control").color(pal().muted).size(11.0));
+                        ui.label(RichText::new("FluxLimiter").size(15.0).strong().color(pal().text));
+                        ui.label(RichText::new("Network control").color(pal().muted).size(12.0));
                     });
                 });
                 // Clean top spacing below logo
@@ -4643,7 +4648,7 @@ impl eframe::App for FluxApp {
                         ui.label(
                             RichText::new("Driver engine is the next milestone.")
                                 .color(pal().muted)
-                                .size(11.0),
+                                .size(12.0),
                         );
                     });
                 ui.add_space(10.0);
@@ -4655,7 +4660,7 @@ impl eframe::App for FluxApp {
             .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(self.page.title()).size(26.0).strong().color(pal().text));
+                    ui.label(RichText::new(self.page.title()).size(23.0).strong().color(pal().text));
                     ui.label(RichText::new(self.page.subtitle()).color(pal().muted));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -4689,7 +4694,7 @@ impl eframe::App for FluxApp {
                                         self.snap.apps.iter().filter(|a| a.connections > 0).count()
                                     ))
                                         .color(pal().muted)
-                                        .size(11.0),
+                                        .size(12.0),
                                 );
                     });
                     });
@@ -4703,7 +4708,7 @@ impl eframe::App for FluxApp {
                 ui.label(
                     RichText::new(note)
                         .color(if *is_error { RED } else { GREEN })
-                        .size(12.0),
+                        .size(12.5),
                 );
             }
             ui.add_space(12.0);
