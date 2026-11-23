@@ -1969,91 +1969,109 @@ impl FluxApp {
                         });
                         ui.add_space(10.0);
                         let entries = self.stats.today_apps();
-                        if entries.is_empty() {
-                            ui.label(
-                                RichText::new("No per-app usage recorded yet today — it builds up while the measurement engine runs.")
-                                    .color(pal().muted)
-                                    .size(12.0),
-                            );
-                        }
-                        let peak = entries
-                            .iter()
-                            .take(5)
-                            .map(|t| t.2 + t.3)
-                            .max()
-                            .unwrap_or(1)
-                            .max(1) as f32;
-                        for (i, e) in entries.iter().take(5).enumerate() {
-                            let (key, name, down, up) = (&e.0, &e.1, e.2, e.3);
-                            let total = down + up;
-                            let exe = if key == "System" {
-                                String::new()
-                            } else {
-                                key.clone()
-                            };
-                            let tex = self.app_icon(ui.ctx(), &exe);
-                            ui.horizontal(|ui| {
-                                // 24 px icons and a LEFT-aligned
-                                // name, as in the approved design
-                                // (add_sized centred the name —
-                                // the mismatch the user flagged).
-                                // Plain horizontal, NOT
-                                // horizontal_centered: in egui
-                                // 0.29 that allocates the row the
-                                // parent's FULL remaining height
-                                // (available_size_before_wrap in
-                                // its source) and centres the row
-                                // inside it — the v0.3.1 bug that
-                                // stretched this card. The bar is
-                                // centred by painting instead.
-                                match &tex {
-                                    Some(t) => {
-                                        ui.add(egui::Image::new((t.id(), Vec2::splat(24.0))));
-                                    }
-                                    None => {
-                                        ui.allocate_space(Vec2::splat(24.0));
-                                    }
+                        // The list lives in a fixed-height
+                        // scroll viewport (the user's call,
+                        // 2026-11-23): this card's height is
+                        // set by the shared middle-row body
+                        // height (200 pt, the same body the
+                        // Daily Usage plot fills), never by
+                        // its content — extra rows scroll
+                        // inside the card instead of
+                        // stretching it.
+                        egui::ScrollArea::vertical()
+                            .id_salt("dash-top-apps")
+                            .max_height(200.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                if entries.is_empty() {
+                                    ui.label(
+                                        RichText::new("No per-app usage recorded yet today — it builds up while the measurement engine runs.")
+                                            .color(pal().muted)
+                                            .size(12.0),
+                                    );
                                 }
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(200.0, 28.0),
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(name).size(13.5).color(pal().text),
-                                            )
-                                            .truncate(),
-                                        );
-                                    },
-                                );
-                                // The concept's row division: a
-                                // fixed name zone, then a BOUNDED
-                                // bar column (max 300 px), then
-                                // the amount right-aligned — the
-                                // bar never stretches across the
-                                // whole card.
-                                let bar_w = (ui.available_width() - 62.0).max(40.0).min(300.0);
-                                let (region, _) =
-                                    ui.allocate_exact_size(Vec2::new(bar_w, 28.0), egui::Sense::hover());
-                                let p = ui.painter();
-                                let track = egui::Rect::from_min_max(
-                                    egui::pos2(region.min.x, region.center().y - 7.5),
-                                    egui::pos2(region.max.x, region.center().y + 7.5),
-                                );
-                                p.rect_filled(track, 7.0, pal().bar_track);
-                                let mut fill = track;
-                                fill.max.x = track.min.x + (bar_w * total as f32 / peak).max(5.0);
-                                p.rect_filled(fill, 7.0, if i == 0 { TOP_BAR_GREEN } else { TOP_BAR_BLUE });
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(ui.available_width(), 28.0),
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.label(RichText::new(format_bytes(total)).size(12.5).color(pal().muted));
-                                    },
-                                );
+                                let peak = entries
+                                    .iter()
+                                    .take(5)
+                                    .map(|t| t.2 + t.3)
+                                    .max()
+                                    .unwrap_or(1)
+                                    .max(1) as f32;
+                                let shown = entries.len().min(5);
+                                for (i, e) in entries.iter().take(5).enumerate() {
+                                let (key, name, down, up) = (&e.0, &e.1, e.2, e.3);
+                                let total = down + up;
+                                let exe = if key == "System" {
+                                    String::new()
+                                } else {
+                                    key.clone()
+                                };
+                                let tex = self.app_icon(ui.ctx(), &exe);
+                                ui.horizontal(|ui| {
+                                    // 24 px icons and a LEFT-aligned
+                                    // name, as in the approved design
+                                    // (add_sized centred the name —
+                                    // the mismatch the user flagged).
+                                    // Plain horizontal, NOT
+                                    // horizontal_centered: in egui
+                                    // 0.29 that allocates the row the
+                                    // parent's FULL remaining height
+                                    // (available_size_before_wrap in
+                                    // its source) and centres the row
+                                    // inside it — the v0.3.1 bug that
+                                    // stretched this card. The bar is
+                                    // centred by painting instead.
+                                    match &tex {
+                                        Some(t) => {
+                                            ui.add(egui::Image::new((t.id(), Vec2::splat(24.0))));
+                                        }
+                                        None => {
+                                            ui.allocate_space(Vec2::splat(24.0));
+                                        }
+                                    }
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(200.0, 28.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(name).size(13.5).color(pal().text),
+                                                )
+                                                .truncate(),
+                                            );
+                                        },
+                                    );
+                                    // The concept's row division: a
+                                    // fixed name zone, then a BOUNDED
+                                    // bar column (max 300 px), then
+                                    // the amount right-aligned — the
+                                    // bar never stretches across the
+                                    // whole card.
+                                    let bar_w = (ui.available_width() - 62.0).max(40.0).min(300.0);
+                                    let (region, _) =
+                                        ui.allocate_exact_size(Vec2::new(bar_w, 28.0), egui::Sense::hover());
+                                    let p = ui.painter();
+                                    let track = egui::Rect::from_min_max(
+                                        egui::pos2(region.min.x, region.center().y - 7.5),
+                                        egui::pos2(region.max.x, region.center().y + 7.5),
+                                    );
+                                    p.rect_filled(track, 7.0, pal().bar_track);
+                                    let mut fill = track;
+                                    fill.max.x = track.min.x + (bar_w * total as f32 / peak).max(5.0);
+                                    p.rect_filled(fill, 7.0, if i == 0 { TOP_BAR_GREEN } else { TOP_BAR_BLUE });
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(ui.available_width(), 28.0),
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(RichText::new(format_bytes(total)).size(12.5).color(pal().muted));
+                                        },
+                                    );
+                                });
+                                if i + 1 < shown {
+                                    ui.add_space(12.0);
+                                }
+                            }
                             });
-                            ui.add_space(12.0);
-                        }
                     });
                 },
             );
@@ -2086,8 +2104,14 @@ impl FluxApp {
                             .find(|g| g * GB >= peak)
                             .unwrap_or(400);
                         let axis = (axis_gb * GB) as f32;
+                        // Plot height 200 pt: the shared
+                        // middle-row body height — the Top
+                        // Applications scroll viewport beside
+                        // it is 200 too, so both cards total
+                        // the same height (the user's call,
+                        // 2026-11-23).
                         let (rect, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 160.0),
+                            Vec2::new(ui.available_width(), 200.0),
                             egui::Sense::hover(),
                         );
                         let p = ui.painter();
