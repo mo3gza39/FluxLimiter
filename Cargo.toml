@@ -1,6 +1,6 @@
 [package]
 name = "fluxlimiter"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 description = "FluxLimiter - a modern NetLimiter-like traffic monitor and limiter for Windows, written entirely in Rust"
 
@@ -15,6 +15,7 @@ sysinfo = "0.32"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_NetworkListManager",
     "Win32_Networking_WinSock",
     "Win32_System_Threading",
     "Win32_System_SystemInformation",
@@ -31,6 +32,7 @@ windows = { version = "0.58", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_System_Diagnostics_Etw",
+    "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_Time",
 ] }

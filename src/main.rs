@@ -800,11 +800,15 @@ impl Default for FluxApp {
     }
 }
 
-/// The connected Wi-Fi network for the Dashboard's Network
-/// card: `netsh wlan show interfaces` parsed on a worker
-/// thread (it takes ~100 ms — never on the UI thread). No
-/// Wi-Fi (a wired machine) returns None and the card falls
-/// back to a generic label.
+/// The connected network for the Dashboard's Network
+/// card, read on a worker thread (COM / a console call —
+/// never on the UI thread). The Network List Manager is
+/// asked first: it is the source Windows itself uses for
+/// the taskbar's network name, so it reports the real
+/// SSID on Wi-Fi and the network name on a cable. The
+/// `netsh wlan` parse below stays as a fallback for when
+/// the COM call fails outright. Nothing found returns
+/// None and the card falls back to a generic label.
 fn spawn_net_info_refresh(slot: &Arc<Mutex<Option<(String, bool)>>>) {
     let slot = slot.clone();
     std::thread::spawn(move || {
@@ -817,6 +821,48 @@ fn spawn_net_info_refresh(slot: &Arc<Mutex<Option<(String, bool)>>>) {
 
 #[cfg(windows)]
 fn query_net_info() -> Option<(String, bool)> {
+    network_name_nlm().or_else(query_net_info_netsh)
+}
+
+/// The Network List Manager lookup (COM, worker thread
+/// only): the first connected network's name — for Wi-Fi
+/// that name IS the SSID — plus `true`, because a network
+/// returned by the connected enumeration is by definition
+/// connected. Any failure along the way returns None so
+/// the caller falls back to the netsh parse.
+#[cfg(windows)]
+fn network_name_nlm() -> Option<(String, bool)> {
+    use windows::Win32::Networking::NetworkListManager::{
+        INetwork, INetworkListManager, NetworkListManager, NLM_ENUM_NETWORK_CONNECTED,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+    };
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let result = (|| -> Option<(String, bool)> {
+            let mgr: INetworkListManager =
+                CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL).ok()?;
+            let en = mgr.GetNetworks(NLM_ENUM_NETWORK_CONNECTED).ok()?;
+            let mut arr: [Option<INetwork>; 1] = [None];
+            let mut fetched: u32 = 0;
+            en.Next(&mut arr, Some(&mut fetched)).ok()?;
+            let net = arr[0].take()?;
+            let name = net.GetName().ok()?.to_string();
+            if name.is_empty() {
+                return None;
+            }
+            Some((name, true))
+        })();
+        if init {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+#[cfg(windows)]
+fn query_net_info_netsh() -> Option<(String, bool)> {
     use std::os::windows::process::CommandExt;
     let out = std::process::Command::new("netsh")
         .args(["wlan", "show", "interfaces"])
@@ -1576,8 +1622,9 @@ impl FluxApp {
 
     /// The Network card at the Dashboard header's right
     /// (the design the user approved 2026-11-22): Wi-Fi
-    /// glyph, "Network", the connected SSID and its state —
-    /// real data from netsh, refreshed in the background at
+    /// glyph, "Network", the connected network's name and
+    /// its state — real data from the Network List Manager
+    /// (netsh fallback), refreshed in the background at
     /// most every 20 s; clicking the card refreshes it now.
     fn network_card(&mut self, ui: &mut egui::Ui) {
         let stale = self
@@ -1632,12 +1679,19 @@ impl FluxApp {
             egui::FontId::proportional(11.0),
             state_color,
         );
-        p.text(
-            egui::pos2(rect.max.x - 13.0, rect.center().y),
-            egui::Align2::CENTER_CENTER,
-            "\u{2304}",
-            egui::FontId::proportional(15.0),
-            pal().muted,
+        // The card's chevron is painted, not a font glyph:
+        // U+2304 renders as an empty box on the user's
+        // system (the same failure as the table's kebab).
+        let chx = rect.max.x - 16.0;
+        let chy = rect.center().y;
+        let chs = Stroke::new(1.6_f32, pal().muted);
+        p.line_segment(
+            [egui::pos2(chx - 4.0, chy - 2.0), egui::pos2(chx, chy + 2.5)],
+            chs,
+        );
+        p.line_segment(
+            [egui::pos2(chx, chy + 2.5), egui::pos2(chx + 4.0, chy - 2.0)],
+            chs,
         );
         if resp.clicked() {
             self.net_info_at = None;
@@ -1740,11 +1794,11 @@ impl FluxApp {
                         ui.horizontal(|ui| {
                             let bar_color = if month_frac >= 0.9 { RED } else if month_frac >= 0.7 { AMBER } else { GREEN };
                             let bw = (ui.available_width() - 40.0).max(30.0);
-                            let (rect, _) = ui.allocate_exact_size(Vec2::new(bw, 7.0), egui::Sense::hover());
-                            ui.painter().rect_filled(rect, 3.5, pal().card_inner);
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(bw, 8.0), egui::Sense::hover());
+                            ui.painter().rect_filled(rect, 4.0, pal().card_inner);
                             let mut fill = rect;
                             fill.max.x = rect.min.x + bw * month_frac.clamp(0.0, 1.0);
-                            ui.painter().rect_filled(fill, 3.5, bar_color);
+                            ui.painter().rect_filled(fill, 4.0, bar_color);
                             ui.label(RichText::new(format!("{:.0}%", month_frac * 100.0)).size(11.5).color(pal().muted));
                         });
                     });
@@ -1818,23 +1872,39 @@ impl FluxApp {
                                 key.clone()
                             };
                             let tex = self.app_icon(ui.ctx(), &exe);
-                            ui.horizontal(|ui| {
-                                Self::icon_slot(ui, &tex);
-                                ui.add_sized(
-                                    [148.0, 18.0],
-                                    egui::Label::new(
-                                        RichText::new(name).size(12.5).color(pal().text),
-                                    )
-                                    .truncate(),
+                            ui.horizontal_centered(|ui| {
+                                // 24 px icons and a LEFT-aligned
+                                // name, as in the approved design
+                                // (add_sized centred the name —
+                                // the mismatch the user flagged).
+                                match &tex {
+                                    Some(t) => {
+                                        ui.add(egui::Image::new((t.id(), Vec2::splat(24.0))));
+                                    }
+                                    None => {
+                                        ui.allocate_space(Vec2::splat(24.0));
+                                    }
+                                }
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(170.0, 24.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(name).size(13.0).color(pal().text),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
                                 );
                                 let bar_w = (ui.available_width() - 62.0).max(40.0);
                                 let (rect, _) =
-                                    ui.allocate_exact_size(Vec2::new(bar_w, 8.0), egui::Sense::hover());
+                                    ui.allocate_exact_size(Vec2::new(bar_w, 12.0), egui::Sense::hover());
                                 let p = ui.painter();
-                                p.rect_filled(rect, 4.0, pal().card_inner);
+                                p.rect_filled(rect, 6.0, pal().card_inner);
                                 let mut fill = rect;
                                 fill.max.x = rect.min.x + (bar_w * total as f32 / peak).max(5.0);
-                                p.rect_filled(fill, 4.0, if i == 0 { GREEN } else { BLUE });
+                                p.rect_filled(fill, 6.0, if i == 0 { GREEN } else { BLUE });
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     ui.label(RichText::new(format_bytes(total)).size(12.0).color(pal().muted));
                                 });
@@ -1912,7 +1982,7 @@ impl FluxApp {
                         ];
                         for (i, (date, r, s)) in days.iter().enumerate() {
                             let cx = plot.min.x + slot * i as f32 + slot / 2.0;
-                            let bw = (slot * 0.52).min(40.0);
+                            let bw = (slot * 0.62).min(54.0);
                             let down_h = *r as f32 / axis * plot.height();
                             let up_h = *s as f32 / axis * plot.height();
                             if down_h > 0.5 {
@@ -2281,6 +2351,24 @@ impl FluxApp {
                                         egui::Layout::top_down(egui::Align::Min),
                                         None,
                                     );
+                                    // The approved design's dropdowns
+                                    // are dark and integrated — the
+                                    // opaque dd_fill with the solid
+                                    // input border — not the theme's
+                                    // translucent capsule fill, which
+                                    // read as a light stock widget.
+                                    cui.style_mut().visuals.widgets.inactive.bg_fill = pal().dd_fill;
+                                    cui.style_mut().visuals.widgets.inactive.weak_bg_fill = pal().dd_fill;
+                                    cui.style_mut().visuals.widgets.inactive.bg_stroke =
+                                        Stroke::new(1.0_f32, pal().dd_stroke);
+                                    cui.style_mut().visuals.widgets.hovered.bg_fill = pal().dd_hover;
+                                    cui.style_mut().visuals.widgets.hovered.weak_bg_fill = pal().dd_hover;
+                                    cui.style_mut().visuals.widgets.hovered.bg_stroke =
+                                        Stroke::new(1.0_f32, pal().dd_stroke);
+                                    cui.style_mut().visuals.widgets.open.bg_fill = pal().dd_fill;
+                                    cui.style_mut().visuals.widgets.open.weak_bg_fill = pal().dd_fill;
+                                    cui.style_mut().visuals.widgets.open.bg_stroke =
+                                        Stroke::new(1.0_f32, pal().dd_stroke);
                                     egui::ComboBox::from_id_salt(format!(
                                         "dash-lim-{key}-{is_down}"
                                     ))
@@ -2327,7 +2415,7 @@ impl FluxApp {
                                 );
                                 let sresp = ui.interact(
                                     srect,
-                                    egui::Id::new("dash-shield"),
+                                    egui::Id::new(format!("dash-shield-{key}")),
                                     egui::Sense::click(),
                                 );
                                 paint_shield(&p, srect, rule.blocked, sresp.hovered());
@@ -2379,11 +2467,10 @@ impl FluxApp {
                                     Stroke::NONE;
                                 kui.style_mut().visuals.widgets.hovered.weak_bg_fill = cap_fill();
                                 kui.style_mut().visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+                                kui.style_mut().spacing.interact_size = Vec2::new(26.0, 26.0);
                                 let mut open_quick = false;
                                 let mut toggle_block = false;
-                                kui.menu_button(
-                                    RichText::new("\u{22EE}").size(15.0).color(pal().muted),
-                                    |ui| {
+                                let kresp = kui.menu_button("", |ui| {
                                         ui.set_min_width(190.0);
                                         if ui.button("Set limit...").clicked() {
                                             open_quick = true;
@@ -2426,8 +2513,19 @@ impl FluxApp {
                                             toggle_block = true;
                                             ui.close_menu();
                                         }
-                                    },
-                                );
+                                });
+                                // The kebab is painted dots, not the
+                                // U+22EE glyph — on the user's
+                                // system it renders as an empty box.
+                                let kr = kresp.response.rect;
+                                let kc = if kresp.response.hovered() { pal().text } else { pal().muted };
+                                for dy in [-5.0_f32, 0.0, 5.0] {
+                                    kui.painter().circle_filled(
+                                        egui::pos2(kr.center().x, kr.center().y + dy),
+                                        1.7,
+                                        kc,
+                                    );
+                                }
                                 if open_quick {
                                     self.quick_limit = Some(QuickLimit::from_rule(&rule));
                                 }
