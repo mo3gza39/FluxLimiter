@@ -309,32 +309,36 @@ struct Palette {
     nav_text: Color32,
 }
 
-/// Dark palette: the navy of the dashboard design the user
-/// approved on 2026-11-22 ("the colours in this screenshot are
-/// the ones I want") — app #0a1526, sidebar #081120, card
-/// #101f38, search/inner #16273f, pill #1b2c47, card border
-/// #172434 (concept-measured, 2026-11-23), input border
-/// #2a4066, row divider #142441.
+/// Dark palette: PIXEL-MEASURED from the user's concept
+/// image (2026-11-23, v0.3.13 — the earlier c7 values were
+/// eyeballed and he flagged that the colours did not match
+/// the concept). A dark, low-contrast teal-navy: surfaces
+/// sit close together and the border does the separating.
+/// bg #06141e, sidebar #0b1b28, card #091722, inner
+/// #0c1826, row tile #081420, border #172434, nav
+/// selected #013d85, muted #8b98a8. The capsule line
+/// (dd_stroke #2a4066) is his settled trial value and is
+/// deliberately NOT part of the re-base.
 const DARK_PALETTE: Palette = Palette {
-    bg: Color32::from_rgb(10, 21, 38),
-    sidebar: Color32::from_rgb(8, 17, 32),
-    card: Color32::from_rgb(16, 31, 56),
-    card_inner: Color32::from_rgb(22, 39, 63),
-    tile: Color32::from_rgb(19, 36, 61),
+    bg: Color32::from_rgb(6, 20, 30),
+    sidebar: Color32::from_rgb(11, 27, 40),
+    card: Color32::from_rgb(9, 23, 34),
+    card_inner: Color32::from_rgb(12, 24, 38),
+    tile: Color32::from_rgb(8, 20, 32),
     border: Color32::from_rgb(23, 36, 52),
     bar_track: Color32::from_rgb(18, 35, 51),
     tile_green: (Color32::from_rgb(4, 64, 44), Color32::from_rgb(24, 96, 66)),
     tile_blue: (Color32::from_rgb(5, 45, 90), Color32::from_rgb(26, 72, 122)),
     tile_purple: (Color32::from_rgb(42, 32, 86), Color32::from_rgb(68, 56, 112)),
-    row_line: Color32::from_rgb(20, 36, 65),
-    muted: Color32::from_rgb(139, 160, 194),
-    text: Color32::from_rgb(240, 246, 255),
+    row_line: Color32::from_rgb(15, 30, 44),
+    muted: Color32::from_rgb(139, 152, 168),
+    text: Color32::from_rgb(237, 243, 249),
     amber_bg: Color32::from_rgb(45, 34, 14),
-    dd_fill: Color32::from_rgb(27, 44, 71),
-    dd_hover: Color32::from_rgb(35, 57, 90),
+    dd_fill: Color32::from_rgb(14, 30, 43),
+    dd_hover: Color32::from_rgb(24, 42, 60),
     dd_stroke: Color32::from_rgb(42, 64, 102),
-    nav_sel: Color32::from_rgb(27, 58, 107),
-    nav_hov: Color32::from_rgb(18, 42, 74),
+    nav_sel: Color32::from_rgb(1, 61, 133),
+    nav_hov: Color32::from_rgb(10, 40, 75),
     nav_text: Color32::from_rgb(199, 213, 234),
 };
 
