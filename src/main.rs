@@ -1717,10 +1717,13 @@ impl FluxApp {
         // The five rectangles are FIXED and equal (his
         // word, 2026-11-23 16:05): a card's size never
         // follows its content — only the number inside
-        // changes. Each card clips its content to its
-        // own rect and the long labels truncate, so a
-        // long value or network name can never widen
-        // or overflow its card.
+        // changes. The Frame shrink-wraps its content,
+        // so each card first allocates an invisible
+        // full-width strip that pins the Frame to the
+        // column's full width; each card also clips its
+        // content to its own rect and the long labels
+        // truncate, so a long value or network name can
+        // never widen or overflow its card.
         let (d_down, d_up) = self.stats.today();
         let (m_down, m_up) = self.stats.current_month();
         let month_total = m_down + m_up;
@@ -1756,6 +1759,7 @@ impl FluxApp {
             Self::card(&mut cols[0], |ui| {
                 ui.set_clip_rect(ui.max_rect());
                 ui.set_min_height(80.0);
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 80.0),
                     egui::Layout::left_to_right(egui::Align::Center),
@@ -1773,6 +1777,7 @@ impl FluxApp {
             Self::card(&mut cols[1], |ui| {
                 ui.set_clip_rect(ui.max_rect());
                 ui.set_min_height(80.0);
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 80.0),
                     egui::Layout::left_to_right(egui::Align::Center),
@@ -1790,6 +1795,7 @@ impl FluxApp {
             Self::card(&mut cols[2], |ui| {
                 ui.set_clip_rect(ui.max_rect());
                 ui.set_min_height(80.0);
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 80.0),
                     egui::Layout::left_to_right(egui::Align::Center),
@@ -1812,6 +1818,7 @@ impl FluxApp {
             Self::card(&mut cols[3], |ui| {
                 ui.set_clip_rect(ui.max_rect());
                 ui.set_min_height(80.0);
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 80.0),
                     egui::Layout::left_to_right(egui::Align::Center),
@@ -1849,6 +1856,7 @@ impl FluxApp {
             Self::card(&mut cols[4], |ui| {
                 ui.set_clip_rect(ui.max_rect());
                 ui.set_min_height(80.0);
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 let row = ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 80.0),
                     egui::Layout::left_to_right(egui::Align::Center),
