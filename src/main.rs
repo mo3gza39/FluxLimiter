@@ -1256,6 +1256,22 @@ impl FluxApp {
             .show(ui, add);
     }
 
+    /// The Dashboard KPI cards' frame (the user's call,
+    /// 2026-11-24): same card styling, but a 5 pt vertical
+    /// margin instead of 16, so with the 70 pt content the
+    /// card totals exactly 80 pt tall — all five of them.
+    /// The 44 pt tile keeps its air: 5 margin + (70 − 44) / 2
+    /// centred = 18 pt between the tile and the card edge.
+    fn kpi_card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) {
+        egui::Frame::none()
+            .fill(pal().card)
+            .stroke(Stroke::new(1.0_f32, pal().border))
+            .rounding(16.0)
+            .shadow(card_shadow())
+            .inner_margin(egui::Margin::symmetric(16.0, 5.0))
+            .show(ui, add);
+    }
+
     /// A hairline divider in the palette's row-line colour,
     /// the design's one separator (rules list, settings rows,
     /// the table header).
@@ -1781,12 +1797,12 @@ impl FluxApp {
         let net_state_color = if net_connected { GREEN } else { pal().muted };
         let mut net_clicked = false;
         ui.columns(5, |cols| {
-            Self::card(&mut cols[0], |ui| {
+            Self::kpi_card(&mut cols[0], |ui| {
                 ui.set_clip_rect(ui.max_rect());
-                ui.set_min_height(80.0);
+                ui.set_min_height(70.0);
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 80.0),
+                    egui::vec2(ui.available_width(), 70.0),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
@@ -1799,12 +1815,12 @@ impl FluxApp {
                     },
                 );
             });
-            Self::card(&mut cols[1], |ui| {
+            Self::kpi_card(&mut cols[1], |ui| {
                 ui.set_clip_rect(ui.max_rect());
-                ui.set_min_height(80.0);
+                ui.set_min_height(70.0);
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 80.0),
+                    egui::vec2(ui.available_width(), 70.0),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
@@ -1817,12 +1833,12 @@ impl FluxApp {
                     },
                 );
             });
-            Self::card(&mut cols[2], |ui| {
+            Self::kpi_card(&mut cols[2], |ui| {
                 ui.set_clip_rect(ui.max_rect());
-                ui.set_min_height(80.0);
+                ui.set_min_height(70.0);
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 80.0),
+                    egui::vec2(ui.available_width(), 70.0),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
@@ -1840,12 +1856,12 @@ impl FluxApp {
                     },
                 );
             });
-            Self::card(&mut cols[3], |ui| {
+            Self::kpi_card(&mut cols[3], |ui| {
                 ui.set_clip_rect(ui.max_rect());
-                ui.set_min_height(80.0);
+                ui.set_min_height(70.0);
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 80.0),
+                    egui::vec2(ui.available_width(), 70.0),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
@@ -1878,12 +1894,12 @@ impl FluxApp {
                     },
                 );
             });
-            Self::card(&mut cols[4], |ui| {
+            Self::kpi_card(&mut cols[4], |ui| {
                 ui.set_clip_rect(ui.max_rect());
-                ui.set_min_height(80.0);
+                ui.set_min_height(70.0);
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 let row = ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 80.0),
+                    egui::vec2(ui.available_width(), 70.0),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
@@ -1942,14 +1958,21 @@ impl FluxApp {
         let gap = 12.0;
         let left_w = ((total_w - gap) * 0.46).max(280.0);
         let right_w = (total_w - gap - left_w).max(280.0);
+        // Both middle cards are pinned to the same height
+        // (the user's catch, 2026-11-24): the slots give
+        // 272 pt of room so the Top list's 200 pt scroll
+        // viewport is never clamped by its slot (at 246 the
+        // Daily card, whose plot forces its full 200, came
+        // out 26 px taller), and both card closures carry
+        // the same 231 pt minimum inner height.
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             ui.allocate_ui_with_layout(
-                egui::vec2(left_w, 246.0),
+                egui::vec2(left_w, 272.0),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     Self::card(ui, |ui| {
-                        ui.set_min_height(214.0);
+                        ui.set_min_height(231.0);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Top Applications").size(15.0).strong().color(pal().text));
                             ui.label(RichText::new("(Today)").size(12.0).color(pal().muted));
@@ -2076,11 +2099,11 @@ impl FluxApp {
                 },
             );
             ui.allocate_ui_with_layout(
-                egui::vec2(right_w, 246.0),
+                egui::vec2(right_w, 272.0),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     Self::card(ui, |ui| {
-                        ui.set_min_height(214.0);
+                        ui.set_min_height(231.0);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Daily Usage").size(15.0).strong().color(pal().text));
                             ui.label(RichText::new("(Last 7 Days)").size(12.0).color(pal().muted));
