@@ -992,18 +992,12 @@ fn ellipse_points(c: egui::Pos2, rx: f32, ry: f32, a0: f32, a1: f32, n: usize) -
 /// Segoe UI has no reliable Wi-Fi character.
 fn paint_wifi(p: &egui::Painter, c: egui::Pos2, color: Color32) {
     use std::f32::consts::PI;
-    let dark = !LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed);
-    for r in [6.0_f32, 10.5, 15.0] {
-        let pts = ellipse_points(c, r, r, PI * 1.14, PI * 1.86, 14);
-        if dark {
-            p.add(egui::Shape::line(pts.clone(), Stroke::new(5.0_f32, color.gamma_multiply(0.16))));
-        }
-        p.add(egui::Shape::line(pts, Stroke::new(2.1_f32, color)));
+    let cc = egui::pos2(c.x, c.y + 3.0);
+    for r in [8.0_f32, 15.0] {
+        let pts = ellipse_points(cc, r, r, PI * 1.183, PI * 1.817, 18);
+        p.add(egui::Shape::line(pts, Stroke::new(3.1_f32, color)));
     }
-    if dark {
-        p.circle_filled(egui::pos2(c.x, c.y + 1.5), 4.5, color.gamma_multiply(0.18));
-    }
-    p.circle_filled(egui::pos2(c.x, c.y + 1.5), 2.2, color);
+    p.circle_filled(cc, 2.6, color);
 }
 
 /// The Download / Upload arrow for the KPI tiles, painted
