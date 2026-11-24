@@ -2034,7 +2034,7 @@ impl FluxApp {
                 // table's kebab); a click on the card
                 // forces a network refresh.
                 let rr = row.response.rect;
-                let chx = rr.max.x - 4.0;
+                let chx = rr.max.x - 8.0;
                 let chy = rr.center().y;
                 let chs = Stroke::new(1.6_f32, pal().muted);
                 let p = ui.painter();
@@ -2373,7 +2373,7 @@ impl FluxApp {
                     // the user's word: every control in this
                     // card header is one family.
                     ui.scope(|ui| {
-                        ui.style_mut().spacing.button_padding = egui::vec2(8.0, 6.0);
+                        ui.style_mut().spacing.button_padding = egui::vec2(8.0, 3.0);
                         let v = &mut ui.style_mut().visuals;
                         v.widgets.inactive.bg_fill = pal().card_inner;
                         v.widgets.inactive.weak_bg_fill = pal().card_inner;
@@ -2573,7 +2573,7 @@ impl FluxApp {
             let total_w = 76.0;
             let lim_w = 130.0;
             let action_w = 74.0;
-            let panel_reserve = if panel_app.is_some() { 220.0 } else { 0.0 };
+            let panel_reserve = if panel_app.is_some() { 232.0 } else { 0.0 };
             let app_w = (full_w - 696.0 - panel_reserve).max(150.0);
             let row_w = app_w + status_w + down_w + up_w + total_w + 2.0 * lim_w + action_w;
             let x_status = app_w;
@@ -2653,18 +2653,18 @@ impl FluxApp {
                         // on the user's screen, 2026-11-24).
                         p.add(egui::Shape::convex_polygon(
                             vec![
-                                egui::pos2(ax + 1.0, hy - 6.5),
-                                egui::pos2(ax + 8.0, hy - 6.5),
-                                egui::pos2(ax + 4.5, hy - 2.5),
+                                egui::pos2(ax + 4.5, hy - 6.5),
+                                egui::pos2(ax + 1.0, hy - 2.5),
+                                egui::pos2(ax + 8.0, hy - 2.5),
                             ],
                             pal().muted,
                             Stroke::NONE,
                         ));
                         p.add(egui::Shape::convex_polygon(
                             vec![
-                                egui::pos2(ax + 1.0, hy + 6.5),
-                                egui::pos2(ax + 8.0, hy + 6.5),
-                                egui::pos2(ax + 4.5, hy + 2.5),
+                                egui::pos2(ax + 1.0, hy + 2.5),
+                                egui::pos2(ax + 8.0, hy + 2.5),
+                                egui::pos2(ax + 4.5, hy + 6.5),
                             ],
                             pal().muted,
                             Stroke::NONE,
@@ -2704,7 +2704,7 @@ impl FluxApp {
                 // 2026-11-24): a hairline in each column
                 // gap, header and rows alike.
                 for bx in [x_status, x_down, x_up, x_total, x_lim_d, x_lim_u, x_action] {
-                    let vx = hrect.min.x + bx - 12.0;
+                    let vx = hrect.min.x + bx - 7.0;
                     p.line_segment(
                         [
                             egui::pos2(vx, hrect.min.y + 4.0),
@@ -2730,7 +2730,7 @@ impl FluxApp {
             // table's right edge and the free space beyond
             // it belongs to the detail panel.
             ui.allocate_ui_with_layout(
-                Vec2::new(row_w, scroll_h),
+                Vec2::new(row_w + 14.0, scroll_h),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
             egui::ScrollArea::vertical()
@@ -2768,7 +2768,7 @@ impl FluxApp {
                             // hairline in each column gap,
                             // matching the header's.
                             for bx in [x_status, x_down, x_up, x_total, x_lim_d, x_lim_u, x_action] {
-                                let vx = rect.min.x + bx - 12.0;
+                                let vx = rect.min.x + bx - 7.0;
                                 p.line_segment(
                                     [
                                         egui::pos2(vx, rect.min.y),
@@ -2902,7 +2902,7 @@ impl FluxApp {
                                     let mut label = limit_label(cur);
                                     let crect = egui::Rect::from_min_size(
                                         egui::pos2(lx, cy - 11.0),
-                                        Vec2::new(122.0, 22.0),
+                                        Vec2::new(116.0, 22.0),
                                     );
                                     let mut cui = ui.child_ui(
                                         crect,
@@ -2950,7 +2950,7 @@ impl FluxApp {
                                         "dash-lim-{key}-{is_down}"
                                     ))
                                     .selected_text(RichText::new(label.clone()).size(13.5))
-                                    .width(122.0)
+                                    .width(116.0)
                                     .show_ui(&mut cui, |ui| {
                                         for preset in LIMIT_PRESETS_KBPS {
                                             if ui
@@ -3168,7 +3168,7 @@ impl FluxApp {
             // anchored to the header's origin so the table
             // layout never moves when it opens.
             if let Some(papp) = &panel_app {
-                let panel_pos = egui::pos2(hrect.min.x + row_w + 12.0, hrect.min.y);
+                let panel_pos = egui::pos2(hrect.min.x + row_w + 20.0, hrect.min.y);
                 let papp = papp.clone();
                 egui::Area::new(egui::Id::new("dash-app-panel"))
                     .fixed_pos(panel_pos)
