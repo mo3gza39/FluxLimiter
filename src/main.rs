@@ -1051,29 +1051,25 @@ fn paint_database(p: &egui::Painter, c: egui::Pos2, color: Color32) {
 
 /// The calendar glyph for the Monthly Usage tile.
 fn paint_calendar(p: &egui::Painter, c: egui::Pos2, color: Color32) {
-    let s = Stroke::new(1.5_f32, color);
-    let rect = egui::Rect::from_center_size(c, Vec2::new(17.0, 15.0));
-    p.rect_stroke(rect, 2.5, s);
+    let s = Stroke::new(1.8_f32, color);
+    let rect = egui::Rect::from_center_size(c + egui::vec2(0.0, 1.0), Vec2::new(19.0, 16.0));
+    p.rect_stroke(rect, 3.0, s);
     p.line_segment(
-        [
-            egui::pos2(rect.min.x, c.y - 2.5),
-            egui::pos2(rect.max.x, c.y - 2.5),
-        ],
+        [egui::pos2(rect.min.x, rect.min.y + 5.0), egui::pos2(rect.max.x, rect.min.y + 5.0)],
         s,
     );
     for dx in [-4.5_f32, 4.5] {
         p.line_segment(
-            [
-                egui::pos2(c.x + dx, c.y - 9.5),
-                egui::pos2(c.x + dx, c.y - 5.0),
-            ],
+            [egui::pos2(c.x + dx, rect.min.y - 2.5), egui::pos2(c.x + dx, rect.min.y + 1.5)],
             s,
         );
     }
+    p.line_segment(
+        [egui::pos2(c.x - 3.5, rect.max.y - 3.5), egui::pos2(c.x + 3.5, rect.min.y + 8.5)],
+        Stroke::new(1.5_f32, color),
+    );
 }
 
-/// The shield action glyph (the table's Block toggle):
-/// outline in the state colour, rose-filled while blocked.
 fn paint_shield(p: &egui::Painter, rect: egui::Rect, blocked: bool, hovered: bool) {
     let c = rect.center();
     // The concept's shield, traced from it (the user's
@@ -1320,13 +1316,16 @@ impl FluxApp {
                 .stroke(Stroke::new(1.0_f32, pal().border))
                 .rounding(16.0)
                 .shadow(card_shadow())
-                .inner_margin(egui::Margin::symmetric(14.0, 8.0))
-                .show(ui, add);
+                .inner_margin(egui::Margin::symmetric(14.0, 6.0))
+                .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                add(ui)
+            });
         }
 
     fn kpi_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
         let (region, resp) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), 74.0),
+            egui::vec2(ui.available_width(), 62.0),
             egui::Sense::hover(),
         );
         let mut cui = ui.new_child(
@@ -1901,8 +1900,8 @@ impl FluxApp {
             .map(|(s, _)| s.clone())
             .unwrap_or_else(|| "Wi-Fi".to_string());
         let mut net_clicked = false;
-        const KPI_H: f32 = 74.0;
-        const TILE_SZ: f32 = 44.0;
+        const KPI_H: f32 = 62.0;
+        const TILE_SZ: f32 = 40.0;
         let g_col = green_text();
         let b_col = blue_text();
 
@@ -1917,6 +1916,7 @@ impl FluxApp {
                     Self::kpi_tile(ui.painter(), tile, pal().tile_green.0);
                     paint_arrow(ui.painter(), tile.center(), g_col, true);
                     ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         ui.label(RichText::new("Download").size(12.5).color(pal().muted));
                         ui.label(
                             RichText::new(format_speed(self.snap.down_bps, self.use_bits))
@@ -1938,6 +1938,7 @@ impl FluxApp {
                     Self::kpi_tile(ui.painter(), tile, pal().tile_blue.0);
                     paint_arrow(ui.painter(), tile.center(), b_col, false);
                     ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         ui.label(RichText::new("Upload").size(12.5).color(pal().muted));
                         ui.label(
                             RichText::new(format_speed(self.snap.up_bps, self.use_bits))
@@ -1964,6 +1965,7 @@ impl FluxApp {
                     };
                     paint_database(ui.painter(), tile.center(), db_col);
                     ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         ui.label(RichText::new("Daily Usage").size(12.5).color(pal().muted));
                         ui.label(
                             RichText::new(format_bytes(d_down.saturating_add(d_up)))
@@ -1990,9 +1992,10 @@ impl FluxApp {
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 Self::kpi_row(ui, |ui| {
                     let (tile, _) = ui.allocate_exact_size(Vec2::splat(TILE_SZ), egui::Sense::hover());
-                    Self::kpi_tile(ui.painter(), tile, pal().card_inner);
+                    Self::kpi_tile(ui.painter(), tile, if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) { Color32::from_rgb(226, 232, 240) } else { Color32::from_rgb(28, 45, 72) });
                     paint_calendar(ui.painter(), tile.center(), pal().text);
                     ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         ui.label(RichText::new("Monthly Usage").size(12.5).color(pal().muted));
                         ui.add(
                             egui::Label::new(
@@ -2032,6 +2035,7 @@ impl FluxApp {
                     Self::kpi_tile(ui.painter(), tile, tf);
                     paint_wifi(ui.painter(), tile.center() + egui::vec2(0.0, 4.0), net_state_color);
                     ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         ui.set_max_width((ui.available_width() - 20.0).max(40.0));
                         ui.label(RichText::new("Network").size(12.5).color(pal().muted));
                         ui.add(
