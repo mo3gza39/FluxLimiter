@@ -2436,7 +2436,8 @@ impl FluxApp {
                             });
                         });
                 });
-            });
+                },
+            );
             ui.add_space(8.0);
             if !self.snap.etw_active {
                 match self.snap.etw_error {
@@ -3415,7 +3416,14 @@ impl FluxApp {
                 |ui| {
         // ---- active applications table ----
         Self::card(ui, |ui| {
-            ui.horizontal(|ui| {
+            // The card's header row lives in a fixed 32 pt
+            // container (the user's spec, 2026-11-24): the
+            // right-to-left search layout inside it can no
+            // longer stretch the row vertically.
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 32.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
                 ui.label(RichText::new("Active Applications").size(15.0).strong().color(pal().text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // The search box is a framed pill with a
@@ -3424,7 +3432,7 @@ impl FluxApp {
                         .fill(pal().card_inner)
                         .stroke(Stroke::new(1.0_f32, pal().border))
                         .rounding(9.0)
-                        .inner_margin(egui::Margin::symmetric(9.0, 4.0))
+                        .inner_margin(egui::Margin::symmetric(9.0, 3.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 let (icon_rect, _) = ui.allocate_exact_size(
@@ -3513,12 +3521,12 @@ impl FluxApp {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(10.0);
                 for (width, label, col) in [
-                    (226.0, "APPLICATION", Some(SortCol::Name)),
-                    (76.0, "TYPE", None),
-                    (84.0, "CONNECTIONS", Some(SortCol::Connections)),
-                    (140.0, "DOWN (RATE \u{00b7} TOTAL)", Some(SortCol::Down)),
-                    (140.0, "UP (RATE \u{00b7} TOTAL)", Some(SortCol::Up)),
-                    (206.0, "LIMIT DOWN / UP (KB/s)", None),
+                    (178.0, "APPLICATION", Some(SortCol::Name)),
+                    (68.0, "TYPE", None),
+                    (74.0, "CONNECTIONS", Some(SortCol::Connections)),
+                    (174.0, "DOWN (RATE \u{00b7} TOTAL)", Some(SortCol::Down)),
+                    (174.0, "UP (RATE \u{00b7} TOTAL)", Some(SortCol::Up)),
+                    (204.0, "LIMIT DOWN / UP (KB/s)", None),
                     (64.0, "ACTION", None),
                 ] {
                     let (rect, resp) = ui.allocate_exact_size(
@@ -3644,7 +3652,7 @@ impl FluxApp {
                     // widget is the Block button, placed
                     // with ui.put at its column rect.
                     let (tile, tile_resp) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 42.0),
+                        Vec2::new(ui.available_width(), 36.0),
                         egui::Sense::click(),
                     );
                     tile_resp_out = Some(tile_resp);
@@ -3668,16 +3676,19 @@ impl FluxApp {
                     // tint when selected) separates and
                     // marks them.
                     // Column geometry from the tile's left
-                    // edge (10px inset): icon, name 192,
-                    // type 76, connections 84, down 140,
-                    // up 140, limit 206, action 64 — the
-                    // same widths the header above uses.
+                    // edge (10px inset, the user's spec,
+                    // 2026-11-24): application 178 (icon
+                    // zone 28 + name zone 150), type 68,
+                    // connections 74, down 174, up 174,
+                    // limit 204, action 64 — the same
+                    // widths the header above uses, 946 in
+                    // all.
                     let cy = tile.center().y;
                     let mut x = tile.min.x + 10.0;
                     if let Some(t) = &tex {
                         let icon_rect = egui::Rect::from_min_size(
-                            egui::pos2(x + 2.0, cy - 12.0),
-                            Vec2::splat(24.0),
+                            egui::pos2(x + 2.0, cy - 10.0),
+                            Vec2::splat(20.0),
                         );
                         p.image(
                             t.id(),
@@ -3689,7 +3700,7 @@ impl FluxApp {
                             egui::Color32::WHITE,
                         );
                     }
-                    x += 34.0;
+                    x += 28.0;
                     let font = egui::FontId::proportional(13.0);
                     // The name paints through a painter
                     // clipped to its own column: the
@@ -3702,7 +3713,7 @@ impl FluxApp {
                     // point 10 — a changed button label alone
                     // does not read as "blocked"); the name's
                     // clip shrinks to make room for it.
-                    let name_clip_w = if rule.blocked { 118.0 } else { 186.0 };
+                    let name_clip_w = if rule.blocked { 86.0 } else { 144.0 };
                     let name_clip = egui::Rect::from_min_max(
                         egui::pos2(x, tile.min.y),
                         egui::pos2(x + name_clip_w, tile.max.y),
@@ -3723,7 +3734,7 @@ impl FluxApp {
                                 .x
                         }) + 12.0;
                         let badge_rect = egui::Rect::from_min_size(
-                            egui::pos2(x + 186.0 - bw, cy - 7.5),
+                            egui::pos2(x + 144.0 - bw, cy - 7.5),
                             Vec2::new(bw, 15.0),
                         );
                         p.rect_filled(badge_rect, 5.0, danger_bg());
@@ -3736,7 +3747,7 @@ impl FluxApp {
                             danger_text(),
                         );
                     }
-                    x += 192.0;
+                    x += 150.0;
                     let cat = app_category(&app);
                     // Type badge in the on-tile capsule
                     // degree: a fuller tint of the category
@@ -3780,7 +3791,7 @@ impl FluxApp {
                         badge_font,
                         badge_fg,
                     );
-                    x += 76.0;
+                    x += 68.0;
                     if app.connections > 0 {
                         p.circle_filled(egui::pos2(x + 3.0, cy), 2.5, GREEN);
                         p.text(
@@ -3799,7 +3810,7 @@ impl FluxApp {
                             pal().muted,
                         );
                     }
-                    x += 84.0;
+                    x += 74.0;
                     // Per-app usage from the ETW engine:
                     // live rate + cumulative total. Shown
                     // for every row (System rows included);
@@ -3811,42 +3822,56 @@ impl FluxApp {
                     // invented number.
                     for (is_down, rate, total) in [(true, app.down_rate, app.down_bytes), (false, app.up_rate, app.up_bytes)] {
                         let active_color = if is_down { GREEN } else { BLUE };
+                        // Each cell paints through its own
+                        // clipped painter (the user's spec,
+                        // 2026-11-24): the clip ends 6 px
+                        // before the next column, so a long
+                        // rate + total can never run into
+                        // the neighbouring cell again. The
+                        // speed is 12.5 and the total suffix
+                        // 11.5, so the pair fits the 168
+                        // clip comfortably.
+                        let cp = p.clone().with_clip_rect(egui::Rect::from_min_max(
+                            egui::pos2(x, tile.min.y),
+                            egui::pos2(x + 168.0, tile.max.y),
+                        ));
+                        let cell_font = egui::FontId::proportional(12.5);
                         if self.snap.etw_active {
                             let speed_text = format_speed(rate, self.use_bits);
                             let is_active = rate > 0.0;
                             let rate_color = if is_active { active_color } else { pal().muted };
-                            let r = p.text(
+                            let r = cp.text(
                                 egui::pos2(x, cy),
                                 egui::Align2::LEFT_CENTER,
                                 speed_text,
-                                font.clone(),
+                                cell_font.clone(),
                                 rate_color,
                             );
-                            p.text(
+                            cp.text(
                                 egui::pos2(r.max.x + 5.0, cy),
                                 egui::Align2::LEFT_CENTER,
                                 format!("\u{b7} {}", format_bytes(total)),
-                                font.clone(),
+                                egui::FontId::proportional(11.5),
                                 pal().muted.gamma_multiply(0.85),
                             );
                         } else if total > 0 {
-                            p.text(
+                            cp.text(
                                 egui::pos2(x, cy),
                                 egui::Align2::LEFT_CENTER,
                                 format_bytes(total),
-                                font.clone(),
+                                cell_font.clone(),
                                 pal().text,
                             );
                         } else {
-                            p.text(
+                            cp.text(
                                 egui::pos2(x, cy),
                                 egui::Align2::LEFT_CENTER,
                                 "\u{2014}",
-                                font.clone(),
+                                cell_font.clone(),
                                 pal().muted,
                             );
                         }
-                        x += 140.0;
+                        x += 174.0;
                     }
                     if has_path {
                         // The limit pill: a display of
@@ -3861,8 +3886,8 @@ impl FluxApp {
                         let has_limit =
                             rule.limit_down_kbps.is_some() || rule.limit_up_kbps.is_some();
                         let pill = egui::Rect::from_min_size(
-                            egui::pos2(x, cy - 13.0),
-                            Vec2::new(if has_limit { 136.0 } else { 196.0 }, 26.0),
+                            egui::pos2(x, cy - 12.0),
+                            Vec2::new(if has_limit { 134.0 } else { 194.0 }, 24.0),
                         );
                         // The limit pill in the on-tile
                         // capsule degree (fuller fill, softer
@@ -3916,7 +3941,7 @@ impl FluxApp {
                                     .x
                             }) + 12.0;
                             let tag_rect = egui::Rect::from_min_size(
-                                egui::pos2(x + 142.0, cy - 8.0),
+                                egui::pos2(x + 138.0, cy - 8.0),
                                 Vec2::new(tw, 16.0),
                             );
                             p.rect_filled(tag_rect, 5.0, warn_bg());
@@ -3936,7 +3961,7 @@ impl FluxApp {
                         if pill_hover {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
-                        x += 206.0;
+                        x += 204.0;
                         let btn_rect = egui::Rect::from_min_size(
                             egui::pos2(x, cy - 11.0),
                             Vec2::new(64.0, 22.0),
@@ -4003,7 +4028,7 @@ impl FluxApp {
                             font.clone(),
                             pal().muted,
                         );
-                        x += 206.0;
+                        x += 204.0;
                         if is_system_row {
                             let btn_rect = egui::Rect::from_min_size(
                                 egui::pos2(x, cy - 11.0),
@@ -4087,17 +4112,19 @@ impl FluxApp {
                             // short of opening the side panel.
                             // The pill's rect is fixed by the
                             // shared column geometry (x offset
-                            // 676 from the tile's left edge).
+                            // 678 from the tile's left edge:
+                            // 10 inset + 178 + 68 + 74 + 174
+                            // + 174).
                             if has_path {
                                 if let (Some(trect), Some(pos)) =
                                     (tile_rect_out, resp.interact_pointer_pos())
                                 {
                                     let pill_rect = egui::Rect::from_min_size(
                                         egui::pos2(
-                                            trect.min.x + 676.0,
-                                            trect.center().y - 13.0,
+                                            trect.min.x + 678.0,
+                                            trect.center().y - 12.0,
                                         ),
-                                        Vec2::new(196.0, 26.0),
+                                        Vec2::new(194.0, 24.0),
                                     );
                                     if pill_rect.contains(pos) {
                                         let cur = self
