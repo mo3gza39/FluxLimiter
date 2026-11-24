@@ -4447,102 +4447,162 @@ impl FluxApp {
     /// them instantly (saved to the rules store; a block change
     /// also queues the firewall apply) without leaving the page.
     fn quick_limit_window(&mut self, ctx: &egui::Context) {
-        let Some(mut q) = self.quick_limit.take() else { return };
-        let mut open = true;
-        let mut apply = false;
-        let mut cancel = false;
-        egui::Window::new(format!("Quick limit - {}", q.name))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(320.0)
-            // An explicit card frame in the app palette:
-            // the default window frame's title bar is a
-            // grey-brown that clashes with the theme (the
-            // user's screenshot showed it plainly).
-            .frame(
-                egui::Frame::none()
-                    .fill(pal().card)
-                    .stroke(Stroke::new(1.0_f32, pal().border))
-                    .rounding(16.0)
-                    .shadow(card_shadow())
-                    .inner_margin(egui::Margin::same(14.0)),
-            )
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-14.0, -14.0))
-            .show(ctx, |ui| {
-                for (label, text) in [
-                    ("Download limit", &mut q.down_text),
-                    ("Upload limit", &mut q.up_text),
-                ] {
+            let Some(mut q) = self.quick_limit.take() else { return };
+            let mut open = true;
+            let mut apply = false;
+            let mut cancel = false;
+            egui::Window::new("quick-limit-win")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(340.0)
+                .frame(
+                    egui::Frame::none()
+                        .fill(pal().card)
+                        .stroke(Stroke::new(1.0_f32, pal().border))
+                        .rounding(12.0)
+                        .shadow(card_shadow())
+                        .inner_margin(egui::Margin::same(16.0)),
+                )
+                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-14.0, -14.0))
+                .show(ctx, |ui| {
+                    ui.set_width(308.0);
+                    // Header
                     ui.horizontal(|ui| {
-                        ui.add_sized([104.0, 20.0], egui::Label::new(label));
-                        // The input sits on the darkest
-                        // fill so it reads as a field, and
-                        // Unlimited is a fully-round ghost
-                        // chip — in the old popup the two
-                        // were twins and read as a stutter.
-                        ui.scope(|ui| {
-                            ui.visuals_mut().extreme_bg_color = pal().bg;
-                            ui.add(egui::TextEdit::singleline(text).desired_width(96.0));
+                        ui.label(RichText::new("Quick limit").size(15.0).strong().color(pal().text));
+                        ui.label(RichText::new(&q.name).size(12.5).color(pal().muted));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("\u{00d7}").size(15.0).color(pal().muted),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                open = false;
+                            }
                         });
-                        let mut unlim = false;
-                        ui.scope(|ui| {
-                            let v = ui.visuals_mut();
-                            v.widgets.inactive.rounding = egui::Rounding::same(9.0);
-                            v.widgets.hovered.rounding = egui::Rounding::same(9.0);
-                            v.widgets.active.rounding = egui::Rounding::same(9.0);
-                            unlim = ui.button("Unlimited").clicked();
+                    });
+                    ui.add_space(6.0);
+                    Self::divider(ui);
+                    ui.add_space(10.0);
+
+                    // Limit rows (flush-left labels, 6px inputs, Reset only when set)
+                    for (label, text) in [
+                        ("Download limit", &mut q.down_text),
+                        ("Upload limit", &mut q.up_text),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(100.0, 26.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.label(RichText::new(label).size(13.0).color(pal().muted));
+                                },
+                            );
+                            ui.scope(|ui| {
+                                let v = ui.visuals_mut();
+                                v.extreme_bg_color = pal().bg;
+                                v.widgets.inactive.rounding = egui::Rounding::same(6.0);
+                                v.widgets.hovered.rounding = egui::Rounding::same(6.0);
+                                v.widgets.active.rounding = egui::Rounding::same(6.0);
+                                v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal().dd_stroke);
+                                ui.add_sized([128.0, 26.0], egui::TextEdit::singleline(text));
+                            });
+                            let is_unlim = text.trim().is_empty()
+                                || text.trim().eq_ignore_ascii_case("unlimited");
+                            if !is_unlim
+                                && ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Reset").size(12.0).color(pal().muted),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                            {
+                                *text = "Unlimited".to_string();
+                            }
                         });
-                        if unlim {
-                            *text = "Unlimited".to_string();
+                        ui.add_space(4.0);
+                    }
+
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new("e.g. 750 KB/s, 2 MB/s, or Unlimited")
+                            .color(pal().muted)
+                            .size(11.5),
+                    );
+                    ui.add_space(8.0);
+
+                    // Saved-only notice banner
+                    egui::Frame::none()
+                        .fill(warn_bg())
+                        .stroke(Stroke::new(1.0_f32, warn_line()))
+                        .rounding(6.0)
+                        .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("Limits are saved only \u{2014} not enforced yet.")
+                                    .color(warn_text())
+                                    .size(12.0),
+                            );
+                        });
+
+                    ui.add_space(10.0);
+                    Self::toggle_row(ui, "Block internet", &mut q.blocked);
+                    ui.add_space(12.0);
+
+                    // Footer buttons (right-aligned, 7px rounding)
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if ui
+                            .add_sized(
+                                [78.0, 28.0],
+                                egui::Button::new(RichText::new("Save").size(13.0).color(Color32::WHITE))
+                                    .fill(BLUE)
+                                    .rounding(7.0),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            apply = true;
+                        }
+                        if ui
+                            .add_sized(
+                                [78.0, 28.0],
+                                egui::Button::new(RichText::new("Cancel").size(13.0).color(pal().nav_text))
+                                    .fill(cap_fill())
+                                    .stroke(Stroke::new(1.0_f32, pal().dd_stroke))
+                                    .rounding(7.0),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            cancel = true;
                         }
                     });
-                }
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("Type any value - e.g. 750 KB/s or 2 MB/s - or press Unlimited.")
-                        .color(pal().muted)
-                        .size(12.0),
-                );
-                ui.label(
-                    RichText::new("Limits are saved only — not enforced yet.")
-                        .color(warn_text())
-                        .size(12.0),
-                );
-                ui.add_space(6.0);
-                Self::toggle_row(ui, "Block internet", &mut q.blocked);
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_sized(
-                            [86.0, 24.0],
-                            egui::Button::new(RichText::new("Save").color(Color32::WHITE)).fill(BLUE),
-                        )
-                        .clicked()
-                    {
-                        apply = true;
-                    }
-                    if ui.add_sized([86.0, 24.0], egui::Button::new("Cancel")).clicked() {
-                        cancel = true;
-                    }
                 });
-            });
-        if apply {
-            let mut rule = self.rules.get_or_default(&q.exe_path, &q.name);
-            let prev_blocked = rule.blocked;
-            rule.limit_down_kbps = parse_limit_kbps(&q.down_text);
-            rule.limit_up_kbps = parse_limit_kbps(&q.up_text);
-            rule.blocked = q.blocked;
-            self.rules.set(rule);
-            if q.blocked != prev_blocked {
-                queue_firewall(&self.fw_result, &self.fw_states, &q.exe_path, &q.name, q.blocked);
+            if apply {
+                let mut rule = self.rules.get_or_default(&q.exe_path, &q.name);
+                let prev_blocked = rule.blocked;
+                rule.limit_down_kbps = parse_limit_kbps(&q.down_text);
+                rule.limit_up_kbps = parse_limit_kbps(&q.up_text);
+                rule.blocked = q.blocked;
+                self.rules.set(rule);
+                if q.blocked != prev_blocked {
+                    queue_firewall(&self.fw_result, &self.fw_states, &q.exe_path, &q.name, q.blocked);
+                }
+            } else if open && !cancel {
+                self.quick_limit = Some(q);
             }
-        } else if open && !cancel {
-            self.quick_limit = Some(q);
         }
-    }
 
-    /// Applications page: the full table on its own page.
     fn applications_page(&mut self, ui: &mut egui::Ui) {
         ui.label(
             RichText::new("Every application with active connections. Click a row to open its details beside the table; right-click a row for Open file location, Properties, Copy path and Block.")
@@ -4891,6 +4951,8 @@ fn queue_firewall(
 /// remains (the user's call, 2026-11-23 — the menu
 /// "was not styled right").
 fn menu_item_style(ui: &mut egui::Ui) {
+    ui.style_mut().spacing.item_spacing = egui::vec2(0.0, 2.0);
+    ui.style_mut().spacing.button_padding = egui::vec2(10.0, 5.0);
     let v = &mut ui.style_mut().visuals;
     for w in [&mut v.widgets.inactive, &mut v.widgets.active] {
         w.bg_fill = Color32::TRANSPARENT;
@@ -4904,6 +4966,42 @@ fn menu_item_style(ui: &mut egui::Ui) {
     v.widgets.hovered.rounding = egui::Rounding::same(6.0);
 }
 
+fn menu_row(ui: &mut egui::Ui, text: &str, color: Color32, danger: bool, enabled: bool) -> bool {
+    let w = ui.available_width().max(180.0);
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(w, 28.0),
+        if enabled { egui::Sense::click() } else { egui::Sense::hover() },
+    );
+    if enabled && resp.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            6.0,
+            if danger { danger_bg() } else { cap_hover() },
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let fg = if enabled { color } else { pal().muted.gamma_multiply(0.5) };
+    ui.painter().text(
+        egui::pos2(rect.min.x + 10.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        egui::FontId::proportional(13.0),
+        fg,
+    );
+    enabled && resp.clicked()
+}
+
+fn menu_divider(ui: &mut egui::Ui) {
+    ui.add_space(3.0);
+    let r = ui.available_rect_before_wrap();
+    let y = ui.cursor().min.y;
+    ui.painter().line_segment(
+        [egui::pos2(r.min.x + 6.0, y), egui::pos2(r.max.x - 6.0, y)],
+        Stroke::new(1.0_f32, pal().row_line),
+    );
+    ui.add_space(4.0);
+}
+
 fn app_context_menu(
     resp: &egui::Response,
     app: &AppTraffic,
@@ -4912,8 +5010,6 @@ fn app_context_menu(
     fw_states: &Arc<Mutex<std::collections::HashMap<String, FwState>>>,
     quick: &mut Option<QuickLimit>,
 ) {
-    // Every item in this menu needs the executable path; a
-    // path-less row (protected system process) gets no menu.
     if app.exe_path.is_empty() {
         return;
     }
@@ -4922,45 +5018,36 @@ fn app_context_menu(
     let exe = app.exe_path.clone();
     resp.context_menu(|ui| {
         menu_item_style(ui);
-        ui.set_min_width(190.0);
-        if ui.button("Set limit...").clicked() {
+        ui.set_min_width(184.0);
+        ui.add_space(2.0);
+        if menu_row(ui, "Set limit...", pal().text, false, true) {
             *quick = Some(QuickLimit::from_rule(&rule));
             ui.close_menu();
         }
-        ui.separator();
-        if ui
-            .add_enabled(
-                fluxlimiter::shell_actions::AVAILABLE,
-                egui::Button::new("Open file location"),
-            )
-            .clicked()
-        {
+        menu_divider(ui);
+        if menu_row(ui, "Open file location", pal().nav_text, false, fluxlimiter::shell_actions::AVAILABLE) {
             fluxlimiter::shell_actions::open_file_location(&exe);
             ui.close_menu();
         }
-        if ui
-            .add_enabled(
-                fluxlimiter::shell_actions::AVAILABLE,
-                egui::Button::new("Properties"),
-            )
-            .clicked()
-        {
+        if menu_row(ui, "Properties", pal().nav_text, false, fluxlimiter::shell_actions::AVAILABLE) {
             fluxlimiter::shell_actions::file_properties(&exe);
             ui.close_menu();
         }
-        if ui.button("Copy path").clicked() {
+        if menu_row(ui, "Copy path", pal().nav_text, false, true) {
             ui.ctx().copy_text(exe.clone());
             ui.close_menu();
         }
-        ui.separator();
-        if ui.button(if blocked { "Unblock" } else { "Block" }).clicked() {
+        menu_divider(ui);
+        if menu_row(ui, if blocked { "Unblock" } else { "Block" }, danger_text(), true, true) {
             rule.blocked = !blocked;
             rules.set(rule.clone());
             queue_firewall(fw_result, fw_states, &app.exe_path, &app.name, !blocked);
             ui.close_menu();
         }
+        ui.add_space(2.0);
     });
 }
+
 
 impl eframe::App for FluxApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
