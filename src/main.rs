@@ -992,9 +992,16 @@ fn ellipse_points(c: egui::Pos2, rx: f32, ry: f32, a0: f32, a1: f32, n: usize) -
 /// Segoe UI has no reliable Wi-Fi character.
 fn paint_wifi(p: &egui::Painter, c: egui::Pos2, color: Color32) {
     use std::f32::consts::PI;
+    let dark = !LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed);
     for r in [6.0_f32, 10.5, 15.0] {
         let pts = ellipse_points(c, r, r, PI * 1.14, PI * 1.86, 14);
-        p.add(egui::Shape::line(pts, Stroke::new(1.9_f32, color)));
+        if dark {
+            p.add(egui::Shape::line(pts.clone(), Stroke::new(5.0_f32, color.gamma_multiply(0.16))));
+        }
+        p.add(egui::Shape::line(pts, Stroke::new(2.1_f32, color)));
+    }
+    if dark {
+        p.circle_filled(egui::pos2(c.x, c.y + 1.5), 4.5, color.gamma_multiply(0.18));
     }
     p.circle_filled(egui::pos2(c.x, c.y + 1.5), 2.2, color);
 }
@@ -1004,20 +1011,25 @@ fn paint_wifi(p: &egui::Painter, c: egui::Pos2, color: Color32) {
 /// instead of the Segoe UI arrow characters: a shaft with
 /// a two-line head, flipped for upload.
 fn paint_arrow(p: &egui::Painter, c: egui::Pos2, color: Color32, down: bool) {
-    let s = Stroke::new(2.4_f32, color);
     let dir = if down { 1.0_f32 } else { -1.0 };
-    p.line_segment(
-        [egui::pos2(c.x, c.y - 8.0 * dir), egui::pos2(c.x, c.y + 8.0 * dir)],
-        s,
-    );
-    for sx in [-1.0_f32, 1.0] {
-        p.line_segment(
-            [
-                egui::pos2(c.x + 5.5 * sx, c.y + 2.5 * dir),
-                egui::pos2(c.x, c.y + 8.5 * dir),
-            ],
-            s,
-        );
+    let top = egui::pos2(c.x, c.y - 8.5 * dir);
+    let tip = egui::pos2(c.x, c.y + 8.5 * dir);
+    let wings = [
+        egui::pos2(c.x - 6.0, c.y + 2.5 * dir),
+        egui::pos2(c.x + 6.0, c.y + 2.5 * dir),
+    ];
+    // Soft ambient glow in dark mode
+    if !LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        let g = Stroke::new(6.0_f32, color.gamma_multiply(0.18));
+        p.line_segment([top, tip], g);
+        for w in wings {
+            p.line_segment([w, tip], g);
+        }
+    }
+    let s = Stroke::new(2.5_f32, color);
+    p.line_segment([top, tip], s);
+    for w in wings {
+        p.line_segment([w, tip], s);
     }
 }
 
@@ -1025,34 +1037,19 @@ fn paint_arrow(p: &egui::Painter, c: egui::Pos2, color: Color32, down: bool) {
 /// outline (top rim, sides, middle and bottom rims).
 fn paint_database(p: &egui::Painter, c: egui::Pos2, color: Color32) {
     use std::f32::consts::PI;
-    let s = Stroke::new(1.5_f32, color);
-    let top = egui::pos2(c.x, c.y - 6.0);
-    p.add(egui::Shape::line(
-        ellipse_points(top, 8.5, 3.2, 0.0, 2.0 * PI, 20),
-        s,
-    ));
-    p.line_segment(
-        [egui::pos2(c.x - 8.5, c.y - 6.0), egui::pos2(c.x - 8.5, c.y + 6.0)],
-        s,
-    );
-    p.line_segment(
-        [egui::pos2(c.x + 8.5, c.y - 6.0), egui::pos2(c.x + 8.5, c.y + 6.0)],
-        s,
-    );
-    p.add(egui::Shape::line(
-        ellipse_points(egui::pos2(c.x, c.y), 8.5, 3.2, 0.0, PI, 12),
-        s,
-    ));
-    p.add(egui::Shape::line(
-        ellipse_points(egui::pos2(c.x, c.y + 6.0), 8.5, 3.2, 0.0, PI, 12),
-        s,
-    ));
+    let s = Stroke::new(1.9_f32, color);
+    let top = egui::pos2(c.x, c.y - 6.5);
+    p.add(egui::Shape::line(ellipse_points(top, 8.5, 3.2, 0.0, 2.0 * PI, 24), s));
+    p.line_segment([egui::pos2(c.x - 8.5, c.y - 6.5), egui::pos2(c.x - 8.5, c.y + 6.5)], s);
+    p.line_segment([egui::pos2(c.x + 8.5, c.y - 6.5), egui::pos2(c.x + 8.5, c.y + 6.5)], s);
+    p.add(egui::Shape::line(ellipse_points(egui::pos2(c.x, c.y), 8.5, 3.2, 0.0, PI, 16), s));
+    p.add(egui::Shape::line(ellipse_points(egui::pos2(c.x, c.y + 6.5), 8.5, 3.2, 0.0, PI, 16), s));
 }
 
 /// The calendar glyph for the Monthly Usage tile.
 fn paint_calendar(p: &egui::Painter, c: egui::Pos2, color: Color32) {
-    let s = Stroke::new(1.8_f32, color);
-    let rect = egui::Rect::from_center_size(c + egui::vec2(0.0, 1.0), Vec2::new(19.0, 16.0));
+    let s = Stroke::new(1.9_f32, color);
+    let rect = egui::Rect::from_center_size(c + egui::vec2(0.0, 1.0), Vec2::new(18.0, 16.0));
     p.rect_stroke(rect, 3.0, s);
     p.line_segment(
         [egui::pos2(rect.min.x, rect.min.y + 5.0), egui::pos2(rect.max.x, rect.min.y + 5.0)],
@@ -1065,8 +1062,8 @@ fn paint_calendar(p: &egui::Painter, c: egui::Pos2, color: Color32) {
         );
     }
     p.line_segment(
-        [egui::pos2(c.x - 3.5, rect.max.y - 3.5), egui::pos2(c.x + 3.5, rect.min.y + 8.5)],
-        Stroke::new(1.5_f32, color),
+        [egui::pos2(c.x - 3.5, rect.max.y - 4.0), egui::pos2(c.x + 3.5, rect.min.y + 8.5)],
+        Stroke::new(1.7_f32, color),
     );
 }
 
@@ -1961,7 +1958,7 @@ impl FluxApp {
                     let db_col = if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
                         PURPLE
                     } else {
-                        pal().text
+                        Color32::from_rgb(236, 232, 255)
                     };
                     paint_database(ui.painter(), tile.center(), db_col);
                     ui.vertical(|ui| {
@@ -1993,7 +1990,7 @@ impl FluxApp {
                 Self::kpi_row(ui, |ui| {
                     let (tile, _) = ui.allocate_exact_size(Vec2::splat(TILE_SZ), egui::Sense::hover());
                     Self::kpi_tile(ui.painter(), tile, if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) { Color32::from_rgb(209, 233, 229) } else { Color32::from_rgb(8, 56, 74) });
-                    paint_calendar(ui.painter(), tile.center(), pal().text);
+                    paint_calendar(ui.painter(), tile.center(), if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) { pal().text } else { Color32::from_rgb(220, 230, 245) });
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.label(RichText::new("Monthly Usage").size(12.5).color(pal().muted));
