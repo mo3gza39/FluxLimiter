@@ -1294,6 +1294,29 @@ impl FluxApp {
             .show(ui, add);
     }
 
+    /// The KPI card's content row, centred on BOTH axes
+    /// inside an exact 70 pt region (the user's notes,
+    /// 2026-11-24): the old allocate_ui_with_layout let
+    /// the row collapse to its content height and anchor
+    /// at the top of the card's min-height area, so the
+    /// tile and the text block rode high with the slack
+    /// below them. A child_ui over an exact-size region
+    /// cannot collapse — the centring is by construction.
+    fn kpi_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+        let (region, resp) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), 70.0),
+            egui::Sense::hover(),
+        );
+        let mut cui = ui.child_ui(
+            region,
+            egui::Layout::left_to_right(egui::Align::Center)
+                .with_main_align(egui::Align::Center),
+            None,
+        );
+        let r = add(&mut cui);
+        egui::InnerResponse::new(r, resp)
+    }
+
     /// A hairline divider in the palette's row-line colour,
     /// the design's one separator (rules list, settings rows,
     /// the table header).
@@ -1338,7 +1361,11 @@ impl FluxApp {
     /// Split a metric string like "0.6 KB/s" into large hero value and small muted unit.
     fn metric_value(ui: &mut egui::Ui, text: &str) {
         if let Some((val, unit)) = text.split_once(' ') {
-            ui.horizontal(|ui| {
+            // The unit sits on the number's baseline
+            // (the user's notes, 2026-11-24): the old
+            // centre-aligned row floated the small unit
+            // up beside the 23 pt figure.
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Max), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.add(egui::Label::new(RichText::new(val).size(23.0).strong().color(pal().text)).truncate());
                 ui.add(egui::Label::new(RichText::new(unit).size(12.0).color(pal().muted)).truncate());
@@ -1821,16 +1848,17 @@ impl FluxApp {
             None => ("Wi-Fi".to_string(), false),
         };
         let net_state_color = if net_connected { GREEN } else { pal().muted };
+        let net_name_full = info
+            .as_ref()
+            .map(|(s, _)| s.clone())
+            .unwrap_or_else(|| "Wi-Fi".to_string());
         let mut net_clicked = false;
         ui.columns(5, |cols| {
             Self::kpi_card(&mut cols[0], |ui| {
                 ui.set_clip_rect(ui.max_rect());
                 ui.set_min_height(70.0);
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
-                ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 70.0),
-                    egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
-                    |ui| {
+                Self::kpi_row(ui, |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
                         Self::kpi_tile(ui.painter(), tile, pal().tile_green.0, pal().tile_green.1);
                         paint_arrow(ui.painter(), tile.center(), GREEN, true);
@@ -1845,10 +1873,7 @@ impl FluxApp {
                 ui.set_clip_rect(ui.max_rect());
                 ui.set_min_height(70.0);
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
-                ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 70.0),
-                    egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
-                    |ui| {
+                Self::kpi_row(ui, |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
                         Self::kpi_tile(ui.painter(), tile, pal().tile_blue.0, pal().tile_blue.1);
                         paint_arrow(ui.painter(), tile.center(), BLUE, false);
@@ -1863,10 +1888,7 @@ impl FluxApp {
                 ui.set_clip_rect(ui.max_rect());
                 ui.set_min_height(70.0);
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
-                ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 70.0),
-                    egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
-                    |ui| {
+                Self::kpi_row(ui, |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
                         Self::kpi_tile(ui.painter(), tile, pal().tile_purple.0, pal().tile_purple.1);
                         paint_database(ui.painter(), tile.center(), PURPLE);
@@ -1886,16 +1908,13 @@ impl FluxApp {
                 ui.set_clip_rect(ui.max_rect());
                 ui.set_min_height(70.0);
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
-                ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 70.0),
-                    egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
-                    |ui| {
+                Self::kpi_row(ui, |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
                         Self::kpi_tile(ui.painter(), tile, pal().card_inner, pal().border);
                         paint_calendar(ui.painter(), tile.center(), pal().muted);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Monthly Usage").size(12.5).color(pal().muted));
-                            ui.horizontal(|ui| {
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Max), |ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 let mb_str = format_bytes(month_total);
                                 if let Some((v, u)) = mb_str.split_once(' ') {
@@ -1907,10 +1926,18 @@ impl FluxApp {
                             });
                             ui.add_space(3.0);
                             ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
                                 let bar_color = if month_frac >= 0.9 { RED } else if month_frac >= 0.7 { AMBER } else { GREEN };
-                                let bw = (ui.available_width() - 40.0).max(10.0);
+                                let bw = (ui.available_width() - 34.0).max(10.0);
                                 let (rect, _) = ui.allocate_exact_size(Vec2::new(bw, 8.0), egui::Sense::hover());
-                                ui.painter().rect_filled(rect, 4.0, pal().card_inner);
+                                // The track takes the palette's
+                                // bar track, a step lighter than
+                                // the card (the user's notes,
+                                // 2026-11-24): painted in the
+                                // card-inner tone it all but
+                                // vanished, leaving the small
+                                // fill stranded in empty space.
+                                ui.painter().rect_filled(rect, 4.0, pal().bar_track);
                                 let mut fill = rect;
                                 fill.max.x = rect.min.x + bw * month_frac.clamp(0.0, 1.0);
                                 ui.painter().rect_filled(fill, 4.0, bar_color);
@@ -1924,17 +1951,21 @@ impl FluxApp {
                 ui.set_clip_rect(ui.max_rect());
                 ui.set_min_height(70.0);
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
-                let row = ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 70.0),
-                    egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
-                    |ui| {
+                let row = Self::kpi_row(ui, |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
                         let (tf, tr) = if net_connected { pal().tile_green } else { (pal().card_inner, pal().border) };
                         Self::kpi_tile(ui.painter(), tile, tf, tr);
                         paint_wifi(ui.painter(), tile.center() + egui::vec2(0.0, 4.0), net_state_color);
+                        // Reserve the chevron's space on
+                        // the right (the user's notes,
+                        // 2026-11-24): the chevron is
+                        // painted at the row's right edge
+                        // and the name used to run under it.
+                        ui.set_max_width(ui.available_width() - 18.0);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Network").size(12.5).color(pal().muted));
-                            ui.add(egui::Label::new(RichText::new(&net_name).size(13.5).strong().color(pal().text)).truncate());
+                            ui.add(egui::Label::new(RichText::new(&net_name).size(13.5).strong().color(pal().text)).truncate())
+                                .on_hover_text(&net_name_full);
                             ui.label(RichText::new(if net_connected { "Connected" } else { "Not connected" }).size(12.5).color(net_state_color));
                         });
                     },
@@ -5197,8 +5228,12 @@ impl eframe::App for FluxApp {
                 // user's word, 2026-11-24): the small
                 // subtitle used to sit on its own line
                 // under the title, leaving a tall empty
-                // band at the top of every page.
-                ui.horizontal(|ui| {
+                // band at the top of every page. The pair
+                // is bottom-aligned (his notes, the same
+                // day): centre-aligned, the subtitle
+                // floated mid-height beside the big title
+                // instead of sitting on its baseline.
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Max), |ui| {
                     ui.label(RichText::new(self.page.title()).size(23.0).strong().color(pal().text));
                     ui.add_space(10.0);
                     ui.label(RichText::new(self.page.subtitle()).color(pal().muted));
