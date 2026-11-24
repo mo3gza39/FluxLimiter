@@ -1786,7 +1786,11 @@ impl FluxApp {
         // column's full width; each card also clips its
         // content to its own rect and the long labels
         // truncate, so a long value or network name can
-        // never widen or overflow its card.
+        // never widen or overflow its card. The content
+        // block (tile + text) is centred in the card —
+        // at the user's word (2026-11-24) the tiles sat
+        // glued to the cards' left side with the rest of
+        // each card empty.
         let (d_down, d_up) = self.stats.today();
         let (m_down, m_up) = self.stats.current_month();
         let month_total = m_down + m_up;
@@ -1825,7 +1829,7 @@ impl FluxApp {
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 70.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
+                    egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
                         Self::kpi_tile(ui.painter(), tile, pal().tile_green.0, pal().tile_green.1);
@@ -1843,7 +1847,7 @@ impl FluxApp {
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 70.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
+                    egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
                         Self::kpi_tile(ui.painter(), tile, pal().tile_blue.0, pal().tile_blue.1);
@@ -1861,7 +1865,7 @@ impl FluxApp {
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 70.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
+                    egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
                         Self::kpi_tile(ui.painter(), tile, pal().tile_purple.0, pal().tile_purple.1);
@@ -1884,7 +1888,7 @@ impl FluxApp {
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 70.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
+                    egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
                         Self::kpi_tile(ui.painter(), tile, pal().card_inner, pal().border);
@@ -1922,7 +1926,7 @@ impl FluxApp {
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 let row = ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 70.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
+                    egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
                     |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
                         let (tf, tr) = if net_connected { pal().tile_green } else { (pal().card_inner, pal().border) };
@@ -2550,21 +2554,25 @@ impl FluxApp {
                         p.add(egui::Shape::convex_polygon(pts, BLUE, Stroke::NONE));
                     } else {
                         // The idle hint: a small up/down
-                        // pair, muted.
+                        // pair, muted — with real air
+                        // between the two triangles (the
+                        // first version sat them 1pt apart
+                        // and they fused into an hourglass
+                        // on the user's screen, 2026-11-24).
                         p.add(egui::Shape::convex_polygon(
                             vec![
-                                egui::pos2(ax + 1.0, hy - 4.5),
-                                egui::pos2(ax + 8.0, hy - 4.5),
-                                egui::pos2(ax + 4.5, hy - 0.5),
+                                egui::pos2(ax + 1.0, hy - 6.5),
+                                egui::pos2(ax + 8.0, hy - 6.5),
+                                egui::pos2(ax + 4.5, hy - 2.5),
                             ],
                             pal().muted,
                             Stroke::NONE,
                         ));
                         p.add(egui::Shape::convex_polygon(
                             vec![
-                                egui::pos2(ax + 1.0, hy + 4.5),
-                                egui::pos2(ax + 8.0, hy + 4.5),
-                                egui::pos2(ax + 4.5, hy + 0.5),
+                                egui::pos2(ax + 1.0, hy + 6.5),
+                                egui::pos2(ax + 8.0, hy + 6.5),
+                                egui::pos2(ax + 4.5, hy + 2.5),
                             ],
                             pal().muted,
                             Stroke::NONE,
@@ -5185,8 +5193,14 @@ impl eframe::App for FluxApp {
             .frame(egui::Frame::none().fill(pal().bg).inner_margin(18.0))
             .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.vertical(|ui| {
+                // Title and subtitle share one line (the
+                // user's word, 2026-11-24): the small
+                // subtitle used to sit on its own line
+                // under the title, leaving a tall empty
+                // band at the top of every page.
+                ui.horizontal(|ui| {
                     ui.label(RichText::new(self.page.title()).size(23.0).strong().color(pal().text));
+                    ui.add_space(10.0);
                     ui.label(RichText::new(self.page.subtitle()).color(pal().muted));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
