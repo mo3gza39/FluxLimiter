@@ -1291,7 +1291,7 @@ impl FluxApp {
             .stroke(Stroke::new(1.0_f32, pal().border))
             .rounding(16.0)
             .shadow(card_shadow())
-            .inner_margin(egui::Margin::symmetric(16.0, 5.0))
+            .inner_margin(egui::Margin::symmetric(16.0, 8.0))
             .show(ui, add);
     }
 
@@ -1305,7 +1305,7 @@ impl FluxApp {
     /// cannot collapse — the centring is by construction.
     fn kpi_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
         let (region, resp) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), 62.0),
+            egui::vec2(ui.available_width(), 74.0),
             egui::Sense::hover(),
         );
         let mut cui = ui.new_child(
@@ -1883,7 +1883,7 @@ impl FluxApp {
         ui.columns(5, |cols| {
             Self::kpi_card(&mut cols[0], |ui| {
                 ui.set_clip_rect(ui.max_rect());
-                ui.set_min_height(62.0);
+                ui.set_min_height(74.0);
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 Self::kpi_row(ui, |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
@@ -1898,7 +1898,7 @@ impl FluxApp {
             });
             Self::kpi_card(&mut cols[1], |ui| {
                 ui.set_clip_rect(ui.max_rect());
-                ui.set_min_height(62.0);
+                ui.set_min_height(74.0);
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 Self::kpi_row(ui, |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
@@ -1913,7 +1913,7 @@ impl FluxApp {
             });
             Self::kpi_card(&mut cols[2], |ui| {
                 ui.set_clip_rect(ui.max_rect());
-                ui.set_min_height(62.0);
+                ui.set_min_height(74.0);
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 Self::kpi_row(ui, |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
@@ -1933,7 +1933,7 @@ impl FluxApp {
             });
             Self::kpi_card(&mut cols[3], |ui| {
                 ui.set_clip_rect(ui.max_rect());
-                ui.set_min_height(62.0);
+                ui.set_min_height(74.0);
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 Self::kpi_row(ui, |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
@@ -2002,7 +2002,7 @@ impl FluxApp {
             });
             Self::kpi_card(&mut cols[4], |ui| {
                 ui.set_clip_rect(ui.max_rect());
-                ui.set_min_height(62.0);
+                ui.set_min_height(74.0);
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 let row = Self::kpi_row(ui, |ui| {
                         let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
@@ -2574,7 +2574,7 @@ impl FluxApp {
             let lim_w = 130.0;
             let action_w = 74.0;
             let panel_reserve = if panel_app.is_some() { 232.0 } else { 0.0 };
-            let app_w = (full_w - 696.0 - panel_reserve).max(150.0);
+            let app_w = (full_w - 696.0 - panel_reserve).clamp(150.0, 200.0);
             let row_w = app_w + status_w + down_w + up_w + total_w + 2.0 * lim_w + action_w;
             let x_status = app_w;
             let x_down = x_status + status_w;
