@@ -2584,16 +2584,15 @@ impl FluxApp {
             let x_lim_u = x_lim_d + lim_w;
             let x_action = x_lim_u + lim_w;
 
+            let body_h = (ui.available_height() - 4.0).max(190.0);
+            let scroll_h = (body_h - 32.0).max(150.0);
+            ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            ui.allocate_ui_with_layout(
+                Vec2::new(row_w + 14.0, body_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
             // ---- column headers ----
-            // Sized and coloured from the concept (the
-            // user's word, 2026-11-24): near row-text
-            // size in the bright nav tone — not the small
-            // muted labels this table used to wear. (A
-            // deliberate step off the 11pt column-header
-            // scale step, for this table only, at his
-            // direct order.) Download / Upload / Total are
-            // clickable sort headers with painted arrows,
-            // as the concept itself shows them.
             let (hrect, _) = ui.allocate_exact_size(Vec2::new(row_w, 30.0), egui::Sense::hover());
             {
                 let p = ui.painter();
@@ -2724,15 +2723,6 @@ impl FluxApp {
                 );
             }
 
-            let scroll_h = (ui.available_height() - 6.0).max(160.0);
-            // The scroll area spans only the table's
-            // packed width, so its scrollbar stays at the
-            // table's right edge and the free space beyond
-            // it belongs to the detail panel.
-            ui.allocate_ui_with_layout(
-                Vec2::new(row_w + 14.0, scroll_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
             egui::ScrollArea::vertical()
                 .max_height(scroll_h)
                 .auto_shrink([false, false])
@@ -2901,76 +2891,80 @@ impl FluxApp {
                                     };
                                     let mut label = limit_label(cur);
                                     let crect = egui::Rect::from_min_size(
-                                        egui::pos2(lx, cy - 11.0),
-                                        Vec2::new(116.0, 22.0),
+                                        egui::pos2(lx, cy - 12.0),
+                                        Vec2::new(116.0, 24.0),
                                     );
-                                    let mut cui = ui.child_ui(
-                                        crect,
-                                        egui::Layout::top_down(egui::Align::Min),
-                                        None,
-                                    );
-                                    // The search pill's design, like
-                                    // the filter above (the user's
-                                    // word): card-inner fill, card
-                                    // border, 9px corners, 22 pt
-                                    // tall inside the 32 pt row
-                                    // (his spec, 2026-11-24).
-                                    // A set limit wears the
-                                    // warning line (the user's
-                                    // spec, 2026-11-24): the
-                                    // saved-only state shows on
-                                    // the control itself, not
-                                    // just in the header's
-                                    // "(saved)" label.
+                                    let btn_id = ui.make_persistent_id(format!(
+                                        "dash-lim-{key}-{is_down}"
+                                    ));
+                                    let popup_id = btn_id.with("popup");
+                                    let bresp = ui
+                                        .interact(crect, btn_id, egui::Sense::click())
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    let is_open = ui.memory(|m| m.is_popup_open(popup_id));
                                     let lim_stroke = if cur.is_some() {
                                         warn_line()
                                     } else {
                                         pal().border
                                     };
-                                    cui.style_mut().spacing.button_padding = egui::vec2(8.0, 0.0);
-                                    cui.style_mut().visuals.widgets.inactive.bg_fill = pal().card_inner;
-                                    cui.style_mut().visuals.widgets.inactive.weak_bg_fill = pal().card_inner;
-                                    cui.style_mut().visuals.widgets.inactive.bg_stroke =
-                                        Stroke::new(1.0_f32, lim_stroke);
-                                    cui.style_mut().visuals.widgets.inactive.rounding =
-                                        egui::Rounding::same(9.0);
-                                    cui.style_mut().visuals.widgets.hovered.bg_fill = pal().dd_hover;
-                                    cui.style_mut().visuals.widgets.hovered.weak_bg_fill = pal().dd_hover;
-                                    cui.style_mut().visuals.widgets.hovered.bg_stroke =
-                                        Stroke::new(1.0_f32, lim_stroke);
-                                    cui.style_mut().visuals.widgets.hovered.rounding =
-                                        egui::Rounding::same(9.0);
-                                    cui.style_mut().visuals.widgets.open.bg_fill = pal().card_inner;
-                                    cui.style_mut().visuals.widgets.open.weak_bg_fill = pal().card_inner;
-                                    cui.style_mut().visuals.widgets.open.bg_stroke =
-                                        Stroke::new(1.0_f32, lim_stroke);
-                                    cui.style_mut().visuals.widgets.open.rounding =
-                                        egui::Rounding::same(9.0);
-                                    egui::ComboBox::from_id_salt(format!(
-                                        "dash-lim-{key}-{is_down}"
-                                    ))
-                                    .selected_text(RichText::new(label.clone()).size(13.5))
-                                    .width(116.0)
-                                    .show_ui(&mut cui, |ui| {
-                                        for preset in LIMIT_PRESETS_KBPS {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut label,
-                                                    preset.to_string(),
-                                                    preset,
-                                                )
-                                                .changed()
-                                            {
-                                                let v = parse_limit_kbps(&label);
-                                                if is_down {
-                                                    rule.limit_down_kbps = v;
-                                                } else {
-                                                    rule.limit_up_kbps = v;
+                                    let bg = if bresp.hovered() || is_open {
+                                        pal().dd_hover
+                                    } else {
+                                        pal().card_inner
+                                    };
+                                    p.rect_filled(crect, 6.0, bg);
+                                    p.rect_stroke(crect, 6.0, Stroke::new(1.0_f32, lim_stroke));
+                                    p.text(
+                                        egui::pos2(crect.min.x + 10.0, crect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        &label,
+                                        egui::FontId::proportional(12.5),
+                                        pal().text,
+                                    );
+                                    // Crisp thin stroked chevron (matches reference column,
+                                    // never flips upside-down on lower rows).
+                                    let chx = crect.max.x - 12.0;
+                                    let chy = crect.center().y;
+                                    let chs = Stroke::new(1.4_f32, pal().nav_text);
+                                    p.line_segment(
+                                        [egui::pos2(chx - 3.5, chy - 1.5), egui::pos2(chx, chy + 2.0)],
+                                        chs,
+                                    );
+                                    p.line_segment(
+                                        [egui::pos2(chx, chy + 2.0), egui::pos2(chx + 3.5, chy - 1.5)],
+                                        chs,
+                                    );
+                                    if bresp.clicked() {
+                                        ui.memory_mut(|m| m.toggle_popup(popup_id));
+                                    }
+                                    egui::popup_below_widget(
+                                        ui,
+                                        popup_id,
+                                        &bresp,
+                                        egui::PopupCloseBehavior::CloseOnClick,
+                                        |ui| {
+                                            ui.set_min_width(116.0);
+                                            menu_item_style(ui);
+                                            for preset in LIMIT_PRESETS_KBPS {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut label,
+                                                        preset.to_string(),
+                                                        preset,
+                                                    )
+                                                    .changed()
+                                                {
+                                                    let v = parse_limit_kbps(&label);
+                                                    if is_down {
+                                                        rule.limit_down_kbps = v;
+                                                    } else {
+                                                        rule.limit_up_kbps = v;
+                                                    }
+                                                    changed = true;
                                                 }
-                                                changed = true;
                                             }
-                                        }
-                                    });
+                                        },
+                                    );
                                 }
                             } else {
                                 for lx in [x_lim_d, x_lim_u] {
@@ -3162,21 +3156,28 @@ impl FluxApp {
                 });
                 },
             );
-            // The detail panel floats in the free space
-            // on the right of the packed table (the user's
-            // word, 2026-11-24), drawn as an overlay area
-            // anchored to the header's origin so the table
-            // layout never moves when it opens.
+            // Docked side detail panel inside the card's right-hand
+            // free space: aligned with the table header, clipped to
+            // body_h so it never covers the Search bar or overflows
+            // the card's bottom border.
             if let Some(papp) = &panel_app {
-                let panel_pos = egui::pos2(hrect.min.x + row_w + 20.0, hrect.min.y);
                 let papp = papp.clone();
-                egui::Area::new(egui::Id::new("dash-app-panel"))
-                    .fixed_pos(panel_pos)
-                    .order(egui::Order::Middle)
-                    .show(ui.ctx(), |ui| {
-                        self.dash_panel_ui(ui, &papp, &fw_states_snap);
-                    });
+                let panel_w = ui.available_width().clamp(200.0, 260.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(panel_w, body_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("dash-panel-scroll")
+                            .max_height(body_h)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                self.dash_panel_ui(ui, &papp, &fw_states_snap, panel_w);
+                            });
+                    },
+                );
             }
+            });
         });
     }
 
@@ -3190,6 +3191,7 @@ impl FluxApp {
         ui: &mut egui::Ui,
         app: &AppTraffic,
         fw_states_snap: &std::collections::HashMap<String, FwState>,
+        panel_w: f32,
     ) {
         let key = app_key(app);
         let mut rule: Rule = self.rules.get_or_default(&key, &app.name);
@@ -3199,9 +3201,10 @@ impl FluxApp {
             .fill(pal().card_inner)
             .stroke(Stroke::new(1.0_f32, pal().border))
             .rounding(12.0)
-            .inner_margin(egui::Margin::same(12.0))
+            .inner_margin(egui::Margin::same(10.0))
             .show(ui, |ui| {
-                ui.set_width(184.0);
+                let inner_w = (panel_w - 22.0).max(176.0);
+                ui.set_width(inner_w);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     if ui
                         .add(
@@ -3218,7 +3221,7 @@ impl FluxApp {
                 ui.vertical_centered(|ui| {
                     if let Some(t) = &tex {
                         let (irect, _) =
-                            ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
+                            ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::hover());
                         ui.painter().image(
                             t.id(),
                             irect,
@@ -3244,7 +3247,7 @@ impl FluxApp {
                         );
                     }
                 });
-                ui.add_space(10.0);
+                ui.add_space(6.0);
                 let dash = "\u{2014}".to_string();
                 let rows: [(&str, String, Color32); 7] = [
                     (
@@ -3305,9 +3308,9 @@ impl FluxApp {
                             },
                         );
                     });
-                    ui.add_space(4.0);
+                    ui.add_space(1.0);
                 }
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 // Block / Unblock, the panel's one action —
                 // the same firewall toggle as the row's
                 // shield, in the mockup's rose capsule.
@@ -3321,10 +3324,10 @@ impl FluxApp {
                     v.widgets.hovered.weak_bg_fill = danger_bg();
                     v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, danger_line());
                     v.widgets.hovered.rounding = egui::Rounding::same(9.0);
-                    ui.style_mut().spacing.button_padding = egui::vec2(8.0, 6.0);
+                    ui.style_mut().spacing.button_padding = egui::vec2(8.0, 4.0);
                     if ui
                         .add_sized(
-                            [184.0, 32.0],
+                            [inner_w, 28.0],
                             egui::Button::new(
                                 RichText::new(if rule.blocked { "Unblock" } else { "Block" })
                                     .size(13.5)
@@ -3384,7 +3387,7 @@ impl FluxApp {
                         .rounding(9.0)
                         .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                         .show(ui, |ui| {
-                            ui.set_width(164.0);
+                            ui.set_width((inner_w - 20.0).max(140.0));
                             ui.vertical_centered(|ui| {
                                 ui.label(
                                     RichText::new(
