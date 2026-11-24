@@ -1035,12 +1035,12 @@ fn paint_calendar(p: &egui::Painter, c: egui::Pos2, color: Color32) {
 fn paint_shield(p: &egui::Painter, rect: egui::Rect, blocked: bool, hovered: bool) {
     let c = rect.center();
     let pts = vec![
-        egui::pos2(c.x - 7.0, c.y - 6.5),
-        egui::pos2(c.x, c.y - 4.0),
-        egui::pos2(c.x + 7.0, c.y - 6.5),
-        egui::pos2(c.x + 7.0, c.y + 0.5),
-        egui::pos2(c.x, c.y + 9.0),
-        egui::pos2(c.x - 7.0, c.y + 0.5),
+        egui::pos2(c.x - 8.5, c.y - 8.0),
+        egui::pos2(c.x, c.y - 5.0),
+        egui::pos2(c.x + 8.5, c.y - 8.0),
+        egui::pos2(c.x + 8.5, c.y + 0.5),
+        egui::pos2(c.x, c.y + 11.0),
+        egui::pos2(c.x - 8.5, c.y + 0.5),
     ];
     if blocked {
         p.add(egui::Shape::convex_polygon(
@@ -1056,7 +1056,7 @@ fn paint_shield(p: &egui::Painter, rect: egui::Rect, blocked: bool, hovered: boo
     } else {
         pal().muted
     };
-    p.add(egui::Shape::closed_line(pts, Stroke::new(1.4_f32, color)));
+    p.add(egui::Shape::closed_line(pts, Stroke::new(1.6_f32, color)));
 }
 
 /// The small settings file (alongside the rules). Parsed
@@ -2403,11 +2403,11 @@ impl FluxApp {
             let x_action = x_lim_u + lim_w;
 
             // ---- column headers ----
-            let (hrect, _) = ui.allocate_exact_size(Vec2::new(row_w, 26.0), egui::Sense::hover());
+            let (hrect, _) = ui.allocate_exact_size(Vec2::new(row_w, 30.0), egui::Sense::hover());
             {
                 let p = ui.painter();
                 let hy = hrect.center().y;
-                let hf = egui::FontId::proportional(11.5);
+                let hf = egui::FontId::proportional(11.0);
                 let mut label = |x: f32, text: &str| {
                     p.text(
                         egui::pos2(hrect.min.x + x, hy),
@@ -2432,6 +2432,20 @@ impl FluxApp {
                     ],
                     Stroke::new(1.0_f32, pal().row_line),
                 );
+                // Vertical column dividers, as in the
+                // reference table (the user's word,
+                // 2026-11-24): a hairline in each column
+                // gap, header and rows alike.
+                for bx in [x_status, x_down, x_up, x_total, x_lim_d, x_lim_u, x_action] {
+                    let vx = hrect.min.x + bx - 12.0;
+                    p.line_segment(
+                        [
+                            egui::pos2(vx, hrect.min.y + 4.0),
+                            egui::pos2(vx, hrect.max.y - 4.0),
+                        ],
+                        Stroke::new(1.0_f32, pal().row_line),
+                    );
+                }
             }
 
             if apps.is_empty() {
@@ -2459,7 +2473,7 @@ impl FluxApp {
                         let tex = self.app_icon(ui.ctx(), &app.exe_path);
                         ui.push_id(&key, |ui| {
                             let (rect, tile_resp) =
-                                ui.allocate_exact_size(Vec2::new(row_w, 46.0), egui::Sense::click());
+                                ui.allocate_exact_size(Vec2::new(row_w, 56.0), egui::Sense::click());
                             let p = ui.painter().clone();
                             let cy = rect.center().y;
                             if rule.blocked {
@@ -2471,13 +2485,28 @@ impl FluxApp {
                             } else if tile_resp.hovered() {
                                 p.rect_filled(rect, 0.0, pal().card_inner);
                             }
+                            // Vertical column dividers (the
+                            // reference table's grid, the
+                            // user's word, 2026-11-24): one
+                            // hairline in each column gap,
+                            // matching the header's.
+                            for bx in [x_status, x_down, x_up, x_total, x_lim_d, x_lim_u, x_action] {
+                                let vx = rect.min.x + bx - 12.0;
+                                p.line_segment(
+                                    [
+                                        egui::pos2(vx, rect.min.y),
+                                        egui::pos2(vx, rect.max.y),
+                                    ],
+                                    Stroke::new(1.0_f32, pal().row_line),
+                                );
+                            }
                             // icon + name (name clips before the BLOCKED badge)
                             if let Some(t) = &tex {
                                 p.image(
                                     t.id(),
                                     egui::Rect::from_min_size(
-                                        egui::pos2(rect.min.x + 2.0, cy - 10.0),
-                                        Vec2::splat(20.0),
+                                        egui::pos2(rect.min.x + 4.0, cy - 14.0),
+                                        Vec2::splat(28.0),
                                     ),
                                     egui::Rect::from_min_max(
                                         egui::pos2(0.0, 0.0),
@@ -2507,10 +2536,10 @@ impl FluxApp {
                                 ),
                             );
                             p.with_clip_rect(name_clip).text(
-                                egui::pos2(rect.min.x + 28.0, cy),
+                                egui::pos2(rect.min.x + 40.0, cy),
                                 egui::Align2::LEFT_CENTER,
                                 &app.name,
-                                egui::FontId::proportional(13.0),
+                                egui::FontId::proportional(13.5),
                                 pal().text,
                             );
                             if rule.blocked {
@@ -2539,7 +2568,7 @@ impl FluxApp {
                                 egui::pos2(sx + 14.0, cy),
                                 egui::Align2::LEFT_CENTER,
                                 if active { "Active" } else { "Idle" },
-                                egui::FontId::proportional(12.0),
+                                egui::FontId::proportional(12.5),
                                 if active { pal().text } else { pal().muted },
                             );
                             // rates + total — while the
@@ -2549,7 +2578,7 @@ impl FluxApp {
                             // as measured (the totals keep
                             // showing the day's stored
                             // figures, which are real).
-                            let cell = egui::FontId::proportional(12.5);
+                            let cell = egui::FontId::proportional(13.5);
                             let dash = "\u{2014}".to_string();
                             p.text(
                                 egui::pos2(rect.min.x + x_down, cy),
@@ -2595,8 +2624,8 @@ impl FluxApp {
                                     };
                                     let mut label = limit_label(cur);
                                     let crect = egui::Rect::from_min_size(
-                                        egui::pos2(lx, cy - 16.0),
-                                        Vec2::new(140.0, 32.0),
+                                        egui::pos2(lx, cy - 18.0),
+                                        Vec2::new(146.0, 36.0),
                                     );
                                     let mut cui = ui.child_ui(
                                         crect,
@@ -2608,8 +2637,8 @@ impl FluxApp {
                                     // word): card-inner fill, card
                                     // border, 9px corners — and
                                     // taller than the old 26px
-                                    // capsule (32px, still inside
-                                    // the 46px row).
+                                    // capsule (36px, still inside
+                                    // the 56px row).
                                     cui.style_mut().spacing.button_padding = egui::vec2(8.0, 6.0);
                                     cui.style_mut().visuals.widgets.inactive.bg_fill = pal().card_inner;
                                     cui.style_mut().visuals.widgets.inactive.weak_bg_fill = pal().card_inner;
@@ -2633,7 +2662,7 @@ impl FluxApp {
                                         "dash-lim-{key}-{is_down}"
                                     ))
                                     .selected_text(RichText::new(label.clone()).size(13.5))
-                                    .width(140.0)
+                                    .width(146.0)
                                     .show_ui(&mut cui, |ui| {
                                         for preset in LIMIT_PRESETS_KBPS {
                                             if ui
@@ -2670,8 +2699,8 @@ impl FluxApp {
                             let ax = rect.min.x + x_action;
                             if has_path || is_system_row {
                                 let srect = egui::Rect::from_min_size(
-                                    egui::pos2(ax + 2.0, cy - 13.0),
-                                    Vec2::splat(26.0),
+                                    egui::pos2(ax + 4.0, cy - 15.0),
+                                    Vec2::splat(30.0),
                                 );
                                 let sresp = ui.interact(
                                     srect,
@@ -2713,8 +2742,8 @@ impl FluxApp {
                             }
                             if has_path {
                                 let krect = egui::Rect::from_min_size(
-                                    egui::pos2(ax + 36.0, cy - 13.0),
-                                    Vec2::splat(26.0),
+                                    egui::pos2(ax + 44.0, cy - 15.0),
+                                    Vec2::splat(30.0),
                                 );
                                 let mut kui = ui.child_ui(
                                     krect,
@@ -2727,7 +2756,7 @@ impl FluxApp {
                                     Stroke::NONE;
                                 kui.style_mut().visuals.widgets.hovered.weak_bg_fill = cap_fill();
                                 kui.style_mut().visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-                                kui.style_mut().spacing.interact_size = Vec2::new(26.0, 26.0);
+                                kui.style_mut().spacing.interact_size = Vec2::new(30.0, 30.0);
                                 let mut open_quick = false;
                                 let mut toggle_block = false;
                                 let kresp = kui.menu_button("", |ui| {
@@ -2780,10 +2809,10 @@ impl FluxApp {
                                 // system it renders as an empty box.
                                 let kr = kresp.response.rect;
                                 let kc = if kresp.response.hovered() { pal().text } else { pal().muted };
-                                for dy in [-5.0_f32, 0.0, 5.0] {
+                                for dy in [-6.0_f32, 0.0, 6.0] {
                                     kui.painter().circle_filled(
                                         egui::pos2(kr.center().x, kr.center().y + dy),
-                                        1.7,
+                                        1.9,
                                         kc,
                                     );
                                 }
