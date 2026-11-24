@@ -348,18 +348,18 @@ const LIGHT_PALETTE: Palette = Palette {
     card: Color32::from_rgb(255, 255, 255),
     card_inner: Color32::from_rgb(238, 243, 249),
     tile: Color32::from_rgb(243, 247, 251),
-    border: Color32::from_rgb(186, 205, 226),
+    border: Color32::from_rgb(214, 224, 236),
     bar_track: Color32::from_rgb(225, 231, 239),
     tile_green: (Color32::from_rgb(220, 245, 230), Color32::from_rgb(168, 219, 189)),
     tile_blue: (Color32::from_rgb(222, 236, 252), Color32::from_rgb(173, 204, 240)),
     tile_purple: (Color32::from_rgb(238, 230, 252), Color32::from_rgb(204, 189, 240)),
-    row_line: Color32::from_rgb(231, 238, 245),
+    row_line: Color32::from_rgb(226, 233, 242),
     muted: Color32::from_rgb(93, 113, 134),
     text: Color32::from_rgb(13, 27, 42),
     amber_bg: Color32::from_rgb(253, 246, 227),
     dd_fill: Color32::from_rgb(255, 255, 255),
     dd_hover: Color32::from_rgb(233, 242, 252),
-    dd_stroke: Color32::from_rgb(206, 221, 238),
+    dd_stroke: Color32::from_rgb(203, 215, 228),
     nav_sel: Color32::from_rgb(219, 234, 250),
     nav_hov: Color32::from_rgb(233, 242, 252),
     nav_text: Color32::from_rgb(71, 94, 116),
@@ -404,7 +404,7 @@ fn cap_stroke() -> Color32 {
     // trial fails, this and cap_stroke_row go back to
     // (13, 27, 42, 38) / (255, 255, 255, 43).
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(156, 182, 209)
+        Color32::from_rgb(203, 215, 228)
     } else {
         Color32::from_rgb(42, 64, 102)
     }
@@ -434,7 +434,7 @@ fn cap_stroke_row() -> Color32 {
     // Same hard-border trial as cap_stroke (v0.2.7): on-tile
     // capsules take the same solid line while the trial runs.
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(156, 182, 209)
+        Color32::from_rgb(203, 215, 228)
     } else {
         Color32::from_rgb(42, 64, 102)
     }
@@ -453,6 +453,35 @@ fn ok_text() -> Color32 {
         Color32::from_rgb(4, 120, 87)
     } else {
         Color32::from_rgb(74, 222, 157)
+    }
+}
+
+fn green_text() -> Color32 {
+    // Readable text accents for light mode (the user's
+    // spec, 2026-11-24): the bright GREEN/BLUE/AMBER
+    // fills stay for bars, dots and tiles, but TEXT in
+    // those hues uses these darker steps on light
+    // surfaces. Dark mode keeps the accent consts.
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgb(21, 128, 61)
+    } else {
+        GREEN
+    }
+}
+
+fn blue_text() -> Color32 {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgb(29, 78, 216)
+    } else {
+        BLUE
+    }
+}
+
+fn amber_text() -> Color32 {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgb(180, 83, 9)
+    } else {
+        AMBER
     }
 }
 
@@ -1072,7 +1101,7 @@ fn paint_shield(p: &egui::Painter, rect: egui::Rect, blocked: bool, hovered: boo
         ));
     }
     let color = if blocked {
-        Color32::from_rgb(251, 113, 133)
+        danger_text()
     } else if hovered {
         pal().text
     } else {
@@ -1425,7 +1454,13 @@ impl FluxApp {
             response.mark_changed();
         }
         let t = ui.ctx().animate_bool(response.id, *on);
-        let track = if *on { BLUE } else { Color32::from_rgb(38, 60, 79) };
+        let track = if *on {
+            BLUE
+        } else if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+            Color32::from_rgb(203, 213, 225)
+        } else {
+            Color32::from_rgb(38, 60, 79)
+        };
         let painter = ui.painter();
         painter.rect_filled(rect, 10.5, track);
         painter.rect_stroke(rect, 10.5, Stroke::new(1.0_f32, cap_stroke()));
@@ -1880,7 +1915,7 @@ impl FluxApp {
             }
             None => ("Wi-Fi".to_string(), false),
         };
-        let net_state_color = if net_connected { GREEN } else { pal().muted };
+        let net_state_color = if net_connected { green_text() } else { pal().muted };
         let net_name_full = info
             .as_ref()
             .map(|(s, _)| s.clone())
@@ -1930,8 +1965,8 @@ impl FluxApp {
                             Self::metric_value(ui, &format_bytes(d_down + d_up));
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                ui.add(egui::Label::new(RichText::new(format!("\u{2193} {}", format_bytes(d_down))).color(GREEN).size(12.0)).truncate());
-                                ui.add(egui::Label::new(RichText::new(format!("\u{2191} {}", format_bytes(d_up))).color(BLUE).size(12.0)).truncate());
+                                ui.add(egui::Label::new(RichText::new(format!("\u{2193} {}", format_bytes(d_down))).color(green_text()).size(12.0)).truncate());
+                                ui.add(egui::Label::new(RichText::new(format!("\u{2191} {}", format_bytes(d_up))).color(blue_text()).size(12.0)).truncate());
                             });
                         });
                     },
@@ -2171,9 +2206,18 @@ impl FluxApp {
                                         }
                                     }
                                     ui.allocate_ui_with_layout(
-                                        Vec2::new(130.0, 22.0),
+                                        Vec2::new(136.0, 22.0),
                                         egui::Layout::left_to_right(egui::Align::Center),
                                         |ui| {
+                                            // Pinned to 136 pt so short
+                                            // names ("System",
+                                            // "brave.exe") never shrink
+                                            // the name column and every
+                                            // bar starts on the same
+                                            // vertical line (the user's
+                                            // fix, 2026-11-24).
+                                            ui.set_min_width(136.0);
+                                            ui.set_max_width(136.0);
                                             ui.add(
                                                 egui::Label::new(
                                                     RichText::new(name).size(13.5).color(pal().text),
@@ -2378,33 +2422,66 @@ impl FluxApp {
                     // 9px corners, the same ~32px height) —
                     // the user's word: every control in this
                     // card header is one family.
-                    ui.scope(|ui| {
-                        ui.style_mut().spacing.button_padding = egui::vec2(8.0, 3.0);
-                        let v = &mut ui.style_mut().visuals;
-                        v.widgets.inactive.bg_fill = pal().card_inner;
-                        v.widgets.inactive.weak_bg_fill = pal().card_inner;
-                        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal().border);
-                        v.widgets.inactive.rounding = egui::Rounding::same(9.0);
-                        v.widgets.hovered.bg_fill = pal().dd_hover;
-                        v.widgets.hovered.weak_bg_fill = pal().dd_hover;
-                        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal().border);
-                        v.widgets.hovered.rounding = egui::Rounding::same(9.0);
-                        v.widgets.open.bg_fill = pal().card_inner;
-                        v.widgets.open.weak_bg_fill = pal().card_inner;
-                        v.widgets.open.bg_stroke = Stroke::new(1.0_f32, pal().border);
-                        v.widgets.open.rounding = egui::Rounding::same(9.0);
-                        egui::ComboBox::from_id_salt("dash-filter")
-                        .selected_text(RichText::new(cur).size(13.5))
-                        .width(148.0)
-                        .show_ui(ui, |ui| {
+                    // Painted like the row limit dropdowns
+                    // (the user's spec, 2026-11-24): a 6px
+                    // button with a thin stroked chevron and a
+                    // popup_below_widget menu, card-inner fill
+                    // and the card border — the filter now
+                    // matches the table's own dropdowns instead
+                    // of wearing the old ComboBox styling.
+                    let btn_id = ui.make_persistent_id("dash-filter");
+                    let popup_id = btn_id.with("popup");
+                    let (frect, fresp) = ui.allocate_exact_size(
+                        Vec2::new(148.0, 24.0),
+                        egui::Sense::click(),
+                    );
+                    let fresp = fresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let is_open = ui.memory(|m| m.is_popup_open(popup_id));
+                    let p = ui.painter();
+                    let bg = if fresp.hovered() || is_open {
+                        pal().dd_hover
+                    } else {
+                        pal().card_inner
+                    };
+                    p.rect_filled(frect, 6.0, bg);
+                    p.rect_stroke(frect, 6.0, Stroke::new(1.0_f32, pal().border));
+                    p.text(
+                        egui::pos2(frect.min.x + 10.0, frect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        cur,
+                        egui::FontId::proportional(12.5),
+                        pal().text,
+                    );
+                    let chx = frect.max.x - 12.0;
+                    let chy = frect.center().y;
+                    let chs = Stroke::new(1.4_f32, pal().nav_text);
+                    p.line_segment(
+                        [egui::pos2(chx - 3.5, chy - 1.5), egui::pos2(chx, chy + 2.0)],
+                        chs,
+                    );
+                    p.line_segment(
+                        [egui::pos2(chx, chy + 2.0), egui::pos2(chx + 3.5, chy - 1.5)],
+                        chs,
+                    );
+                    if fresp.clicked() {
+                        ui.memory_mut(|m| m.toggle_popup(popup_id));
+                    }
+                    egui::popup_below_widget(
+                        ui,
+                        popup_id,
+                        &fresp,
+                        egui::PopupCloseBehavior::CloseOnClick,
+                        |ui| {
+                            ui.set_min_width(148.0);
+                            menu_item_style(ui);
                             for (idx, label) in ["All Connections", "Active only", "Idle only", "Limited Only"].iter().enumerate() {
                                 let mut v = self.dash_filter;
                                 if ui.selectable_value(&mut v, idx as u8, *label).changed() {
                                     self.dash_filter = v;
                                 }
                             }
-                        });
-                    });
+                        },
+                    );
                     ui.add_space(6.0);
                     egui::Frame::none()
                         .fill(pal().card_inner)
@@ -2862,7 +2939,7 @@ impl FluxApp {
                                     dash.clone()
                                 },
                                 cell.clone(),
-                                if app.down_rate > 0.0 { GREEN } else { pal().muted },
+                                if app.down_rate > 0.0 { green_text() } else { pal().muted },
                             );
                             p.text(
                                 egui::pos2(rect.min.x + x_up, cy),
@@ -2873,7 +2950,7 @@ impl FluxApp {
                                     dash.clone()
                                 },
                                 cell.clone(),
-                                if app.up_rate > 0.0 { BLUE } else { pal().muted },
+                                if app.up_rate > 0.0 { blue_text() } else { pal().muted },
                             );
                             p.text(
                                 egui::pos2(rect.min.x + x_total, cy),
@@ -3269,7 +3346,7 @@ impl FluxApp {
                         } else {
                             dash.clone()
                         },
-                        if app.down_rate > 0.0 { GREEN } else { pal().muted },
+                        if app.down_rate > 0.0 { green_text() } else { pal().muted },
                     ),
                     (
                         "Upload",
@@ -3278,7 +3355,7 @@ impl FluxApp {
                         } else {
                             dash.clone()
                         },
-                        if app.up_rate > 0.0 { BLUE } else { pal().muted },
+                        if app.up_rate > 0.0 { blue_text() } else { pal().muted },
                     ),
                     (
                         "Total",
@@ -3844,7 +3921,7 @@ impl FluxApp {
                     // nothing measured at all, never an
                     // invented number.
                     for (is_down, rate, total) in [(true, app.down_rate, app.down_bytes), (false, app.up_rate, app.up_bytes)] {
-                        let active_color = if is_down { GREEN } else { BLUE };
+                        let active_color = if is_down { green_text() } else { blue_text() };
                         // Each cell paints through its own
                         // clipped painter (the user's spec,
                         // 2026-11-24): the clip ends 6 px
@@ -3990,7 +4067,7 @@ impl FluxApp {
                             Vec2::new(64.0, 22.0),
                         );
                         let btn = if rule.blocked {
-                            egui::Button::new(RichText::new("Unblock").color(Color32::from_rgb(251, 113, 133)).size(12.5))
+                            egui::Button::new(RichText::new("Unblock").color(danger_text()).size(12.5))
                                 .fill(Color32::from_rgba_unmultiplied(244, 63, 94, 41))
                                 .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(244, 63, 94, 61)))
                         } else {
@@ -4058,7 +4135,7 @@ impl FluxApp {
                                 Vec2::new(64.0, 22.0),
                             );
                             let btn = if rule.blocked {
-                                egui::Button::new(RichText::new("Unblock").color(Color32::from_rgb(251, 113, 133)).size(12.5))
+                                egui::Button::new(RichText::new("Unblock").color(danger_text()).size(12.5))
                                     .fill(Color32::from_rgba_unmultiplied(244, 63, 94, 41))
                                     .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(244, 63, 94, 61)))
                             } else {
@@ -4378,7 +4455,7 @@ impl FluxApp {
                                     egui::Button::new(
                                         RichText::new("Unblock")
                                             .size(12.5)
-                                            .color(Color32::from_rgb(251, 113, 133)),
+                                            .color(danger_text()),
                                     )
                                     .fill(Color32::from_rgba_unmultiplied(244, 63, 94, 31))
                                     .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(244, 63, 94, 84)))
@@ -5382,7 +5459,7 @@ impl eframe::App for FluxApp {
                 }
 
                 // Status block pinned toward the bottom of the sidebar.
-                ui.allocate_space(Vec2::new(1.0, (ui.available_height() - 118.0).max(8.0)));
+                ui.allocate_space(Vec2::new(1.0, (ui.available_height() - 138.0).max(8.0)));
                 egui::Frame::none()
                     .fill(pal().card)
                     .stroke(Stroke::new(1.0_f32, pal().border))
@@ -5402,7 +5479,7 @@ impl eframe::App for FluxApp {
                             ui.label(RichText::new("Enforcement").color(pal().muted));
                             let (dot, _) = ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
                             ui.painter().circle_filled(dot.center(), 3.5, AMBER);
-                            ui.label(RichText::new("OFF").color(AMBER).strong());
+                            ui.label(RichText::new("OFF").color(amber_text()).strong());
                         });
                         ui.label(
                             RichText::new("Driver engine is the next milestone.")
