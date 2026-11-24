@@ -1820,8 +1820,14 @@ impl FluxApp {
     /// accent on top. Not the bright solid fill he
     /// rejected in v0.3.6, and not flat neutral either.
     fn kpi_tile(p: &egui::Painter, rect: egui::Rect, fill: Color32, rim: Color32) {
-        p.rect_filled(rect, 10.0, fill);
-        p.rect_stroke(rect, 10.0, Stroke::new(1.0, rim));
+        // Painted 1pt inside the allocated rect so the
+        // 1px rim stroke and its anti-aliasing stay
+        // strictly inside the card's clip rect — the
+        // tiles' left edge was being shaved by the clip
+        // (the user's fix, 2026-11-24).
+        let r = rect.shrink(1.0);
+        p.rect_filled(r, 10.0, fill);
+        p.rect_stroke(r, 10.0, Stroke::new(1.0, rim));
     }
 
     fn dashboard_body(&mut self, ui: &mut egui::Ui) {
