@@ -495,7 +495,7 @@ fn warn_text() -> Color32 {
 
 fn warn_bg() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(252, 240, 205)
+        Color32::from_rgb(254, 243, 199)
     } else {
         Color32::from_rgb(51, 39, 15)
     }
@@ -503,7 +503,7 @@ fn warn_bg() -> Color32 {
 
 fn warn_line() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(216, 182, 96)
+        Color32::from_rgb(217, 119, 6)
     } else {
         Color32::from_rgb(107, 83, 28)
     }
@@ -1314,7 +1314,7 @@ impl FluxApp {
             egui::Frame::none()
                 .fill(pal().card)
                 .stroke(Stroke::new(1.0_f32, pal().border))
-                .rounding(16.0)
+                .rounding(14.0)
                 .shadow(card_shadow())
                 .inner_margin(egui::Margin::symmetric(14.0, 6.0))
                 .show(ui, |ui| {
@@ -1325,7 +1325,7 @@ impl FluxApp {
 
     fn kpi_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
         let (region, resp) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), 62.0),
+            egui::vec2(ui.available_width(), 64.0),
             egui::Sense::hover(),
         );
         let mut cui = ui.new_child(
@@ -1900,8 +1900,8 @@ impl FluxApp {
             .map(|(s, _)| s.clone())
             .unwrap_or_else(|| "Wi-Fi".to_string());
         let mut net_clicked = false;
-        const KPI_H: f32 = 62.0;
-        const TILE_SZ: f32 = 40.0;
+        const KPI_H: f32 = 64.0;
+        const TILE_SZ: f32 = 38.0;
         let g_col = green_text();
         let b_col = blue_text();
 
@@ -1920,7 +1920,7 @@ impl FluxApp {
                         ui.label(RichText::new("Download").size(12.5).color(pal().muted));
                         ui.label(
                             RichText::new(format_speed(self.snap.down_bps, self.use_bits))
-                                .size(20.0)
+                                .size(19.0)
                                 .strong()
                                 .color(pal().text),
                         );
@@ -1942,7 +1942,7 @@ impl FluxApp {
                         ui.label(RichText::new("Upload").size(12.5).color(pal().muted));
                         ui.label(
                             RichText::new(format_speed(self.snap.up_bps, self.use_bits))
-                                .size(20.0)
+                                .size(19.0)
                                 .strong()
                                 .color(pal().text),
                         );
@@ -1969,7 +1969,7 @@ impl FluxApp {
                         ui.label(RichText::new("Daily Usage").size(12.5).color(pal().muted));
                         ui.label(
                             RichText::new(format_bytes(d_down.saturating_add(d_up)))
-                                .size(20.0)
+                                .size(19.0)
                                 .strong()
                                 .color(pal().text),
                         );
@@ -1992,7 +1992,7 @@ impl FluxApp {
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 Self::kpi_row(ui, |ui| {
                     let (tile, _) = ui.allocate_exact_size(Vec2::splat(TILE_SZ), egui::Sense::hover());
-                    Self::kpi_tile(ui.painter(), tile, if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) { Color32::from_rgb(226, 232, 240) } else { Color32::from_rgb(28, 45, 72) });
+                    Self::kpi_tile(ui.painter(), tile, if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) { Color32::from_rgb(209, 233, 229) } else { Color32::from_rgb(8, 56, 74) });
                     paint_calendar(ui.painter(), tile.center(), pal().text);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
@@ -2000,7 +2000,7 @@ impl FluxApp {
                         ui.add(
                             egui::Label::new(
                                 RichText::new(format!("{} / {MONTHLY_QUOTA_GB} GB", format_bytes(month_total)))
-                                    .size(16.0)
+                                    .size(15.0)
                                     .strong()
                                     .color(pal().text),
                             )
@@ -2011,12 +2011,12 @@ impl FluxApp {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             let bar_color = if month_frac >= 0.9 { RED } else if month_frac >= 0.7 { AMBER } else { GREEN };
                             let bw = (ui.available_width() - 36.0).max(20.0);
-                            let (rect, _) = ui.allocate_exact_size(Vec2::new(bw, 9.0), egui::Sense::hover());
-                            ui.painter().rect_filled(rect, 4.0, pal().bar_track);
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(bw, 7.0), egui::Sense::hover());
+                            ui.painter().rect_filled(rect, 3.0, pal().bar_track);
                             let mut fill = rect;
                             fill.max.x = rect.min.x + bw * month_frac.clamp(0.0, 1.0);
                             if fill.width() > 0.5 {
-                                ui.painter().rect_filled(fill, 4.0, bar_color);
+                                ui.painter().rect_filled(fill, 3.0, bar_color);
                             }
                             ui.label(RichText::new(format!("{:.0}%", month_frac * 100.0)).size(12.0).color(pal().muted));
                         });
@@ -2156,6 +2156,7 @@ impl FluxApp {
                                 };
                                 let tex = self.app_icon(ui.ctx(), &exe);
                                 ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 12.0;
                                     // 24 px icons and a LEFT-aligned
                                     // name, as in the approved design
                                     // (add_sized centred the name —
@@ -2200,22 +2201,22 @@ impl FluxApp {
                                     );
                                     // The concept's row division: a
                                     // fixed name zone, then a BOUNDED
-                                    // bar column (max 300 px), then
+                                    // bar column (max 220 px), then
                                     // the amount right-aligned — the
                                     // bar never stretches across the
                                     // whole card.
-                                    let bar_w = (ui.available_width() - 62.0).max(40.0).min(300.0);
+                                    let bar_w = (ui.available_width() - 62.0).max(40.0).min(220.0);
                                     let (region, _) =
                                         ui.allocate_exact_size(Vec2::new(bar_w, 22.0), egui::Sense::hover());
                                     let p = ui.painter();
                                     let track = egui::Rect::from_min_max(
-                                        egui::pos2(region.min.x, region.center().y - 5.5),
-                                        egui::pos2(region.max.x, region.center().y + 5.5),
+                                        egui::pos2(region.min.x, region.center().y - 5.0),
+                                        egui::pos2(region.max.x, region.center().y + 5.0),
                                     );
-                                    p.rect_filled(track, 4.0, pal().bar_track);
+                                    p.rect_filled(track, 3.0, pal().bar_track);
                                     let mut fill = track;
                                     fill.max.x = track.min.x + (bar_w * total as f32 / peak).max(4.0);
-                                    p.rect_filled(fill, 4.0, if i == 0 { TOP_BAR_GREEN } else { TOP_BAR_BLUE });
+                                    p.rect_filled(fill, 3.0, if i == 0 { TOP_BAR_GREEN } else { TOP_BAR_BLUE });
                                     ui.allocate_ui_with_layout(
                                         Vec2::new(ui.available_width(), 22.0),
                                         egui::Layout::right_to_left(egui::Align::Center),
@@ -2415,8 +2416,8 @@ impl FluxApp {
                     } else {
                         pal().card_inner
                     };
-                    p.rect_filled(frect, 7.0, bg);
-                    p.rect_stroke(frect, 7.0, Stroke::new(1.0_f32, pal().border));
+                    p.rect_filled(frect, 6.0, bg);
+                    p.rect_stroke(frect, 6.0, Stroke::new(1.0_f32, pal().border));
                     p.text(
                         egui::pos2(frect.min.x + 10.0, frect.center().y),
                         egui::Align2::LEFT_CENTER,
@@ -2458,7 +2459,7 @@ impl FluxApp {
                     egui::Frame::none()
                         .fill(pal().card_inner)
                         .stroke(Stroke::new(1.0_f32, pal().border))
-                        .rounding(7.0)
+                        .rounding(6.0)
                         .inner_margin(egui::Margin::symmetric(9.0, 5.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
@@ -2643,7 +2644,7 @@ impl FluxApp {
             let scroll_h = (body_h - 32.0).max(150.0);
             ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
-            ui.allocate_ui_with_layout(
+            let table_area = ui.allocate_ui_with_layout(
                 Vec2::new(row_w + 14.0, body_h),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
@@ -2793,7 +2794,7 @@ impl FluxApp {
                         let tex = self.app_icon(ui.ctx(), &app.exe_path);
                         ui.push_id(&key, |ui| {
                             let (rect, tile_resp) =
-                                ui.allocate_exact_size(Vec2::new(row_w, 32.0), egui::Sense::click());
+                                ui.allocate_exact_size(Vec2::new(row_w, 34.0), egui::Sense::click());
                             let p = ui.painter().clone();
                             let cy = rect.center().y;
                             if rule.blocked {
@@ -3217,6 +3218,19 @@ impl FluxApp {
             // the card's bottom border.
             if let Some(papp) = &panel_app {
                 let papp = papp.clone();
+                // Gemini #7 (owner's choice, 2026-11-24): a 1 px
+                // vertical rule in the seam between the table and
+                // the framed panel, in the card's border colour.
+                {
+                    let sx = table_area.response.rect.max.x + 7.0;
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(sx, table_area.response.rect.min.y),
+                            egui::pos2(sx, table_area.response.rect.max.y),
+                        ],
+                        Stroke::new(1.0_f32, pal().border),
+                    );
+                }
                 let panel_w = ui.available_width().clamp(200.0, 260.0);
                 ui.allocate_ui_with_layout(
                     Vec2::new(panel_w, body_h),
