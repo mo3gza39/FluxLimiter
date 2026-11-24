@@ -1307,11 +1307,13 @@ impl FluxApp {
             egui::vec2(ui.available_width(), 70.0),
             egui::Sense::hover(),
         );
-        let mut cui = ui.child_ui(
-            region,
-            egui::Layout::left_to_right(egui::Align::Center)
-                .with_main_align(egui::Align::Center),
-            None,
+        let mut cui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(region)
+                .layout(
+                    egui::Layout::left_to_right(egui::Align::Center)
+                        .with_main_align(egui::Align::Center),
+                ),
         );
         let r = add(&mut cui);
         egui::InnerResponse::new(r, resp)
@@ -1361,15 +1363,39 @@ impl FluxApp {
     /// Split a metric string like "0.6 KB/s" into large hero value and small muted unit.
     fn metric_value(ui: &mut egui::Ui, text: &str) {
         if let Some((val, unit)) = text.split_once(' ') {
-            // The unit sits on the number's baseline
-            // (the user's notes, 2026-11-24): the old
-            // centre-aligned row floated the small unit
-            // up beside the 23 pt figure.
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Max), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.add(egui::Label::new(RichText::new(val).size(23.0).strong().color(pal().text)).truncate());
-                ui.add(egui::Label::new(RichText::new(unit).size(12.0).color(pal().muted)).truncate());
-            });
+            // One label, two spans (the user's notes,
+            // 2026-11-24): the unit span is bottom-
+            // aligned inside the job, so it sits on the
+            // number's baseline, and the label takes only
+            // the text's natural height. The v0.3.19
+            // bottom-aligned ROW was the regression: a
+            // left_to_right(Align::Max) layout inside the
+            // card consumed the container's full
+            // remaining height (the horizontal_centered
+            // trap), dropped the value to the card's
+            // bottom and pushed the Daily/Monthly third
+            // line outside the card border.
+            let mut job = egui::text::LayoutJob::default();
+            job.append(
+                val,
+                0.0,
+                egui::TextFormat {
+                    font_id: egui::FontId::proportional(23.0),
+                    color: pal().text,
+                    ..Default::default()
+                },
+            );
+            job.append(
+                unit,
+                4.0,
+                egui::TextFormat {
+                    font_id: egui::FontId::proportional(12.0),
+                    color: pal().muted,
+                    valign: egui::Align::Max,
+                    ..Default::default()
+                },
+            );
+            ui.add(egui::Label::new(job).truncate());
         } else {
             ui.add(egui::Label::new(RichText::new(text).size(23.0).strong().color(pal().text)).truncate());
         }
@@ -1914,16 +1940,42 @@ impl FluxApp {
                         paint_calendar(ui.painter(), tile.center(), pal().muted);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Monthly Usage").size(12.5).color(pal().muted));
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Max), |ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                let mb_str = format_bytes(month_total);
-                                if let Some((v, u)) = mb_str.split_once(' ') {
-                                    ui.label(RichText::new(v).size(23.0).strong().color(pal().text));
-                                    ui.add(egui::Label::new(RichText::new(format!("{u} / {MONTHLY_QUOTA_GB} GB")).size(12.0).color(pal().muted)).truncate());
-                                } else {
-                                    ui.label(RichText::new(&mb_str).size(23.0).strong().color(pal().text));
-                                }
-                            });
+                            // The value + quota as one
+                            // LayoutJob label, the unit
+                            // span bottom-aligned — the
+                            // same construction as
+                            // metric_value (the user's
+                            // notes, 2026-11-24); the
+                            // v0.3.19 bottom-aligned row
+                            // here is what pushed this
+                            // card's bar outside its
+                            // border.
+                            let mb_str = format_bytes(month_total);
+                            if let Some((v, u)) = mb_str.split_once(' ') {
+                                let mut job = egui::text::LayoutJob::default();
+                                job.append(
+                                    v,
+                                    0.0,
+                                    egui::TextFormat {
+                                        font_id: egui::FontId::proportional(23.0),
+                                        color: pal().text,
+                                        ..Default::default()
+                                    },
+                                );
+                                job.append(
+                                    &format!("{u} / {MONTHLY_QUOTA_GB} GB"),
+                                    4.0,
+                                    egui::TextFormat {
+                                        font_id: egui::FontId::proportional(12.0),
+                                        color: pal().muted,
+                                        valign: egui::Align::Max,
+                                        ..Default::default()
+                                    },
+                                );
+                                ui.add(egui::Label::new(job).truncate());
+                            } else {
+                                ui.label(RichText::new(&mb_str).size(23.0).strong().color(pal().text));
+                            }
                             ui.add_space(3.0);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -1956,13 +2008,18 @@ impl FluxApp {
                         let (tf, tr) = if net_connected { pal().tile_green } else { (pal().card_inner, pal().border) };
                         Self::kpi_tile(ui.painter(), tile, tf, tr);
                         paint_wifi(ui.painter(), tile.center() + egui::vec2(0.0, 4.0), net_state_color);
-                        // Reserve the chevron's space on
-                        // the right (the user's notes,
-                        // 2026-11-24): the chevron is
-                        // painted at the row's right edge
-                        // and the name used to run under it.
-                        ui.set_max_width(ui.available_width() - 18.0);
+                        // The text block keeps clear of
+                        // both neighbours (the user's
+                        // notes, 2026-11-24): a 10 pt gap
+                        // after the tile, and the block
+                        // capped 20 short of the row's
+                        // right edge — the strip the
+                        // refresh chevron is painted in,
+                        // which the name used to run
+                        // under.
+                        ui.add_space(10.0);
                         ui.vertical(|ui| {
+                            ui.set_max_width((ui.available_width() - 20.0).max(40.0));
                             ui.label(RichText::new("Network").size(12.5).color(pal().muted));
                             ui.add(egui::Label::new(RichText::new(&net_name).size(13.5).strong().color(pal().text)).truncate())
                                 .on_hover_text(&net_name_full);
@@ -5228,16 +5285,34 @@ impl eframe::App for FluxApp {
                 // user's word, 2026-11-24): the small
                 // subtitle used to sit on its own line
                 // under the title, leaving a tall empty
-                // band at the top of every page. The pair
-                // is bottom-aligned (his notes, the same
-                // day): centre-aligned, the subtitle
-                // floated mid-height beside the big title
-                // instead of sitting on its baseline.
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Max), |ui| {
-                    ui.label(RichText::new(self.page.title()).size(23.0).strong().color(pal().text));
-                    ui.add_space(10.0);
-                    ui.label(RichText::new(self.page.subtitle()).color(pal().muted));
-                });
+                // band at the top of every page. One
+                // LayoutJob label (his notes, the same
+                // day): the subtitle span is bottom-
+                // aligned onto the title's baseline —
+                // centre-aligned it floated mid-height,
+                // and a bottom-aligned layout row is
+                // the height-stealing trap.
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    self.page.title(),
+                    0.0,
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(23.0),
+                        color: pal().text,
+                        ..Default::default()
+                    },
+                );
+                job.append(
+                    self.page.subtitle(),
+                    10.0,
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(13.5),
+                        color: pal().muted,
+                        valign: egui::Align::Max,
+                        ..Default::default()
+                    },
+                );
+                ui.add(egui::Label::new(job).truncate());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                   if self.page != Page::Dashboard {
                     // The other pages keep the LIVE capsule.
