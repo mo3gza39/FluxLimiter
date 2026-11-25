@@ -1,6 +1,6 @@
 [package]
 name = "fluxlimiter"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 description = "FluxLimiter - a modern NetLimiter-like traffic monitor and limiter for Windows, written entirely in Rust"
 

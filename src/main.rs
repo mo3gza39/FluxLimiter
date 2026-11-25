@@ -3557,6 +3557,13 @@ impl FluxApp {
             .show(ui, |ui| {
                 let inner_w = (panel_w - 22.0).max(176.0);
                 ui.set_width(inner_w);
+                // Fill the docked slot (v0.5.1): without a
+                // definite height the inner rows ScrollArea
+                // measured itself against a shrink-wrapping
+                // parent and collapsed \u{2014} on-device the
+                // panel showed only Total/Limits, its first
+                // four rows scrolled out of sight.
+                ui.set_min_height((body_h - 20.0).max(140.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     if ui
                         .add(
@@ -3656,9 +3663,24 @@ impl FluxApp {
                 // stay fixed, so the Block button can never
                 // be pushed out of the window again (the
                 // spec file's panel section, 2026-11-25).
+                // The viewport is what the slot leaves after
+                // the actions block \u{2014} measured from the
+                // live layout, not a constant (v0.5.1).
+                let fw_line = match fw_states_snap.get(&rule.exe_path) {
+                    Some(FwState::Pending) | Some(FwState::Failed) => true,
+                    Some(FwState::Applied) => rule.blocked,
+                    None => false,
+                };
+                let has_limits =
+                    rule.limit_down_kbps.is_some() || rule.limit_up_kbps.is_some();
+                let actions_h = 28.0
+                    + if fw_line { 26.0 } else { 0.0 }
+                    + if has_limits { 34.0 } else { 0.0 }
+                    + if has_limits || rule.blocked { 56.0 } else { 0.0 };
+                let rows_h = (ui.available_height() - actions_h - 4.0).max(50.0);
                 egui::ScrollArea::vertical()
                     .id_salt("dash-panel-rows")
-                    .max_height((body_h - 218.0).max(50.0))
+                    .max_height(rows_h)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         ui.set_width(inner_w);
