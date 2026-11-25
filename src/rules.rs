@@ -251,6 +251,44 @@ impl RulesStore {
         (to_block, to_unblock)
     }
 
+    /// A rule as stored under a SPECIFIC profile (the active
+    /// one's map when `id` is active) — the context menu's
+    /// "Add to profile" reads and writes through these two.
+    pub fn get_in_profile(&self, id: ProfileId, exe_path: &str, name: &str) -> Rule {
+        let empty = BTreeMap::new();
+        let map = if id == self.active {
+            &self.rules
+        } else {
+            self.sets.get(&id).unwrap_or(&empty)
+        };
+        map.get(&exe_path.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_else(|| Rule {
+                exe_path: exe_path.to_string(),
+                name: name.to_string(),
+                ..Default::default()
+            })
+    }
+
+    /// Write a rule into a specific profile's set without
+    /// switching to it. An inactive profile's blocks do NOT
+    /// touch Windows Firewall here — `activate` reconciles
+    /// them when the profile goes live.
+    pub fn set_in_profile(&mut self, id: ProfileId, rule: Rule) {
+        if id == self.active {
+            self.set(rule);
+            return;
+        }
+        let key = rule.exe_path.to_ascii_lowercase();
+        let map = self.sets.entry(id).or_default();
+        if rule.is_empty() {
+            map.remove(&key);
+        } else {
+            map.insert(key, rule);
+        }
+        self.save();
+    }
+
     pub fn get_or_default(&self, exe_path: &str, name: &str) -> Rule {
         self.rules
             .get(&exe_path.to_ascii_lowercase())

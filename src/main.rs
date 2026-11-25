@@ -501,15 +501,16 @@ fn blue_text() -> Color32 {
     }
 }
 
-/// Download accent: the Premium Blue CYAN (#2DAAFF) in dark
-/// mode (the user's ruling, 2026-11-25: download takes the
-/// cyan, upload keeps the primary blue). Light mode takes a
-/// deeper cyan step that stays readable on pale surfaces.
+/// Download accent: GREEN #22C55E. (History: v0.4.0 made
+/// download the Premium Blue cyan at the palette's word;
+/// the user's spec file overruled it the same evening —
+/// "the file wins": download is green in every chart,
+/// arrow and table, upload is blue #3B82F6.)
 fn down_col() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(2, 132, 199)
+        Color32::from_rgb(21, 128, 61)
     } else {
-        Color32::from_rgb(45, 170, 255)
+        GREEN
     }
 }
 
@@ -646,13 +647,43 @@ fn theme_visuals(light: bool) -> egui::Visuals {
 }
 
 const GREEN: Color32 = Color32::from_rgb(34, 197, 94); // Green-500 (dashboard redesign, 2026-11-22)
-const BLUE: Color32 = Color32::from_rgb(37, 99, 235); // Primary Blue #2563EB (Premium Blue palette, 2026-11-25)
+const BLUE: Color32 = Color32::from_rgb(59, 130, 246); // Upload Blue #3B82F6 (the user's spec file, 2026-11-25)
 const AMBER: Color32 = Color32::from_rgb(245, 158, 11); // Amber-500
 const RED: Color32 = Color32::from_rgb(239, 68, 68);   // Danger #EF4444 (Premium Blue palette, 2026-11-25)
 const PURPLE: Color32 = Color32::from_rgb(139, 92, 246); // Violet-500 (Daily Usage tile)
-const TOP_BAR_GREEN: Color32 = Color32::from_rgb(34, 197, 94); // Top Apps leader bar = Success (Premium Blue, 2026-11-25)
-const TOP_BAR_BLUE: Color32 = Color32::from_rgb(37, 99, 235); // Top Apps bars = Primary Blue (Premium Blue, 2026-11-25)
-const MONTHLY_QUOTA_GB: u64 = 200;
+const TOP_BAR_BLUE: Color32 = Color32::from_rgb(59, 130, 246); // Top Apps bars: ONE colour for every app (the file's rule, 2026-11-25)
+/// "200 GB" / "1.5 TB" rendering of the monthly-limit setting.
+fn quota_label(gb: f64) -> String {
+    if gb >= 1024.0 {
+        let tb = gb / 1024.0;
+        if tb.fract() == 0.0 {
+            format!("{tb:.0} TB")
+        } else {
+            let t = format!("{tb:.2}");
+            format!("{} TB", t.trim_end_matches('0').trim_end_matches('.'))
+        }
+    } else if gb.fract() == 0.0 {
+        format!("{gb:.0} GB")
+    } else {
+        format!("{gb:.1} GB")
+    }
+}
+
+/// Days in a month, leap years included (cycle maths).
+fn days_in_month(y: u32, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
 const HISTORY_LEN: usize = 40;
 
 /// Load the system UI font (Segoe UI on Windows) so the app
@@ -747,6 +778,19 @@ struct QuickLimit {
     down_text: String,
     up_text: String,
     blocked: bool,
+    /// Set when the window was opened from the context menu's
+    /// "Add to profile": the save then lands in that profile
+    /// instead of the active one, and its block waits for the
+    /// profile's activation (no firewall call on save).
+    target: Option<ProfileId>,
+}
+
+/// The Monthly-limit editor's working state (opened by
+/// clicking the Monthly KPI card).
+struct MonthlyEdit {
+    limit_text: String,
+    unit_tb: bool,
+    cycle_text: String,
 }
 
 impl QuickLimit {
@@ -757,6 +801,7 @@ impl QuickLimit {
             down_text: limit_label(rule.limit_down_kbps),
             up_text: limit_label(rule.limit_up_kbps),
             blocked: rule.blocked,
+            target: None,
         }
     }
 }
@@ -798,6 +843,16 @@ struct FluxApp {
     nav_pop_start: f64,
     /// The quick-limit popup's state, when it is open.
     quick_limit: Option<QuickLimit>,
+    /// Monthly limit (GB) and cycle start day — editable
+    /// settings since v0.5.0 (the spec file's Monthly card
+    /// requirements), persisted via persist_settings.
+    monthly_limit_gb: f64,
+    cycle_day: u8,
+    /// The Monthly-limit editor window's state, when open.
+    monthly_edit: Option<MonthlyEdit>,
+    /// The title-bar theme last applied through DWM
+    /// (Some(true) = dark applied); retried until it lands.
+    titlebar_theme: Option<bool>,
     /// Rolling per-second (down, up) samples for the card sparklines.
     history: Vec<(f32, f32)>,
     /// Pending request from the taskbar strip's context menu.
@@ -894,6 +949,10 @@ impl Default for FluxApp {
             nav_pop_page: Page::Dashboard,
             nav_pop_start: 0.0,
             quick_limit: None,
+            monthly_limit_gb: if settings.monthly_limit_gb > 0.0 { settings.monthly_limit_gb } else { 200.0 },
+            cycle_day: settings.cycle_day.clamp(1, 31),
+            monthly_edit: None,
+            titlebar_theme: None,
             history: Vec::new(),
             strip_action,
             strip_placed: false,
@@ -1268,6 +1327,48 @@ fn paint_shield(p: &egui::Painter, rect: egui::Rect, blocked: bool, hovered: boo
 /// NetLimiter migrants expect bits), so only an explicit
 /// saved `"use_bits": false` turns byte units back on; the
 /// taskbar strip starts visible.
+/// Tint the native Windows title bar to match the app
+/// theme (the spec file's title-bar section, 2026-11-25):
+/// immersive dark mode + an explicit caption colour
+/// (#040C1C in dark mode, the app's own background). Only
+/// the frame's colours change \u{2014} Windows keeps drawing
+/// and handling the native buttons, dragging and resizing.
+/// Returns false until the window exists so the caller
+/// can retry on later frames.
+#[cfg(windows)]
+fn set_titlebar_theme(dark: bool) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            attr: u32,
+            pv: *const std::ffi::c_void,
+            sz: u32,
+        ) -> i32;
+    }
+    let title: Vec<u16> = "FluxLimiter\0".encode_utf16().collect();
+    let hwnd = match unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) } {
+        Ok(h) if !h.0.is_null() => h,
+        _ => return false,
+    };
+    let h = hwnd.0 as isize;
+    let on: i32 = if dark { 1 } else { 0 };
+    let _ = unsafe {
+        DwmSetWindowAttribute(h, 20, &on as *const i32 as *const std::ffi::c_void, 4)
+    };
+    let caption: u32 = if dark { 0x001C_0C04 } else { 0xFFFF_FFFF };
+    let _ = unsafe {
+        DwmSetWindowAttribute(h, 35, &caption as *const u32 as *const std::ffi::c_void, 4)
+    };
+    let textc: u32 = if dark { 0x00FC_F7F5 } else { 0xFFFF_FFFF };
+    let _ = unsafe {
+        DwmSetWindowAttribute(h, 36, &textc as *const u32 as *const std::ffi::c_void, 4)
+    };
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
@@ -1275,6 +1376,14 @@ struct Settings {
     light_mode: bool,
     use_bits: bool,
     show_strip: bool,
+    /// Monthly data limit in GB (the user's spec file,
+    /// 2026-11-25: the old compile-time 200 GB quota became
+    /// an editable setting). Container-level serde default
+    /// fills 200.0 for files written before this field.
+    monthly_limit_gb: f64,
+    /// Day of month the usage cycle restarts (1..=31,
+    /// clamped to the month's length when applied).
+    cycle_day: u8,
 }
 
 impl Default for Settings {
@@ -1284,6 +1393,8 @@ impl Default for Settings {
             light_mode: false,
             use_bits: true,
             show_strip: true,
+            monthly_limit_gb: 200.0,
+            cycle_day: 1,
         }
     }
 }
@@ -1419,6 +1530,8 @@ impl FluxApp {
             light_mode: self.light_mode,
             use_bits: self.use_bits,
             show_strip: self.show_strip,
+            monthly_limit_gb: self.monthly_limit_gb,
+            cycle_day: self.cycle_day,
         });
     }
 
@@ -1930,7 +2043,7 @@ impl FluxApp {
                     ui.label(RichText::new("Usage - Last 7 Days").size(15.0).strong().color(pal().text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new("Upload").color(BLUE).strong().size(12.0));
-                        ui.label(RichText::new("Download").color(GREEN).strong().size(12.0));
+                        ui.label(RichText::new("Download").color(down_col()).strong().size(12.0));
                     });
                 });
                 ui.add_space(6.0);
@@ -1959,7 +2072,7 @@ impl FluxApp {
                             egui::pos2(cx - bw / 2.0, base - down_h),
                             egui::pos2(cx + bw / 2.0, base),
                         ),
-                        3.0, GREEN);
+                        3.0, down_col());
                     ui.painter().rect_filled(
                         egui::Rect::from_min_max(
                             egui::pos2(cx - bw / 2.0, base - total_h),
@@ -2020,9 +2133,8 @@ impl FluxApp {
         // glued to the cards' left side with the rest of
         // each card empty.
         let (d_down, d_up) = self.stats.today();
-        let (m_down, m_up) = self.stats.current_month();
-        let month_total = m_down + m_up;
-        let quota = MONTHLY_QUOTA_GB * 1024 * 1024 * 1024;
+        let month_total = self.cycle_month_total();
+        let quota = (self.monthly_limit_gb * 1024.0 * 1024.0 * 1024.0) as u64;
         let month_frac = month_total as f32 / quota as f32;
         // The Network card is the fifth KPI card now
         // (approved 2026-11-23; it lived in the page
@@ -2054,6 +2166,7 @@ impl FluxApp {
             .map(|(s, _)| s.clone())
             .unwrap_or_else(|| "Wi-Fi".to_string());
         let mut net_clicked = false;
+        let mut open_monthly_edit = false;
         const KPI_H: f32 = 64.0;
         const TILE_SZ: f32 = 38.0;
         let g_col = down_col();
@@ -2144,7 +2257,7 @@ impl FluxApp {
                 ui.set_clip_rect(ui.max_rect());
                 ui.set_min_height(KPI_H);
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
-                Self::kpi_row(ui, |ui| {
+                let row = Self::kpi_row(ui, |ui| {
                     let (tile, _) = ui.allocate_exact_size(Vec2::splat(TILE_SZ), egui::Sense::hover());
                     Self::kpi_tile(ui.painter(), tile, if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) { Color32::from_rgb(209, 233, 229) } else { Color32::from_rgb(20, 36, 60) });
                     paint_calendar(ui.painter(), tile.center(), if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) { pal().text } else { Color32::from_rgb(96, 184, 255) });
@@ -2153,7 +2266,7 @@ impl FluxApp {
                         ui.label(RichText::new("Monthly Usage").size(12.5).color(pal().muted));
                         ui.add(
                             egui::Label::new(
-                                RichText::new(format!("{} / {MONTHLY_QUOTA_GB} GB", format_bytes(month_total)))
+                                RichText::new(format!("{} / {}", format_bytes(month_total), quota_label(self.monthly_limit_gb)))
                                     .size(15.0)
                                     .strong()
                                     .color(pal().text),
@@ -2163,7 +2276,7 @@ impl FluxApp {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            let bar_color = if month_frac >= 0.9 { RED } else if month_frac >= 0.7 { AMBER } else { GREEN };
+                            let bar_color = if month_frac >= 0.9 { RED } else if month_frac >= 0.75 { AMBER } else { BLUE };
                             let bw = (ui.available_width() - 36.0).max(20.0);
                             let (rect, _) = ui.allocate_exact_size(Vec2::new(bw, 7.0), egui::Sense::hover());
                             ui.painter().rect_filled(rect, 3.0, pal().bar_track);
@@ -2176,6 +2289,12 @@ impl FluxApp {
                         });
                     });
                 });
+                let resp = ui.interact(row.response.rect, egui::Id::new("monthly-kpi-card"), egui::Sense::click());
+                if resp.clicked() {
+                    open_monthly_edit = true;
+                }
+                resp.on_hover_text("Monthly limit \u{2014} click to edit")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
             });
 
             // 5. Network
@@ -2225,6 +2344,21 @@ impl FluxApp {
         }
         ui.add_space(10.0);
 
+        if open_monthly_edit && self.monthly_edit.is_none() {
+            let gb = self.monthly_limit_gb;
+            self.monthly_edit = Some(MonthlyEdit {
+                limit_text: if gb >= 1024.0 {
+                    let t = format!("{:.2}", gb / 1024.0);
+                    t.trim_end_matches('0').trim_end_matches('.').to_string()
+                } else if gb.fract() == 0.0 {
+                    format!("{gb:.0}")
+                } else {
+                    format!("{gb:.1}")
+                },
+                unit_tb: gb >= 1024.0,
+                cycle_text: self.cycle_day.to_string(),
+            });
+        }
         self.dashboard_top_cards(ui);
         ui.add_space(10.0);
         self.dashboard_apps_card(ui);
@@ -2370,7 +2504,7 @@ impl FluxApp {
                                     p.rect_filled(track, 3.0, pal().bar_track);
                                     let mut fill = track;
                                     fill.max.x = track.min.x + (bar_w * total as f32 / peak).max(4.0);
-                                    p.rect_filled(fill, 3.0, if i == 0 { TOP_BAR_GREEN } else { TOP_BAR_BLUE });
+                                    p.rect_filled(fill, 3.0, TOP_BAR_BLUE);
                                     ui.allocate_ui_with_layout(
                                         Vec2::new(ui.available_width(), 22.0),
                                         egui::Layout::right_to_left(egui::Align::Center),
@@ -2403,7 +2537,7 @@ impl FluxApp {
                                 ui.add_space(6.0);
                                 ui.label(RichText::new("Download").size(12.0).color(pal().text));
                                 let (sq, _) = ui.allocate_exact_size(Vec2::splat(9.0), egui::Sense::hover());
-                                ui.painter().rect_filled(sq, 2.0, GREEN);
+                                ui.painter().rect_filled(sq, 2.0, down_col());
                             });
                         });
                         ui.add_space(10.0);
@@ -2481,7 +2615,7 @@ impl FluxApp {
                                         egui::pos2(cx + bw / 2.0, plot.max.y),
                                     ),
                                     2.0,
-                                    GREEN,
+                                    down_col(),
                                 );
                             }
                             if up_h > 0.5 {
@@ -3390,13 +3524,7 @@ impl FluxApp {
                     Vec2::new(panel_w, body_h),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
-                        egui::ScrollArea::vertical()
-                            .id_salt("dash-panel-scroll")
-                            .max_height(body_h)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                self.dash_panel_ui(ui, &papp, &fw_states_snap, panel_w);
-                            });
+                        self.dash_panel_ui(ui, &papp, &fw_states_snap, panel_w, body_h);
                     },
                 );
             }
@@ -3415,6 +3543,7 @@ impl FluxApp {
         app: &AppTraffic,
         fw_states_snap: &std::collections::HashMap<String, FwState>,
         panel_w: f32,
+        body_h: f32,
     ) {
         let key = app_key(app);
         let mut rule: Rule = self.rules.get_or_default(&key, &app.name);
@@ -3467,7 +3596,8 @@ impl FluxApp {
                                 RichText::new(&app.exe_path).size(12.0).color(pal().muted),
                             )
                             .truncate(),
-                        );
+                        )
+                        .on_hover_text(app.exe_path.clone());
                     }
                 });
                 ui.add_space(6.0);
@@ -3521,18 +3651,30 @@ impl FluxApp {
                         pal().text,
                     ),
                 ];
-                for (label, value, vcol) in rows {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(label).size(12.5).color(pal().muted));
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                ui.label(RichText::new(value).size(13.5).color(vcol));
-                            },
-                        );
+                // The detail rows scroll INSIDE the panel;
+                // the header above and the actions below
+                // stay fixed, so the Block button can never
+                // be pushed out of the window again (the
+                // spec file's panel section, 2026-11-25).
+                egui::ScrollArea::vertical()
+                    .id_salt("dash-panel-rows")
+                    .max_height((body_h - 218.0).max(50.0))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.set_width(inner_w);
+                        for (label, value, vcol) in rows {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(label).size(12.5).color(pal().muted));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(RichText::new(value).size(13.5).color(vcol));
+                                    },
+                                );
+                            });
+                            ui.add_space(1.0);
+                        }
                     });
-                    ui.add_space(1.0);
-                }
                 ui.add_space(4.0);
                 // Block / Unblock, the panel's one action —
                 // the same firewall toggle as the row's
@@ -3598,6 +3740,25 @@ impl FluxApp {
                         );
                     }
                     _ => {}
+                }
+                if rule.limit_down_kbps.is_some() || rule.limit_up_kbps.is_some() {
+                    ui.add_space(8.0);
+                    if ui
+                        .add_sized(
+                            [inner_w, 26.0],
+                            egui::Button::new(
+                                RichText::new("Remove limits").size(12.5).color(pal().text),
+                            )
+                            .fill(cap_fill())
+                            .stroke(Stroke::new(1.0_f32, cap_stroke()))
+                            .rounding(9.0),
+                        )
+                        .clicked()
+                    {
+                        rule.limit_down_kbps = None;
+                        rule.limit_up_kbps = None;
+                        self.rules.set(rule.clone());
+                    }
                 }
                 if rule.limit_down_kbps.is_some()
                     || rule.limit_up_kbps.is_some()
@@ -4663,6 +4824,190 @@ impl FluxApp {
     /// right: edit one application's limits in place and apply
     /// them instantly (saved to the rules store; a block change
     /// also queues the firewall apply) without leaving the page.
+    /// Today's (year, month, day) from the stats store's
+    /// own calendar (its newest recorded day is today).
+    fn today_ymd(&self) -> Option<(u32, u32, u32)> {
+        let days = self.stats.last_days(1);
+        let today = &days.last()?.0;
+        let mut it = today.split('-');
+        let y: u32 = it.next()?.parse().ok()?;
+        let m: u32 = it.next()?.parse().ok()?;
+        let d: u32 = it.next()?.parse().ok()?;
+        Some((y, m, d))
+    }
+
+    /// The current cycle's start date ("YYYY-MM-DD"): the
+    /// most recent cycle day, clamped to the month length.
+    fn cycle_start(&self) -> Option<String> {
+        let (y, m, d) = self.today_ymd()?;
+        let cd = (self.cycle_day as u32).clamp(1, 31);
+        let this = cd.min(days_in_month(y, m));
+        let (sy, sm, sd) = if d >= this {
+            (y, m, this)
+        } else if m == 1 {
+            (y - 1, 12, cd.min(days_in_month(y - 1, 12)))
+        } else {
+            (y, m - 1, cd.min(days_in_month(y, m - 1)))
+        };
+        Some(format!("{sy:04}-{sm:02}-{sd:02}"))
+    }
+
+    /// The next reset date ("YYYY-MM-DD"): the cycle day
+    /// of the month after the current cycle started.
+    fn next_reset(&self) -> String {
+        let Some(start) = self.cycle_start() else {
+            return String::new();
+        };
+        let mut it = start.split('-');
+        let (Ok(sy), Ok(sm)) = (it.next().unwrap_or("0").parse::<u32>(), it.next().unwrap_or("0").parse::<u32>()) else {
+            return String::new();
+        };
+        let (ny, nm) = if sm == 12 { (sy + 1, 1) } else { (sy, sm + 1) };
+        let cd = (self.cycle_day as u32).clamp(1, 31);
+        format!("{ny:04}-{nm:02}-{:02}", cd.min(days_in_month(ny, nm)))
+    }
+
+    /// Usage inside the current cycle window (the Monthly
+    /// card's total): daily records on/after the cycle
+    /// start. cycle_day = 1 equals the calendar month.
+    /// History is never rewritten \u{2014} only the window
+    /// moves (the spec file's reset rule).
+    fn cycle_month_total(&self) -> u64 {
+        let Some(start) = self.cycle_start() else {
+            let (a, b) = self.stats.current_month();
+            return a + b;
+        };
+        self.stats
+            .last_days(62)
+            .iter()
+            .filter(|(date, _, _)| date.as_str() >= start.as_str())
+            .map(|(_, r, s)| r + s)
+            .sum()
+    }
+
+    /// The Monthly-limit editor (opened from the Monthly
+    /// KPI card): limit value + GB/TB unit + cycle start
+    /// day, with the live cycle dates shown. Saving writes
+    /// the settings file; the card and the Monthly page
+    /// read the same values.
+    fn monthly_edit_window(&mut self, ctx: &egui::Context) {
+        if self.monthly_edit.is_none() {
+            return;
+        }
+        let mut close = false;
+        let mut save = false;
+        let cycle_start = self.cycle_start().unwrap_or_default();
+        let next_reset = self.next_reset();
+        let edit = self.monthly_edit.as_mut().unwrap();
+        egui::Window::new("Monthly limit")
+            .id(egui::Id::new("monthly-edit-win"))
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .collapsible(false)
+            .resizable(false)
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .fill(pal().card)
+                    .stroke(Stroke::new(1.0_f32, pal().border))
+                    .rounding(12.0)
+                    .inner_margin(egui::Margin::same(16.0)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(300.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Monthly limit").size(15.0).strong().color(pal().text));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(egui::Button::new(RichText::new("\u{00d7}").size(13.5).color(pal().muted)).frame(false))
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(100.0, 26.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.label(RichText::new("Limit").size(13.0).color(pal().muted));
+                        },
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut edit.limit_text)
+                            .desired_width(96.0)
+                            .horizontal_align(egui::Align::Center),
+                    );
+                    ui.selectable_value(&mut edit.unit_tb, false, "GB");
+                    ui.selectable_value(&mut edit.unit_tb, true, "TB");
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(100.0, 26.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.label(RichText::new("Cycle day").size(13.0).color(pal().muted));
+                        },
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut edit.cycle_text)
+                            .desired_width(52.0)
+                            .horizontal_align(egui::Align::Center),
+                    );
+                    ui.label(RichText::new("of the month").size(12.0).color(pal().muted));
+                });
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(format!(
+                        "This cycle started {cycle_start} \u{00b7} next reset {next_reset}"
+                    ))
+                    .size(12.0)
+                    .color(pal().muted),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_sized(
+                            [78.0, 28.0],
+                            egui::Button::new(RichText::new("Save").size(13.5).color(Color32::WHITE))
+                                .fill(BLUE)
+                                .rounding(7.0),
+                        )
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                    if ui
+                        .add_sized(
+                            [78.0, 28.0],
+                            egui::Button::new(RichText::new("Cancel").size(13.5).color(pal().text))
+                                .fill(cap_fill())
+                                .stroke(Stroke::new(1.0_f32, cap_stroke()))
+                                .rounding(7.0),
+                        )
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                });
+            });
+        if save {
+            let edit = self.monthly_edit.take().unwrap();
+            if let Ok(v) = edit.limit_text.trim().parse::<f64>() {
+                if v > 0.0 {
+                    self.monthly_limit_gb = if edit.unit_tb { v * 1024.0 } else { v };
+                }
+            }
+            if let Ok(d) = edit.cycle_text.trim().parse::<u8>() {
+                self.cycle_day = d.clamp(1, 31);
+            }
+            self.persist_settings();
+        } else if close {
+            self.monthly_edit = None;
+        }
+    }
+
     fn quick_limit_window(&mut self, ctx: &egui::Context) {
             let Some(mut q) = self.quick_limit.take() else { return };
             let mut open = true;
@@ -4706,6 +5051,14 @@ impl FluxApp {
                     ui.add_space(6.0);
                     Self::divider(ui);
                     ui.add_space(10.0);
+                    if let Some(t) = q.target {
+                        ui.label(
+                            RichText::new(format!("Saving to profile: {}", t.label()))
+                                .size(12.0)
+                                .color(blue_text()),
+                        );
+                        ui.add_space(8.0);
+                    }
 
                     // Limit rows (flush-left labels, 6px inputs, Reset only when set)
                     for (label, text) in [
@@ -4806,14 +5159,26 @@ impl FluxApp {
                     });
                 });
             if apply {
-                let mut rule = self.rules.get_or_default(&q.exe_path, &q.name);
-                let prev_blocked = rule.blocked;
-                rule.limit_down_kbps = parse_limit_kbps(&q.down_text);
-                rule.limit_up_kbps = parse_limit_kbps(&q.up_text);
-                rule.blocked = q.blocked;
-                self.rules.set(rule);
-                if q.blocked != prev_blocked {
-                    queue_firewall(&self.fw_result, &self.fw_states, &q.exe_path, &q.name, q.blocked);
+                if let Some(t) = q.target.filter(|t| *t != self.rules.active_profile()) {
+                    // "Add to profile" save: lands in that
+                    // profile's set only. Its block is NOT
+                    // queued — activating the profile applies
+                    // it (activation reconciles the firewall).
+                    let mut rule = self.rules.get_in_profile(t, &q.exe_path, &q.name);
+                    rule.limit_down_kbps = parse_limit_kbps(&q.down_text);
+                    rule.limit_up_kbps = parse_limit_kbps(&q.up_text);
+                    rule.blocked = q.blocked;
+                    self.rules.set_in_profile(t, rule);
+                } else {
+                    let mut rule = self.rules.get_or_default(&q.exe_path, &q.name);
+                    let prev_blocked = rule.blocked;
+                    rule.limit_down_kbps = parse_limit_kbps(&q.down_text);
+                    rule.limit_up_kbps = parse_limit_kbps(&q.up_text);
+                    rule.blocked = q.blocked;
+                    self.rules.set(rule);
+                    if q.blocked != prev_blocked {
+                        queue_firewall(&self.fw_result, &self.fw_states, &q.exe_path, &q.name, q.blocked);
+                    }
                 }
             } else if open && !cancel {
                 self.quick_limit = Some(q);
@@ -5108,7 +5473,7 @@ impl FluxApp {
         let month_days: Vec<_> = days.into_iter().filter(|d| d.0.starts_with(&prefix)).collect();
         let (md, mu) = self.stats.current_month();
         let total = md + mu;
-        let quota = MONTHLY_QUOTA_GB * 1024 * 1024 * 1024;
+        let quota = (self.monthly_limit_gb * 1024.0 * 1024.0 * 1024.0) as u64;
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Month {prefix}")).color(pal().muted));
             ui.label(RichText::new(format!("Total {}", format_bytes(total))).strong().color(pal().text));
@@ -5116,7 +5481,7 @@ impl FluxApp {
         });
         ui.add_space(6.0);
         ui.add(egui::ProgressBar::new((total as f32 / quota as f32).min(1.0)).desired_width(360.0));
-        ui.label(RichText::new(format!("of the {MONTHLY_QUOTA_GB} GB monthly quota")).color(pal().muted).size(12.0));
+        ui.label(RichText::new(format!("of the {} monthly limit", quota_label(self.monthly_limit_gb))).color(pal().muted).size(12.0));
         ui.add_space(12.0);
         let max_day = month_days.iter().map(|d| d.1 + d.2).max().unwrap_or(1).max(1);
         Self::card(ui, |ui| {
@@ -5344,10 +5709,71 @@ fn app_context_menu(
     resp.context_menu(|ui| {
         menu_item_style(ui);
         ui.set_min_width(184.0);
+        // Two-page menu (the user's "Add to profile", v0.4.1):
+        // the main rows, or the profile picker. The page flag
+        // lives in temp memory keyed by the app path and goes
+        // stale a few frames after the menu closes, so a fresh
+        // right-click always starts on the main page.
+        let page_id = egui::Id::new("ctx-profile-page");
+        let frame = ui.input(|i| i.time);
+        let on_profiles = ui.data_mut(|d| {
+            let v = d.get_temp_mut_or_default::<(String, bool, f64)>(page_id);
+            if v.0 != exe || frame > v.2 + 0.75 {
+                v.1 = false;
+            }
+            v.0 = exe.clone();
+            v.2 = frame;
+            v.1
+        });
         ui.add_space(2.0);
+        if on_profiles {
+            if menu_row(ui, "\u{2039} Back", pal().nav_text, false, true) {
+                ui.data_mut(|d| {
+                    d.get_temp_mut_or_default::<(String, bool, f64)>(page_id).1 = false;
+                });
+            }
+            menu_divider(ui);
+            let active = rules.active_profile();
+            // Unrestricted is not a target: it is the no-limits
+            // mode, and activating it wipes its set by design.
+            for id in [ProfileId::Gaming, ProfileId::Work, ProfileId::Balanced] {
+                let is_active = id == active;
+                let has_rule = !rules.get_in_profile(id, &exe, &app.name).is_empty();
+                let mut label = id.label().to_string();
+                if is_active {
+                    label.push_str(" (current)");
+                } else if has_rule {
+                    label.push_str(" \u{2713}");
+                }
+                if menu_row(ui, &label, pal().text, false, !is_active) {
+                    if rule.is_empty() {
+                        // Nothing to copy yet: open Quick Limit
+                        // aimed at that profile, seeded with
+                        // whatever it already holds for this app.
+                        let seed = rules.get_in_profile(id, &exe, &app.name);
+                        let mut q = QuickLimit::from_rule(&seed);
+                        q.target = Some(id);
+                        *quick = Some(q);
+                    } else {
+                        rules.set_in_profile(id, rule.clone());
+                    }
+                    ui.close_menu();
+                }
+            }
+            ui.add_space(2.0);
+            return;
+        }
         if menu_row(ui, "Set limit...", pal().text, false, true) {
             *quick = Some(QuickLimit::from_rule(&rule));
             ui.close_menu();
+        }
+        if menu_row(ui, "Add to profile \u{203a}", pal().text, false, true) {
+            ui.data_mut(|d| {
+                let v = d.get_temp_mut_or_default::<(String, bool, f64)>(page_id);
+                v.0 = exe.clone();
+                v.1 = true;
+                v.2 = frame;
+            });
         }
         menu_divider(ui);
         if menu_row(ui, "Open file location", pal().nav_text, false, fluxlimiter::shell_actions::AVAILABLE) {
@@ -5389,6 +5815,15 @@ impl eframe::App for FluxApp {
             );
             ctx.set_visuals(theme_visuals(self.light_mode));
             self.theme_dirty = false;
+        }
+        // Keep the native title bar in the app's theme
+        // (retried until the window exists and after every
+        // theme flip).
+        #[cfg(windows)]
+        if self.titlebar_theme != Some(!self.light_mode)
+            && set_titlebar_theme(!self.light_mode)
+        {
+            self.titlebar_theme = Some(!self.light_mode);
         }
         // Persist a preference whenever it actually flips
         // (Settings toggles or the strip menus) — bits are
@@ -5438,6 +5873,7 @@ impl eframe::App for FluxApp {
         }
         self.taskbar_strip(ctx);
         self.quick_limit_window(ctx);
+        self.monthly_edit_window(ctx);
 
         // The honest enforcement note, as a floating window the
         // user can dismiss with its X (the dismissal persists)

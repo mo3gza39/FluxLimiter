@@ -33,11 +33,21 @@ pub fn format_speed(bytes_per_sec: f64, bits: bool) -> String {
             v /= 1000.0;
             i += 1;
         }
-        format!("{v:.1} {}", U[i])
+        if v > 0.0 && v < 0.05 {
+            format!("<0.1 {}", U[i])
+        } else {
+            format!("{v:.1} {}", U[i])
+        }
     } else {
         let kb = bytes_per_sec.max(0.0) / 1024.0;
         if kb < 1024.0 {
-            format!("{kb:.1} KB/s")
+            if kb > 0.0 && kb < 0.05 {
+                // A live trickle must not read as zero
+                // (the user's spec file, 2026-11-25).
+                "<0.1 KB/s".to_string()
+            } else {
+                format!("{kb:.1} KB/s")
+            }
         } else {
             format!("{:.2} MB/s", kb / 1024.0)
         }
