@@ -18,7 +18,7 @@ use eframe::egui;
 use egui::{Color32, RichText, Stroke, Vec2};
 use fluxlimiter::format::{format_bytes, format_speed, limit_label, parse_limit_kbps, LIMIT_PRESETS_KBPS};
 use fluxlimiter::monitor::{AppTraffic, NetworkMonitor, Snapshot};
-use fluxlimiter::rules::{Rule, RulesStore};
+use fluxlimiter::rules::{ProfileId, Rule, RulesStore};
 use fluxlimiter::stats::StatsStore;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
@@ -93,6 +93,7 @@ enum Page {
     Dashboard,
     Applications,
     Rules,
+    Profiles,
     Monthly,
     Statistics,
     Settings,
@@ -106,9 +107,10 @@ impl Page {
             Page::Dashboard => 0,
             Page::Applications => 1,
             Page::Rules => 2,
-            Page::Monthly => 3,
-            Page::Statistics => 4,
-            Page::Settings => 5,
+            Page::Profiles => 3,
+            Page::Monthly => 4,
+            Page::Statistics => 5,
+            Page::Settings => 6,
         }
     }
 
@@ -117,6 +119,7 @@ impl Page {
             Page::Dashboard => "Dashboard",
             Page::Applications => "Applications",
             Page::Rules => "Rules",
+            Page::Profiles => "Profiles",
             Page::Monthly => "Monthly Usage",
             Page::Statistics => "Statistics",
             Page::Settings => "Settings",
@@ -128,6 +131,7 @@ impl Page {
             Page::Dashboard => "Overview of your network usage and active applications",
             Page::Applications => "Every application with active connections, and its rule",
             Page::Rules => "Saved limits and blocks - one rule per executable",
+            Page::Profiles => "Ready-made limit sets - one click switches every rule",
             Page::Monthly => "Day-by-day totals for the current month",
             Page::Statistics => "Totals across everything FluxLimiter has recorded",
             Page::Settings => "Preferences, data location and about",
@@ -144,10 +148,11 @@ impl Page {
 /// the selection glow behind it.
 fn nav_accent(page: Page) -> Color32 {
     match page {
-        Page::Dashboard => Color32::from_rgb(56, 189, 248),
+        Page::Dashboard => Color32::from_rgb(45, 170, 255),
         Page::Applications => GREEN,
         Page::Rules => AMBER,
-        Page::Monthly => Color32::from_rgb(248, 113, 113),
+        Page::Profiles => PURPLE,
+        Page::Monthly => Color32::from_rgb(96, 184, 255),
         Page::Statistics => BLUE,
         Page::Settings => Color32::from_rgb(167, 139, 250),
     }
@@ -243,6 +248,18 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: C
                 );
             }
         }
+        Page::Profiles => {
+            // Layers: three stacked rounded sheets, each
+            // offset up-right; the top sheet is accented.
+            for i in 0..3 {
+                let off = i as f32 * 3.4 * s;
+                let r = egui::Rect::from_min_max(
+                    egui::pos2(x + (1.5 + off) * s, y + (9.5 - off) * s),
+                    egui::pos2(x + (11.5 + off) * s, y + (15.5 - off) * s),
+                );
+                painter.rect_filled(r, 2.0 * s, if i == 2 { accent } else { color.gamma_multiply(0.55 + 0.2 * i as f32) });
+            }
+        }
         Page::Settings => {
             // Gear: eight teeth around a ring with an accent hub.
             for i in 0..8 {
@@ -309,37 +326,43 @@ struct Palette {
     nav_text: Color32,
 }
 
-/// Dark palette: PIXEL-MEASURED from the user's concept
-/// image (2026-11-23, v0.3.13 — the earlier c7 values were
-/// eyeballed and he flagged that the colours did not match
-/// the concept). A dark, low-contrast teal-navy: surfaces
-/// sit close together and the border does the separating.
-/// bg #06141e, sidebar #0b1b28, card #091722, inner
-/// #0c1826, row tile #081420, border #172434, nav
-/// selected #013d85, muted #8b98a8. The capsule line
-/// (dd_stroke #2a4066) is his settled trial value and is
-/// deliberately NOT part of the re-base.
+/// Dark palette: PREMIUM BLUE, the user's own token set
+/// (adopted 2026-11-25, v0.4.0 — it replaces the concept-
+/// measured palette of v0.3.13 at his word). bg #040C1C,
+/// sidebar #0C142C, cards #0C1C34, elevated #14243C,
+/// active #1259CD, primary #2563EB, cyan #2DAAFF,
+/// light blue #60B8FF, text #F5F7FC, secondary #B7C5D8,
+/// muted #94A3B8, border #263C5C. His set also carried an
+/// upload purple (#A78BFA); he ruled upload STAYS blue
+/// (checked: no clash — download takes the cyan, primary
+/// blue is free for upload), so purple survives only as
+/// the Daily tile family. His gradients (bg / card /
+/// active) are approximated honestly: the window
+/// background paints a real gradient mesh, cards take the
+/// gradient's mid stop flat — egui has no rounded-rect
+/// gradient fill and a mesh would poke square corners
+/// past the rounded border.
 const DARK_PALETTE: Palette = Palette {
-    bg: Color32::from_rgb(6, 20, 30),
-    sidebar: Color32::from_rgb(11, 27, 40),
-    card: Color32::from_rgb(9, 23, 34),
-    card_inner: Color32::from_rgb(12, 24, 38),
-    tile: Color32::from_rgb(8, 20, 32),
-    border: Color32::from_rgb(23, 36, 52),
-    bar_track: Color32::from_rgb(18, 35, 51),
-    tile_green: (Color32::from_rgb(4, 64, 44), Color32::from_rgb(24, 96, 66)),
-    tile_blue: (Color32::from_rgb(5, 45, 90), Color32::from_rgb(26, 72, 122)),
-    tile_purple: (Color32::from_rgb(42, 32, 86), Color32::from_rgb(68, 56, 112)),
-    row_line: Color32::from_rgb(15, 30, 44),
-    muted: Color32::from_rgb(139, 152, 168),
-    text: Color32::from_rgb(237, 243, 249),
+    bg: Color32::from_rgb(4, 12, 28),
+    sidebar: Color32::from_rgb(12, 20, 44),
+    card: Color32::from_rgb(12, 28, 52),
+    card_inner: Color32::from_rgb(20, 36, 60),
+    tile: Color32::from_rgb(10, 26, 48),
+    border: Color32::from_rgb(38, 60, 92),
+    bar_track: Color32::from_rgb(20, 36, 60),
+    tile_green: (Color32::from_rgb(6, 42, 24), Color32::from_rgb(20, 90, 50)),
+    tile_blue: (Color32::from_rgb(13, 43, 82), Color32::from_rgb(30, 70, 130)),
+    tile_purple: (Color32::from_rgb(36, 27, 61), Color32::from_rgb(80, 64, 120)),
+    row_line: Color32::from_rgb(22, 40, 63),
+    muted: Color32::from_rgb(148, 163, 184),
+    text: Color32::from_rgb(245, 247, 252),
     amber_bg: Color32::from_rgb(45, 34, 14),
-    dd_fill: Color32::from_rgb(14, 30, 43),
-    dd_hover: Color32::from_rgb(24, 42, 60),
-    dd_stroke: Color32::from_rgb(42, 64, 102),
-    nav_sel: Color32::from_rgb(1, 61, 133),
-    nav_hov: Color32::from_rgb(10, 40, 75),
-    nav_text: Color32::from_rgb(199, 213, 234),
+    dd_fill: Color32::from_rgb(20, 36, 60),
+    dd_hover: Color32::from_rgb(27, 47, 77),
+    dd_stroke: Color32::from_rgb(38, 60, 92),
+    nav_sel: Color32::from_rgb(18, 89, 205),
+    nav_hov: Color32::from_rgb(16, 38, 72),
+    nav_text: Color32::from_rgb(183, 197, 216),
 };
 
 const LIGHT_PALETTE: Palette = Palette {
@@ -403,10 +426,12 @@ fn cap_stroke() -> Color32 {
     // harder look on the real app. Fills stay soft glass. If the
     // trial fails, this and cap_stroke_row go back to
     // (13, 27, 42, 38) / (255, 255, 255, 43).
+    // Premium Blue (2026-11-25): the line now follows the
+    // palette border #263C5C.
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         Color32::from_rgb(203, 215, 228)
     } else {
-        Color32::from_rgb(42, 64, 102)
+        Color32::from_rgb(38, 60, 92)
     }
 }
 
@@ -431,12 +456,11 @@ fn cap_hover_row() -> Color32 {
 }
 
 fn cap_stroke_row() -> Color32 {
-    // Same hard-border trial as cap_stroke (v0.2.7): on-tile
-    // capsules take the same solid line while the trial runs.
+    // Same line as cap_stroke: the palette border colour.
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         Color32::from_rgb(203, 215, 228)
     } else {
-        Color32::from_rgb(42, 64, 102)
+        Color32::from_rgb(38, 60, 92)
     }
 }
 
@@ -477,6 +501,18 @@ fn blue_text() -> Color32 {
     }
 }
 
+/// Download accent: the Premium Blue CYAN (#2DAAFF) in dark
+/// mode (the user's ruling, 2026-11-25: download takes the
+/// cyan, upload keeps the primary blue). Light mode takes a
+/// deeper cyan step that stays readable on pale surfaces.
+fn down_col() -> Color32 {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgb(2, 132, 199)
+    } else {
+        Color32::from_rgb(45, 170, 255)
+    }
+}
+
 fn amber_text() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         Color32::from_rgb(180, 83, 9)
@@ -513,7 +549,7 @@ fn danger_text() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         Color32::from_rgb(190, 24, 60)
     } else {
-        Color32::from_rgb(255, 107, 138)
+        Color32::from_rgb(248, 113, 113)
     }
 }
 
@@ -521,7 +557,7 @@ fn danger_bg() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         Color32::from_rgb(253, 231, 235)
     } else {
-        Color32::from_rgb(58, 22, 34)
+        Color32::from_rgb(52, 20, 24)
     }
 }
 
@@ -529,7 +565,7 @@ fn danger_line() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         Color32::from_rgb(246, 165, 185)
     } else {
-        Color32::from_rgb(127, 38, 64)
+        Color32::from_rgb(120, 40, 44)
     }
 }
 
@@ -610,12 +646,12 @@ fn theme_visuals(light: bool) -> egui::Visuals {
 }
 
 const GREEN: Color32 = Color32::from_rgb(34, 197, 94); // Green-500 (dashboard redesign, 2026-11-22)
-const BLUE: Color32 = Color32::from_rgb(59, 130, 246); // Blue-500 (dashboard redesign, 2026-11-22)
+const BLUE: Color32 = Color32::from_rgb(37, 99, 235); // Primary Blue #2563EB (Premium Blue palette, 2026-11-25)
 const AMBER: Color32 = Color32::from_rgb(245, 158, 11); // Amber-500
-const RED: Color32 = Color32::from_rgb(244, 63, 94);   // Rose-500
+const RED: Color32 = Color32::from_rgb(239, 68, 68);   // Danger #EF4444 (Premium Blue palette, 2026-11-25)
 const PURPLE: Color32 = Color32::from_rgb(139, 92, 246); // Violet-500 (Daily Usage tile)
-const TOP_BAR_GREEN: Color32 = Color32::from_rgb(0, 200, 110); // Top Apps leader bar (concept-measured, 2026-11-23)
-const TOP_BAR_BLUE: Color32 = Color32::from_rgb(10, 125, 220); // Top Apps bars (concept-measured, 2026-11-23)
+const TOP_BAR_GREEN: Color32 = Color32::from_rgb(34, 197, 94); // Top Apps leader bar = Success (Premium Blue, 2026-11-25)
+const TOP_BAR_BLUE: Color32 = Color32::from_rgb(37, 99, 235); // Top Apps bars = Primary Blue (Premium Blue, 2026-11-25)
 const MONTHLY_QUOTA_GB: u64 = 200;
 const HISTORY_LEN: usize = 40;
 
@@ -979,6 +1015,133 @@ fn query_net_info() -> Option<(String, bool)> {
 
 /// Points along an ellipse arc (angles in radians, screen
 /// coordinates — y down), for the hand-painted card glyphs.
+/// The Premium Blue window background (the user's gradient
+/// token, 2026-11-25): linear-gradient(110deg, #040C1C,
+/// #091428 55%, #030A17) — painted as a vertex-coloured mesh
+/// behind the page content, with a slight vertical falloff
+/// standing in for the 110deg tilt. Mesh because egui has no
+/// gradient fill; the window rect has no rounded corners to
+/// betray the square mesh.
+fn paint_bg_gradient(p: &egui::Painter, rect: egui::Rect) {
+    let stops = [
+        Color32::from_rgb(4, 12, 28),
+        Color32::from_rgb(9, 20, 40),
+        Color32::from_rgb(3, 10, 23),
+    ];
+    let lerp = |a: u8, b: u8, u: f32| -> u8 { (a as f32 + (b as f32 - a as f32) * u).round() as u8 };
+    let cols = 28usize;
+    let mut mesh = egui::Mesh::default();
+    for i in 0..=cols {
+        let t = i as f32 / cols as f32;
+        let (a, b, u) = if t < 0.55 {
+            (stops[0], stops[1], t / 0.55)
+        } else {
+            (stops[1], stops[2], (t - 0.55) / 0.45)
+        };
+        let base = Color32::from_rgb(lerp(a.r(), b.r(), u), lerp(a.g(), b.g(), u), lerp(a.b(), b.b(), u));
+        let x = rect.min.x + rect.width() * t;
+        for v in [0.0f32, 1.0] {
+            let y = rect.min.y + rect.height() * v;
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: egui::pos2(x, y),
+                uv: egui::Pos2::ZERO,
+                color: base.gamma_multiply(1.0 - 0.18 * v),
+            });
+        }
+    }
+    for i in 0..cols {
+        let k = (i * 2) as u32;
+        mesh.indices.extend_from_slice(&[k, k + 1, k + 2, k + 1, k + 3, k + 2]);
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+/// (bright, deep) gradient pair per profile — the Profiles
+/// page's premium tiles (the user's mockup, approved
+/// 2026-11-25): a saturated bright stop over a deep stop of
+/// the same hue, with a coloured glow under the tile.
+fn profile_accent(id: ProfileId) -> (Color32, Color32) {
+    match id {
+        ProfileId::Gaming => (Color32::from_rgb(124, 58, 237), Color32::from_rgb(76, 29, 149)),
+        ProfileId::Work => (Color32::from_rgb(59, 130, 246), Color32::from_rgb(30, 58, 138)),
+        ProfileId::Balanced => (Color32::from_rgb(245, 158, 11), Color32::from_rgb(146, 64, 14)),
+        ProfileId::Unrestricted => (Color32::from_rgb(16, 185, 129), Color32::from_rgb(6, 95, 70)),
+    }
+}
+
+/// One profile tile: glow, two-tone body, top sheen, and a
+/// hand-painted glyph (gamepad / briefcase / gauge /
+/// shield-check) in near-white.
+fn paint_profile_icon(p: &egui::Painter, rect: egui::Rect, id: ProfileId) {
+    let (bright, deep) = profile_accent(id);
+    for (exp, alpha) in [(6.0f32, 12u8), (4.0, 18), (2.0, 24)] {
+        p.rect_filled(
+            rect.expand(exp),
+            13.0 + exp,
+            Color32::from_rgba_unmultiplied(bright.r(), bright.g(), bright.b(), alpha),
+        );
+    }
+    p.rect_filled(rect, 13.0, deep);
+    p.rect_filled(
+        rect,
+        13.0,
+        Color32::from_rgba_unmultiplied(bright.r(), bright.g(), bright.b(), 52),
+    );
+    let sheen = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + rect.height() * 0.55));
+    p.with_clip_rect(sheen)
+        .rect_filled(rect, 13.0, Color32::from_rgba_unmultiplied(255, 255, 255, 15));
+    p.rect_stroke(
+        rect,
+        13.0,
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
+    );
+    let c = rect.center();
+    let ink = Color32::from_rgb(245, 247, 252);
+    let st = Stroke::new(2.3, ink);
+    match id {
+        ProfileId::Gaming => {
+            let body = egui::Rect::from_center_size(c, Vec2::new(34.0, 23.0));
+            p.rect_stroke(body, 8.0, st);
+            let dp = egui::pos2(c.x - 9.0, c.y);
+            p.rect_filled(egui::Rect::from_center_size(dp, Vec2::new(10.0, 3.2)), 1.2, ink);
+            p.rect_filled(egui::Rect::from_center_size(dp, Vec2::new(3.2, 10.0)), 1.2, ink);
+            p.circle_filled(egui::pos2(c.x + 8.0, c.y - 3.5), 1.8, ink);
+            p.circle_filled(egui::pos2(c.x + 12.0, c.y + 1.0), 1.8, ink);
+        }
+        ProfileId::Work => {
+            let body = egui::Rect::from_center_size(egui::pos2(c.x, c.y + 2.5), Vec2::new(32.0, 21.0));
+            p.rect_stroke(body, 3.0, st);
+            let handle = egui::Rect::from_center_size(egui::pos2(c.x, c.y - 9.0), Vec2::new(12.0, 7.0));
+            p.rect_stroke(handle, 2.5, st);
+            p.line_segment(
+                [egui::pos2(body.min.x, c.y + 2.5), egui::pos2(body.max.x, c.y + 2.5)],
+                Stroke::new(1.8, ink),
+            );
+        }
+        ProfileId::Balanced => {
+            let cc = egui::pos2(c.x, c.y + 3.0);
+            let pts = ellipse_points(cc, 12.5, 12.5, std::f32::consts::PI * 1.08, std::f32::consts::PI * 1.92, 20);
+            p.add(egui::Shape::line(pts, st));
+            p.line_segment([cc, egui::pos2(c.x + 6.0, c.y - 3.5)], st);
+            p.circle_filled(cc, 2.0, ink);
+        }
+        ProfileId::Unrestricted => {
+            let pts = vec![
+                egui::pos2(c.x, c.y - 13.0),
+                egui::pos2(c.x + 10.0, c.y - 9.5),
+                egui::pos2(c.x + 10.0, c.y + 1.0),
+                egui::pos2(c.x, c.y + 13.0),
+                egui::pos2(c.x - 10.0, c.y + 1.0),
+                egui::pos2(c.x - 10.0, c.y - 9.5),
+                egui::pos2(c.x, c.y - 13.0),
+            ];
+            p.add(egui::Shape::line(pts, st));
+            p.line_segment([egui::pos2(c.x - 5.0, c.y), egui::pos2(c.x - 1.5, c.y + 3.5)], st);
+            p.line_segment([egui::pos2(c.x - 1.5, c.y + 3.5), egui::pos2(c.x + 5.5, c.y - 3.5)], st);
+        }
+    }
+}
+
 fn ellipse_points(c: egui::Pos2, rx: f32, ry: f32, a0: f32, a1: f32, n: usize) -> Vec<egui::Pos2> {
     (0..=n)
         .map(|i| {
@@ -1893,7 +2056,7 @@ impl FluxApp {
         let mut net_clicked = false;
         const KPI_H: f32 = 64.0;
         const TILE_SZ: f32 = 38.0;
-        let g_col = green_text();
+        let g_col = down_col();
         let b_col = blue_text();
 
         ui.columns(5, |cols| {
@@ -1983,8 +2146,8 @@ impl FluxApp {
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 Self::kpi_row(ui, |ui| {
                     let (tile, _) = ui.allocate_exact_size(Vec2::splat(TILE_SZ), egui::Sense::hover());
-                    Self::kpi_tile(ui.painter(), tile, if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) { Color32::from_rgb(209, 233, 229) } else { Color32::from_rgb(8, 56, 74) });
-                    paint_calendar(ui.painter(), tile.center(), if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) { pal().text } else { Color32::from_rgb(220, 230, 245) });
+                    Self::kpi_tile(ui.painter(), tile, if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) { Color32::from_rgb(209, 233, 229) } else { Color32::from_rgb(20, 36, 60) });
+                    paint_calendar(ui.painter(), tile.center(), if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) { pal().text } else { Color32::from_rgb(96, 184, 255) });
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.label(RichText::new("Monthly Usage").size(12.5).color(pal().muted));
@@ -2903,7 +3066,7 @@ impl FluxApp {
                                     dash.clone()
                                 },
                                 cell.clone(),
-                                if app.down_rate > 0.0 { green_text() } else { pal().muted },
+                                if app.down_rate > 0.0 { down_col() } else { pal().muted },
                             );
                             p.text(
                                 egui::pos2(rect.min.x + x_up, cy),
@@ -3323,7 +3486,7 @@ impl FluxApp {
                         } else {
                             dash.clone()
                         },
-                        if app.down_rate > 0.0 { green_text() } else { pal().muted },
+                        if app.down_rate > 0.0 { down_col() } else { pal().muted },
                     ),
                     (
                         "Upload",
@@ -3898,7 +4061,7 @@ impl FluxApp {
                     // nothing measured at all, never an
                     // invented number.
                     for (is_down, rate, total) in [(true, app.down_rate, app.down_bytes), (false, app.up_rate, app.up_bytes)] {
-                        let active_color = if is_down { green_text() } else { blue_text() };
+                        let active_color = if is_down { down_col() } else { blue_text() };
                         // Each cell paints through its own
                         // clipped painter (the user's spec,
                         // 2026-11-24): the clip ends 6 px
@@ -4741,6 +4904,114 @@ impl FluxApp {
         }
     }
 
+    /// Profiles page (v0.4.0, the user's design — a single
+    /// sidebar item opening this full page, approved from the
+    /// mockup 2026-11-25): the four ready-made profiles as
+    /// premium rows in one card, each with its gradient tile,
+    /// its stored counts, and a one-click Activate. Switching
+    /// reconciles Windows Firewall with the new set's blocks.
+    fn profiles_page(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new("Each profile keeps its own limits and blocks. Activating one applies its set everywhere - limits are saved, not enforced yet; blocking applies a Windows Firewall rule.")
+                .color(pal().muted)
+                .size(12.0),
+        );
+        ui.add_space(10.0);
+        let active = self.rules.active_profile();
+        let mut activate: Option<ProfileId> = None;
+        Self::card(ui, |ui| {
+            for (i, id) in ProfileId::ALL.iter().enumerate() {
+                let is_active = *id == active;
+                let (limits, blocked) = self.rules.counts(*id);
+                let (rect, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 78.0),
+                    egui::Sense::hover(),
+                );
+                if is_active {
+                    let (bright, _) = profile_accent(*id);
+                    ui.painter().rect_filled(rect, 10.0, bright.gamma_multiply(0.07));
+                }
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(rect.shrink(12.0))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                child.spacing_mut().item_spacing.x = 16.0;
+                let (tile_rect, _) = child.allocate_exact_size(Vec2::splat(54.0), egui::Sense::hover());
+                paint_profile_icon(child.painter(), tile_rect, *id);
+                child.vertical(|ui| {
+                    ui.label(RichText::new(id.label()).size(15.0).strong().color(pal().text));
+                    ui.label(RichText::new(id.tagline()).size(12.5).color(pal().muted));
+                });
+                child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if is_active {
+                        egui::Frame::none()
+                            .fill(GREEN.gamma_multiply(0.12))
+                            .stroke(Stroke::new(1.0, GREEN.gamma_multiply(0.4)))
+                            .rounding(egui::Rounding::same(9.0))
+                            .inner_margin(egui::Margin::symmetric(14.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("\u{2713} Active").size(13.0).strong().color(ok_text()));
+                            });
+                    } else if ui
+                        .add_sized([96.0, 30.0], egui::Button::new(RichText::new("Activate").size(13.0)))
+                        .clicked()
+                    {
+                        activate = Some(*id);
+                    }
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                            if *id == ProfileId::Unrestricted && limits == 0 && blocked == 0 {
+                                ui.label(RichText::new("No limits").size(12.5).color(pal().nav_text));
+                            } else {
+                                ui.label(RichText::new(format!("{limits} limits")).size(12.5).color(pal().nav_text));
+                                ui.label(RichText::new(format!("{blocked} blocked")).size(12.5).color(pal().nav_text));
+                            }
+                        });
+                    });
+                });
+                if i + 1 < ProfileId::ALL.len() {
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(rect.min.x + 12.0, rect.max.y),
+                            egui::pos2(rect.max.x - 12.0, rect.max.y),
+                        ],
+                        Stroke::new(1.0, pal().row_line),
+                    );
+                }
+            }
+        });
+        ui.add_space(12.0);
+        egui::Frame::none()
+            .fill(warn_bg())
+            .stroke(Stroke::new(1.0, warn_line()))
+            .rounding(egui::Rounding::same(8.0))
+            .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new("Activating a profile applies its saved limits and blocks everywhere. Limits are saved, not enforced, until the driver engine ships.")
+                        .size(12.5)
+                        .color(warn_text()),
+                );
+            });
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("Tip: limits you set in Applications are saved into the profile that's active at the time.")
+                .size(12.5)
+                .color(pal().muted),
+        );
+        if let Some(id) = activate {
+            let (to_block, to_unblock) = self.rules.activate(id);
+            for r in to_block {
+                queue_firewall(&self.fw_result, &self.fw_states, &r.exe_path, &r.name, true);
+            }
+            for r in to_unblock {
+                queue_firewall(&self.fw_result, &self.fw_states, &r.exe_path, &r.name, false);
+            }
+        }
+    }
+
     /// Settings page: the display toggles that used to live in
     /// the sidebar's View section, plus where the app's data is
     /// stored and an About block.
@@ -5256,22 +5527,23 @@ impl eframe::App for FluxApp {
                 });
                 // Clean top spacing below logo
                 ui.add_space(20.0);
-                let nav_items: [(Page, &str); 6] = [
+                let nav_items: [(Page, &str); 7] = [
                     (Page::Dashboard, "Dashboard"),
                     (Page::Applications, "Applications"),
                     (Page::Rules, "Rules"),
+                    (Page::Profiles, "Profiles"),
                     (Page::Monthly, "Monthly Usage"),
                     (Page::Statistics, "Statistics"),
                     (Page::Settings, "Settings"),
                 ];
-                let mut nav_rects: Vec<egui::Rect> = Vec::with_capacity(6);
-                let mut nav_resps: Vec<egui::Response> = Vec::with_capacity(6);
+                let mut nav_rects: Vec<egui::Rect> = Vec::with_capacity(7);
+                let mut nav_resps: Vec<egui::Response> = Vec::with_capacity(7);
                 for i in 0..nav_items.len() {
                     if i == 0 {
                         Self::card_label(ui, "Menu", pal().muted);
                         ui.add_space(8.0);
                     }
-                    if i == 5 {
+                    if i == 6 {
                         ui.add_space(16.0);
                         Self::card_label(ui, "System", pal().muted);
                         ui.add_space(8.0);
@@ -5471,6 +5743,15 @@ impl eframe::App for FluxApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(pal().bg).inner_margin(18.0))
             .show(ctx, |ui| {
+            // Premium Blue background gradient (the user's
+            // token set, 2026-11-25): a real gradient mesh
+            // behind the page content. The frame's flat fill
+            // stays underneath as the base tone; light mode
+            // keeps its flat pale background.
+            if !self.light_mode {
+                let r = ui.max_rect().expand(18.0);
+                paint_bg_gradient(ui.painter(), r);
+            }
             ui.horizontal(|ui| {
                 // Title and subtitle share one line (the
                 // user's word, 2026-11-24): the small
@@ -5558,6 +5839,7 @@ impl eframe::App for FluxApp {
                 Page::Dashboard => self.dashboard_body(ui),
                 Page::Applications => self.applications_page(ui),
                 Page::Rules => self.rules_page(ui),
+                Page::Profiles => self.profiles_page(ui),
                 Page::Monthly => self.monthly_page(ui),
                 Page::Statistics => self.statistics_page(ui),
                 Page::Settings => self.settings_page(ui),
