@@ -1,0 +1,62 @@
+name: engine-probe
+
+# Builds ONLY the standalone engine-probe crate (the main
+# app's workflow is separate and untouched). The probe is
+# built explicitly with `-p engine-probe`; the workspace
+# default member stays the app.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "engine-probe/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/engine-probe.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy
+
+      # windivert-sys needs the WinDivert import library at
+      # build time (WINDIVERT_PATH); the same package
+      # provides the DLL/SYS/LICENSE shipped in the artifact.
+      - name: Download WinDivert 2.2.2
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://reqrypt.org/download/WinDivert-2.2.2-A.zip" -OutFile wd.zip
+          Expand-Archive wd.zip -DestinationPath windivert-pkg
+          $x64 = (Get-ChildItem -Recurse -Directory windivert-pkg | Where-Object Name -eq 'x64').FullName
+          "WINDIVERT_PATH=$x64" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Clippy
+        run: cargo clippy -p engine-probe --target x86_64-pc-windows-msvc -- -D warnings
+
+      - name: Build release
+        run: cargo build --release -p engine-probe --target x86_64-pc-windows-msvc
+
+      - name: Stage artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/engine-probe.exe dist/
+          Copy-Item "$env:WINDIVERT_PATH/WinDivert.dll" dist/
+          Copy-Item "$env:WINDIVERT_PATH/WinDivert64.sys" dist/
+          $lic = (Get-ChildItem -Recurse -Filter LICENSE windivert-pkg | Select-Object -First 1).FullName
+          Copy-Item $lic dist/WinDivert-LICENSE.txt
+          Copy-Item engine-probe/README_ENGINE.md dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-probe
+          path: dist/
