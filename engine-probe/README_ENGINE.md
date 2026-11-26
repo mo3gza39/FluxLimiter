@@ -7,34 +7,48 @@ shared **`flux-engine`** library crate.
 > Status: the shaping core is **runtime-tested** — on 2026-11-26
 > the standalone probe held a real download (EZZO) at a set
 > 500 KB/s limit, steady at ~500–510 KB/s wire rate with no
-> stalls, and traffic returned to normal on Ctrl+C. The
-> **service + GUI integration described below is new and has
-> NOT been tested on a real machine yet.**
+> stalls, and traffic returned to normal on Ctrl+C. Since
+> **v1.0.0 the GUI hosts the engine itself** (single file, see
+> below); the service host remains as an alternative. The
+> in-GUI hosting is new and has **NOT been tested on a real
+> machine yet.**
 
 ## What's in the bundle
 
 | File | What it is |
 | --- | --- |
-| `fluxlimiter.exe` | The GUI (monitoring + limit editing). |
-| `fluxlimiter-service.exe` | The service: owns the engine. **Must run as Administrator** (WinDivert), with the two WinDivert files next to it. |
+| `fluxlimiter.exe` | The GUI **and** the engine in one file. It carries the WinDivert files inside itself and extracts them to `%APPDATA%\FluxLimiter\windivert` on first use. Run it as Administrator and limits enforce — nothing else is needed. |
+| `fluxlimiter-service.exe` | Optional alternate engine host (long-lived, enforces even with the GUI closed). **Must run as Administrator**, with the two WinDivert files next to it. |
 | `engine-probe.exe` | Standalone test CLI for the same engine (below). |
-| `WinDivert.dll`, `WinDivert64.sys` | WinDivert 2.2 runtime — keep next to `fluxlimiter-service.exe` / `engine-probe.exe`. |
+| `WinDivert.dll`, `WinDivert64.sys` | WinDivert 2.2 runtime — needed next to `fluxlimiter-service.exe` / `engine-probe.exe` (the GUI extracts its own copies). |
 | `WinDivert-LICENSE.txt` | WinDivert's license (dual LGPLv3 / GPLv2). |
 | `README_ENGINE.md` | This file. |
 
 ## How the pieces fit
 
 ```
+fluxlimiter.exe (as Administrator)  -->  flux-engine in-process (WinDivert, loaded at runtime)
+        |
+        +-- fallback, when the app is not elevated and a service is running:
 GUI  --(named pipe \\.\pipe\FluxLimiter.Engine)-->  fluxlimiter-service  -->  flux-engine (WinDivert)
 GUI  --(named pipe \\.\pipe\FluxLimiter.Control)->  fluxlimiter-service     (rules / snapshot / stats, unchanged)
 ```
 
-* The GUI sends the active profile's limits to the service
-  (`SetLimit` / `ClearLimit`), polls `Status` once a second,
-  and paints a green **LIMITED** tag on apps the engine is
-  enforcing, the live shaped rates in the detail panel, and
-  the Enforcement state in the sidebar. A limit the engine is
-  not enforcing keeps the amber **SAVED ONLY** tag.
+* With limits to enforce, the GUI first tries its **built-in
+  engine**: it extracts the embedded WinDivert files, loads
+  the DLL at runtime (no binary has a load-time dependency on
+  it), and enforces in-process. The sidebar reports "built-in
+  engine" while it runs.
+* If the built-in engine cannot start (the app is not
+  elevated), the GUI falls back to the **service** over the
+  pipe: it sends the active profile's limits
+  (`SetLimit` / `ClearLimit`) and polls `Status` once a
+  second.
+* Either way the GUI paints a cyan **LIMITED** tag on apps
+  the engine is enforcing, the live shaped rates in the
+  detail panel, and the Enforcement state in the sidebar. A
+  limit no engine is enforcing keeps the amber **SAVED ONLY**
+  tag.
 * The service persists engine limits to
   `%APPDATA%\FluxLimiter\engine-limits.json` on every change
   and re-applies them at startup, so enforcement resumes even
@@ -43,11 +57,12 @@ GUI  --(named pipe \\.\pipe\FluxLimiter.Control)->  fluxlimiter-service     (rul
 * The engine holds **no WinDivert handles while no limit is
   set**. The first limit starts it; clearing the last one
   stops it and closes the handles.
-* **Fail-open:** if the service or the engine stops or
-  crashes, the handles die with the process and traffic
-  returns to normal immediately. The GUI never touches
-  traffic itself — with the service off it just keeps
-  monitoring.
+* **Fail-open:** if the engine's host process stops or
+  crashes, the handles die with it and traffic returns to
+  normal immediately. With the built-in engine that host is
+  the GUI itself: closing the app stops enforcement (and
+  monitoring) — the service host keeps enforcing with the
+  GUI closed.
 
 ## The limiting model
 
@@ -65,14 +80,21 @@ GUI  --(named pipe \\.\pipe\FluxLimiter.Control)->  fluxlimiter-service     (rul
 
 ## Running it
 
-1. Unzip everything into one folder.
-2. Start `fluxlimiter-service.exe` **as Administrator**.
-3. Start `fluxlimiter.exe` normally (no elevation needed).
-4. Set a download/upload limit on an app (quick-limit, detail
+**Single file (the normal way):**
+
+1. Download `fluxlimiter.exe` — from the `v1.0.0` release on,
+   that one file is the whole product.
+2. Run it **as Administrator**.
+3. Set a download/upload limit on an app (quick-limit, detail
    panel, or dashboard dropdowns). The app's tag flips from
    SAVED ONLY to LIMITED once the engine enforces it.
-5. To stop enforcement: clear the limits, or just close the
-   service — traffic returns to normal either way.
+4. To stop enforcement: clear the limits, or just close the
+   app — traffic returns to normal either way.
+
+**With the service instead** (enforcement continues with the
+GUI closed): unzip the bundle into one folder, start
+`fluxlimiter-service.exe` **as Administrator**, then start
+`fluxlimiter.exe` normally (no elevation needed).
 
 ## engine-probe (standalone)
 
@@ -97,11 +119,11 @@ KB/s, queued packets, dropped packets. Stop with Ctrl+C
   very low limits on UDP-heavy apps behave roughly.
 * The engine counts **wire bytes** (headers included), so an
   app's own readout (file bytes) reads slightly lower.
-* The service must run elevated for WinDivert; the GUI does
-  not need elevation. If the service is later installed as a
-  real Windows service under SYSTEM, its
-  `engine-limits.json` lives in SYSTEM's profile — the GUI's
-  connect-time sync still keeps enforcement aligned with the
-  GUI's rules.
+* WinDivert needs elevation: the GUI as Administrator for
+  the built-in engine, or the service elevated when it is
+  the host. If the service is later installed as a real
+  Windows service under SYSTEM, its `engine-limits.json`
+  lives in SYSTEM's profile — the GUI's connect-time sync
+  still keeps enforcement aligned with the GUI's rules.
 * This is a working integration, not a finished product:
   expect the first real-machine runs to teach us something.

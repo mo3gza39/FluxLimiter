@@ -1,6 +1,11 @@
 //! flux-engine — per-application bandwidth limiting built on
 //! WinDivert 2.2, shared by `engine-probe` (the standalone test
-//! CLI) and `fluxlimiter-service` (the long-lived owner).
+//! CLI), `fluxlimiter-service` (the long-lived owner) and,
+//! since the single-file release, the GUI itself.
+//!
+//! WinDivert is loaded at runtime (see [`ffi`]), never linked:
+//! a host binary starts fine with no WinDivert files present
+//! and only needs them when the first limit is set.
 //!
 //! Model: one shared limit per exe path across all of its PIDs
 //! and connections, with separate download and upload token
@@ -17,7 +22,9 @@
 //! with it — fail-open by construction.
 
 pub mod engine;
+pub mod ffi;
 pub mod shaper;
 
 pub use engine::{Engine, ExeStat, Limit};
+pub use ffi::set_driver_dir;
 pub use shaper::MAX_WAIT;

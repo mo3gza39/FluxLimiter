@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use windivert_sys::address::WINDIVERT_ADDRESS;
+use crate::ffi::WinDivertAddress;
 
 /// Longest a packet may wait in the queue before new
 /// arrivals are dropped instead of queued.
@@ -105,7 +105,7 @@ pub struct QueuedPacket {
     pub outbound: bool,
     pub bytes: usize,
     pub exe: String,
-    pub addr: WINDIVERT_ADDRESS,
+    pub addr: WinDivertAddress,
     pub data: Vec<u8>,
 }
 

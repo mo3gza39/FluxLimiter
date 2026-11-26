@@ -1,16 +1,15 @@
 //! The limiting engine: flow tracking, packet capture and the
 //! shaping loop. See the crate docs for the model.
 //!
-//! WinDivert is used through the raw `windivert-sys` bindings so
-//! the handles are plain values that any thread can close —
-//! closing a handle is what makes a blocked `WinDivertRecv`
-//! fail, which is how the engine stops cleanly inside a
-//! long-lived process. Only the stop sequence closes handles,
-//! and only once, so a recycled handle value can never be
-//! closed twice by mistake.
+//! WinDivert is reached through the runtime-loaded bindings
+//! in [`crate::ffi`], so handles are plain values that any
+//! thread can close — closing a handle is what makes a
+//! blocked recv fail, which is how the engine stops cleanly
+//! inside a long-lived process. Only the stop sequence closes
+//! handles, and only once, so a recycled handle value can
+//! never be closed twice by mistake.
 
 use std::collections::HashMap;
-use std::ffi::CString;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
@@ -18,12 +17,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use sysinfo::{ProcessesToUpdate, System};
-use windows::Win32::Foundation::{GetLastError, HANDLE};
-use windivert_sys::address::WINDIVERT_ADDRESS;
-use windivert_sys::{
-    WinDivertClose, WinDivertEvent, WinDivertFlags, WinDivertLayer, WinDivertOpen, WinDivertRecv,
-    WinDivertSend,
-};
+
+use crate::ffi::{self, WinDivertAddress};
 
 use crate::shaper::{Counters, DelayQueue, QueuedPacket, TokenBucket, MAX_WAIT};
 
@@ -266,18 +261,14 @@ fn norm(exe: &str) -> String {
 fn start_locked(inner: &Arc<Inner>) -> Result<(), String> {
     let flow = open_handle(
         "tcp or udp",
-        WinDivertLayer::Flow,
-        WinDivertFlags::new().set_sniff().set_recv_only(),
+        ffi::LAYER_FLOW,
+        ffi::FLAG_SNIFF | ffi::FLAG_RECV_ONLY,
     )
     .map_err(|e| format!("cannot open WinDivert FLOW handle: {e}"))?;
-    let net = match open_handle(
-        "not loopback and (tcp or udp)",
-        WinDivertLayer::Network,
-        WinDivertFlags::new(),
-    ) {
+    let net = match open_handle("not loopback and (tcp or udp)", ffi::LAYER_NETWORK, 0) {
         Ok(h) => h,
         Err(e) => {
-            unsafe { WinDivertClose(HANDLE(flow)) };
+            ffi::close(flow);
             return Err(format!("cannot open WinDivert NETWORK handle: {e}"));
         }
     };
@@ -313,10 +304,10 @@ fn stop_sequence(inner: Arc<Inner>) {
         v
     };
     if net != 0 {
-        unsafe { WinDivertClose(HANDLE(net)) };
+        ffi::close(net);
     }
     if flow != 0 {
-        unsafe { WinDivertClose(HANDLE(flow)) };
+        ffi::close(flow);
     }
     let threads: Vec<JoinHandle<()>> = inner.threads.lock().unwrap().drain(..).collect();
     for t in threads {
@@ -331,30 +322,22 @@ fn stop_sequence(inner: Arc<Inner>) {
     inner.life_cv.notify_all();
 }
 
-fn open_handle(filter: &str, layer: WinDivertLayer, flags: WinDivertFlags) -> Result<isize, String> {
-    let c_filter = CString::new(filter).unwrap();
-    let handle = unsafe { WinDivertOpen(c_filter.as_ptr(), layer, 0, flags) };
-    if handle.0 == -1 || handle.0 == 0 {
-        let code = unsafe { GetLastError().0 };
-        return Err(format!(
-            "WinDivertOpen failed (error {code}); run as Administrator, with WinDivert.dll + WinDivert64.sys next to the executable"
-        ));
-    }
-    Ok(handle.0)
+fn open_handle(filter: &str, layer: u32, flags: u64) -> Result<isize, String> {
+    ffi::open(filter, layer, flags)
 }
 
-fn send_raw(handle: isize, data: &[u8], addr: &WINDIVERT_ADDRESS) -> bool {
+fn send_raw(handle: isize, data: &[u8], addr: &WinDivertAddress) -> bool {
     let mut sent: u32 = 0;
     let ok = unsafe {
-        WinDivertSend(
-            HANDLE(handle),
+        ffi::send(
+            handle,
             data.as_ptr() as *const std::ffi::c_void,
             data.len() as u32,
             &mut sent,
             addr,
         )
     };
-    ok.0 != 0 && sent as usize == data.len()
+    ok && sent as usize == data.len()
 }
 
 /// FLOW layer: learn flow -> exe path for limited apps, and
@@ -367,25 +350,25 @@ fn flow_loop(inner: Arc<Inner>, flow_handle: isize) {
         if inner.stop.load(Ordering::Relaxed) {
             break;
         }
-        let mut addr = WINDIVERT_ADDRESS::default();
+        let mut addr = WinDivertAddress::default();
         let mut len: u32 = 0;
         let ok = unsafe {
-            WinDivertRecv(
-                HANDLE(flow_handle),
+            ffi::recv(
+                flow_handle,
                 std::ptr::null_mut(),
                 0,
                 &mut len,
                 &mut addr,
             )
         };
-        if ok.0 == 0 {
+        if !ok {
             if inner.stop.load(Ordering::Relaxed) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
             continue;
         }
-        let f = unsafe { addr.union_field.Flow };
+        let f = unsafe { addr.data.flow };
         let key = FlowKey {
             proto: f.protocol,
             local: flow_ip(&addr, &f.local_addr),
@@ -394,7 +377,7 @@ fn flow_loop(inner: Arc<Inner>, flow_handle: isize) {
             remote_port: f.remote_port,
         };
         match addr.event() {
-            WinDivertEvent::FlowStablished => {
+            ffi::EVENT_FLOW_ESTABLISHED => {
                 if last_refresh.elapsed() > Duration::from_millis(250)
                     || !pid_paths.contains_key(&f.process_id)
                 {
@@ -414,7 +397,7 @@ fn flow_loop(inner: Arc<Inner>, flow_handle: isize) {
                     }
                 }
             }
-            WinDivertEvent::FlowDeleted => {
+            ffi::EVENT_FLOW_DELETED => {
                 inner.flows.write().unwrap().remove(&key);
             }
             _ => {}
@@ -433,18 +416,18 @@ fn capture_loop(inner: Arc<Inner>, net_handle: isize) {
         if inner.stop.load(Ordering::Relaxed) {
             break;
         }
-        let mut addr = WINDIVERT_ADDRESS::default();
+        let mut addr = WinDivertAddress::default();
         let mut len: u32 = 0;
         let ok = unsafe {
-            WinDivertRecv(
-                HANDLE(net_handle),
+            ffi::recv(
+                net_handle,
                 buf.as_mut_ptr() as *mut std::ffi::c_void,
                 buf.len() as u32,
                 &mut len,
                 &mut addr,
             )
         };
-        if ok.0 == 0 {
+        if !ok {
             if inner.stop.load(Ordering::Relaxed) {
                 break;
             }
@@ -564,7 +547,7 @@ fn sender_loop(inner: Arc<Inner>, net_handle: isize) {
 /// The address conversion the `windivert` crate applies to
 /// FLOW-layer addresses: IPv4 arrives as an IPv4-mapped IPv6
 /// address; real IPv6 is folded word by word.
-fn flow_ip(addr: &WINDIVERT_ADDRESS, raw: &[u32; 4]) -> IpAddr {
+fn flow_ip(addr: &WinDivertAddress, raw: &[u32; 4]) -> IpAddr {
     if addr.ipv6() {
         IpAddr::V6(Ipv6Addr::from(
             raw.iter().rev().fold(0u128, |acc, &x| acc << 32 | x as u128),

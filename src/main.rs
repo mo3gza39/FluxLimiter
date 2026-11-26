@@ -3837,7 +3837,7 @@ impl FluxApp {
                                                     RichText::new(if engine_snap.connected {
                                                         "Not enforcing"
                                                     } else {
-                                                        "Service offline"
+                                                        "Engine offline"
                                                     })
                                                     .size(13.5)
                                                     .color(warn_text()),
@@ -5422,7 +5422,7 @@ impl FluxApp {
     /// Rules page: every saved rule, with block toggles and delete.
     fn rules_page(&mut self, ui: &mut egui::Ui) {
         ui.label(
-            RichText::new("Saved rules - one per executable, shared by all its processes. Limits are enforced by the service engine while it runs (otherwise saved only); blocking applies a Windows Firewall rule.")
+            RichText::new("Saved rules - one per executable, shared by all its processes. Limits are enforced by the engine while FluxLimiter runs as administrator (otherwise saved only); blocking applies a Windows Firewall rule.")
                 .color(pal().muted)
                 .size(12.0),
         );
@@ -5579,7 +5579,7 @@ impl FluxApp {
             .inner_margin(egui::Margin::symmetric(12.0, 8.0))
             .show(ui, |ui| {
                 ui.label(
-                    RichText::new("Activating a profile applies its saved limits and blocks everywhere. Limits are enforced by the service engine while it runs; with the service off they stay saved only.")
+                    RichText::new("Activating a profile applies its saved limits and blocks everywhere. Limits are enforced by the engine while FluxLimiter runs as administrator; otherwise they stay saved only.")
                         .size(12.5)
                         .color(warn_text()),
                 );
@@ -6144,7 +6144,7 @@ impl eframe::App for FluxApp {
                 .show(ctx, |ui| {
                     ui.set_max_width(320.0);
                     ui.label(
-                        RichText::new("Limits are enforced by the FluxLimiter service's engine while it runs; start fluxlimiter-service (as administrator) to enforce them. Blocking applies a Windows Firewall rule; you will be asked for admin approval.")
+                        RichText::new("Limits are enforced by the built-in engine while FluxLimiter runs as administrator (or by the FluxLimiter service when it is the one running). Blocking applies a Windows Firewall rule; you will be asked for admin approval.")
                             .color(AMBER)
                             .size(12.0),
                     );
@@ -6426,9 +6426,18 @@ impl eframe::App for FluxApp {
                                     .strong(),
                             );
                         });
+                        let (eng_connected, eng_local, eng_has_err) = self
+                            .engine_view
+                            .lock()
+                            .map(|v| (v.connected, v.local, v.error.is_some()))
+                            .unwrap_or((false, false, false));
                         ui.label(
-                            RichText::new(if self.engine_view.lock().map(|v| v.connected).unwrap_or(false) {
+                            RichText::new(if eng_connected && eng_local {
+                                "Limits are enforced by the built-in engine (WinDivert)."
+                            } else if eng_connected {
                                 "Limits are enforced by the service engine (WinDivert)."
+                            } else if eng_has_err {
+                                "Limits are saved, not enforced."
                             } else {
                                 "Service offline — limits are saved, not enforced."
                             })
