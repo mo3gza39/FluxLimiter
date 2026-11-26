@@ -230,23 +230,28 @@ impl RulesStore {
         }
         self.active = id;
         self.save();
-        let before_paths: std::collections::BTreeSet<&str> =
-            before_blocked.iter().map(|r| r.exe_path.as_str()).collect();
-        let after_paths: std::collections::BTreeSet<&str> = self
+        // Windows paths are case-insensitive and the firewall rule
+        // name hashes the lowercased path, so compare that way: the
+        // same exe stored with different casing in two profiles must
+        // not land in both lists (a block and an unblock racing on
+        // one rule).
+        let before_paths: std::collections::BTreeSet<String> =
+            before_blocked.iter().map(|r| r.exe_path.to_lowercase()).collect();
+        let after_paths: std::collections::BTreeSet<String> = self
             .rules
             .values()
             .filter(|r| r.blocked)
-            .map(|r| r.exe_path.as_str())
+            .map(|r| r.exe_path.to_lowercase())
             .collect();
         let to_block: Vec<Rule> = self
             .rules
             .values()
-            .filter(|r| r.blocked && !before_paths.contains(r.exe_path.as_str()))
+            .filter(|r| r.blocked && !before_paths.contains(&r.exe_path.to_lowercase()))
             .cloned()
             .collect();
         let to_unblock: Vec<Rule> = before_blocked
             .into_iter()
-            .filter(|r| !after_paths.contains(r.exe_path.as_str()))
+            .filter(|r| !after_paths.contains(&r.exe_path.to_lowercase()))
             .collect();
         (to_block, to_unblock)
     }
