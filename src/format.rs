@@ -8,7 +8,8 @@ pub fn format_bytes(n: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
     let mut v = n as f64;
     let mut i = 0;
-    while v >= 1024.0 && i < UNITS.len() - 1 {
+    // 1023.95+ would print as "1024.0" of the smaller unit.
+    while v >= 1023.95 && i < UNITS.len() - 1 {
         v /= 1024.0;
         i += 1;
     }
@@ -40,7 +41,7 @@ pub fn format_speed(bytes_per_sec: f64, bits: bool) -> String {
         }
     } else {
         let kb = bytes_per_sec.max(0.0) / 1024.0;
-        if kb < 1024.0 {
+        if kb < 1023.95 {
             if kb > 0.0 && kb < 0.05 {
                 // A live trickle must not read as zero
                 // (the user's spec file, 2026-11-25).
@@ -92,7 +93,7 @@ pub fn parse_limit_kbps(text: &str) -> Option<u32> {
         v // KB/s by default
     };
     let rounded = kbps.round();
-    if !rounded.is_finite() || rounded < 1.0 {
+    if !rounded.is_finite() || !(1.0..=u32::MAX as f64).contains(&rounded) {
         None
     } else {
         Some(rounded as u32)
