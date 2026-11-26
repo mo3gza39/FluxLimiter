@@ -1,5 +1,5 @@
 //! Build script: give the Windows executables the FluxLimiter
-//! icon (the blue bars mark from the project's reference design).
+//! icon (the glowing gauge mark the user supplied, 2026-11-26).
 //!
 //! The .ico travels through the repo as base85 text
 //! (`assets/icon.b85`) because the sync channel for this project
