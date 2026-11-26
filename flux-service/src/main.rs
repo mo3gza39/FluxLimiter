@@ -153,9 +153,15 @@ where
             continue;
         }
         first_instance = false;
-        if unsafe { ConnectNamedPipe(pipe, None) }.is_err() {
-            unsafe { CloseHandle(pipe).ok() };
-            continue;
+        // A client that connected between CreateNamedPipeW and
+        // ConnectNamedPipe makes the call fail with
+        // ERROR_PIPE_CONNECTED (535): that client is connected and
+        // must be served, not dropped.
+        if let Err(e) = unsafe { ConnectNamedPipe(pipe, None) } {
+            if (e.code().0 as u32 & 0xFFFF) != 535 {
+                unsafe { CloseHandle(pipe).ok() };
+                continue;
+            }
         }
         serve_pipe_client(&mut handler, pipe);
         unsafe {

@@ -97,7 +97,7 @@ fn real_main() -> i32 {
     }
 
     let engine = Engine::new();
-    let deadline = Instant::now() + Duration::from_secs(minutes * 60);
+    let deadline = Instant::now() + Duration::from_secs(minutes.saturating_mul(60).min(86_400 * 365));
     let mut sys = System::new();
     let mut applied: BTreeSet<String> = BTreeSet::new();
     let mut announced = false;
@@ -152,8 +152,8 @@ fn real_main() -> i32 {
         }
         println!(
             "down {:>8.1} KB/s   up {:>8.1} KB/s   queued {:>4}   dropped {}",
-            (down - prev_down) as f64 / 1024.0,
-            (up - prev_up) as f64 / 1024.0,
+            down.saturating_sub(prev_down) as f64 / 1024.0,
+            up.saturating_sub(prev_up) as f64 / 1024.0,
             queued,
             dropped
         );
@@ -170,9 +170,9 @@ fn real_main() -> i32 {
     for path in &applied {
         engine.clear_limit(path);
     }
-    // Give the engine's stop sequence a moment to drain the
-    // queue and close the handles before the process goes.
-    std::thread::sleep(Duration::from_millis(400));
+    // Dropping the engine runs its stop sequence to the end
+    // (queue drained, handles closed) before the process goes.
+    drop(engine);
     if exit_code == 0 {
         println!("engine-probe: done — limits cleared, traffic back to normal");
     }
