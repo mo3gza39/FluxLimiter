@@ -1,0 +1,19 @@
+[package]
+name = "engine-probe"
+version = "0.1.0"
+edition = "2021"
+description = "Standalone proof-of-concept: per-application bandwidth limiting with WinDivert 2.2 (FLOW + NETWORK layers, token-bucket shaping). Not part of the FluxLimiter app."
+publish = false
+
+# Fail-open requirement: panics must unwind so main's
+# catch_unwind can run and exit the process, which is
+# what closes the WinDivert handles. "unwind" is the workspace default;
+# it is stated here as documentation — profile settings
+# live in the workspace root and are NOT changed.
+# panic = "unwind" (default)
+
+[dependencies]
+windivert = "0.6"
+windivert-sys = "0.10"
+sysinfo = "0.32"
+ctrlc = "3"

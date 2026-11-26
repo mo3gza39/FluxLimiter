@@ -1,0 +1,183 @@
+//! Token-bucket shaping and the delay queue.
+//!
+//! Two buckets (download, upload) with rates in bytes/sec
+//! (the CLI takes KB/s with 1 KB = 1024 bytes). A packet
+//! is sent at once while the bucket has credit, otherwise
+//! it waits in the delay queue until its release time;
+//! if the wait would exceed `MAX_WAIT` the packet is
+//! dropped instead — the queue never holds more than
+//! ~2 seconds of traffic.
+
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use windivert::layer::NetworkLayer;
+use windivert::packet::WinDivertPacket;
+
+/// Longest a packet may wait in the queue before new
+/// arrivals are dropped instead of queued.
+pub const MAX_WAIT: Duration = Duration::from_secs(2);
+
+/// A token bucket with a one-second burst capacity.
+/// `vnow` is a virtual clock: it tracks real time, but
+/// runs ahead of it while borrowed credit is being
+/// repaid, which is what paces the packets behind a
+/// big one without a separate timer.
+pub struct TokenBucket {
+    rate: f64, // bytes per second
+    capacity: f64,
+    tokens: f64,
+    vnow: Instant,
+}
+
+impl TokenBucket {
+    pub fn new(rate_bytes_per_sec: u64) -> Self {
+        let rate = rate_bytes_per_sec.max(1) as f64;
+        Self {
+            rate,
+            capacity: rate,
+            tokens: rate,
+            vnow: Instant::now(),
+        }
+    }
+
+    /// Charge a packet of `len` bytes and return the
+    /// instant it may be reinjected (now = send at once).
+    pub fn schedule(&mut self, len: usize) -> Instant {
+        let now = Instant::now();
+        if now > self.vnow {
+            let dt = now.duration_since(self.vnow).as_secs_f64();
+            self.tokens = (self.tokens + dt * self.rate).min(self.capacity);
+            self.vnow = now;
+        }
+        let len = len as f64;
+        if self.tokens >= len {
+            self.tokens -= len;
+            return self.vnow;
+        }
+        let deficit = len - self.tokens;
+        self.tokens = 0.0;
+        self.vnow += Duration::from_secs_f64(deficit / self.rate);
+        self.vnow
+    }
+}
+
+/// One captured packet waiting for its release time.
+pub struct QueuedPacket {
+    pub release: Instant,
+    pub seq: u64,
+    pub outbound: bool,
+    pub bytes: usize,
+    pub packet: WinDivertPacket<'static, NetworkLayer>,
+}
+
+impl PartialEq for QueuedPacket {
+    fn eq(&self, other: &Self) -> bool {
+        (self.release, self.seq) == (other.release, other.seq)
+    }
+}
+impl Eq for QueuedPacket {}
+impl PartialOrd for QueuedPacket {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for QueuedPacket {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.release, self.seq).cmp(&(other.release, other.seq))
+    }
+}
+
+/// Release-time-ordered queue shared between the capture
+/// loop (producer) and the sender thread (consumer).
+pub struct DelayQueue {
+    heap: Mutex<BinaryHeap<Reverse<QueuedPacket>>>,
+    cond: Condvar,
+}
+
+impl Default for DelayQueue {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DelayQueue {
+    pub fn new() -> Self {
+        Self {
+            heap: Mutex::new(BinaryHeap::new()),
+            cond: Condvar::new(),
+        }
+    }
+
+    pub fn push(&self, packet: QueuedPacket) {
+        self.heap.lock().unwrap().push(Reverse(packet));
+        self.cond.notify_all();
+    }
+
+    pub fn len(&self) -> usize {
+        self.heap.lock().unwrap().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Take the next packet whose release time has come.
+    /// Returns `None` once `stop` is set AND the queue has
+    /// drained — the sender keeps sending queued packets
+    /// after stop is requested (bounded by MAX_WAIT).
+    pub fn pop_due(&self, stop: &AtomicBool) -> Option<QueuedPacket> {
+        let mut heap = self.heap.lock().unwrap();
+        loop {
+            match heap.peek() {
+                Some(Reverse(top)) => {
+                    let now = Instant::now();
+                    if top.release <= now {
+                        return heap.pop().map(|Reverse(q)| q);
+                    }
+                    let wait = (top.release - now).min(Duration::from_millis(25));
+                    let (h, _) = self.cond.wait_timeout(heap, wait).unwrap();
+                    heap = h;
+                }
+                None => {
+                    if stop.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let (h, _) = self
+                        .cond
+                        .wait_timeout(heap, Duration::from_millis(25))
+                        .unwrap();
+                    heap = h;
+                }
+            }
+        }
+    }
+}
+
+/// Counters printed once a second. Byte counts cover the
+/// TARGET app's shaped traffic only, measured at
+/// reinjection time.
+#[derive(Default)]
+pub struct Counters {
+    pub down_bytes: AtomicU64,
+    pub up_bytes: AtomicU64,
+    pub dropped: AtomicU64,
+}
+
+impl Counters {
+    pub fn add_sent(&self, outbound: bool, bytes: usize) {
+        let counter = if outbound {
+            &self.up_bytes
+        } else {
+            &self.down_bytes
+        };
+        counter.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    pub fn add_dropped(&self, n: u64) {
+        self.dropped.fetch_add(n, Ordering::Relaxed);
+    }
+}

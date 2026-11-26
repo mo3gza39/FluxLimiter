@@ -1,3 +1,11 @@
+[workspace]
+members = ["engine-probe"]
+# Bare cargo commands at the root keep building ONLY the
+# app, so the existing CI is untouched; engine-probe is
+# built explicitly with `-p engine-probe`.
+default-members = ["."]
+resolver = "2"
+
 [package]
 name = "fluxlimiter"
 version = "0.5.1"
