@@ -624,25 +624,27 @@ fn theme_visuals(light: bool) -> egui::Visuals {
         &mut v.widgets.active,
         &mut v.widgets.open,
     ] {
-        w.rounding = egui::Rounding::same(10.0);
+        w.rounding = egui::Rounding::same(6.0);
     }
-    // Every widget wears the standard capsule: a faint
-    // glass fill and a 1px line from cap_stroke() — the
-    // soft translucent line of the user's standard, or
-    // the solid line while the v0.2.7 hard-border trial
-    // runs (see cap_stroke).
-    v.widgets.inactive.bg_fill = cap_fill();
-    v.widgets.inactive.weak_bg_fill = cap_fill();
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, cap_stroke());
-    v.widgets.hovered.bg_fill = cap_hover();
-    v.widgets.hovered.weak_bg_fill = cap_hover();
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, cap_stroke());
-    v.widgets.active.bg_fill = cap_hover();
-    v.widgets.active.weak_bg_fill = cap_hover();
-    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, cap_stroke());
-    v.widgets.open.bg_fill = cap_fill();
-    v.widgets.open.weak_bg_fill = cap_fill();
-    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, cap_stroke());
+    // Every widget wears the dashboard limit capsule's
+    // spec, generalized app-wide at the user's word
+    // (2026-11-26): card_inner fill, a 1 px border
+    // line, dd_hover on hover/open, radius 6 — so the
+    // ComboBoxes, buttons, text fields and selectors
+    // the app does not paint by hand match the painted
+    // Unlimited capsules exactly.
+    v.widgets.inactive.bg_fill = p.card_inner;
+    v.widgets.inactive.weak_bg_fill = p.card_inner;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    v.widgets.hovered.bg_fill = p.dd_hover;
+    v.widgets.hovered.weak_bg_fill = p.dd_hover;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.border);
+    v.widgets.active.bg_fill = p.dd_hover;
+    v.widgets.active.weak_bg_fill = p.dd_hover;
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.border);
+    v.widgets.open.bg_fill = p.dd_hover;
+    v.widgets.open.weak_bg_fill = p.dd_hover;
+    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.border);
     v
 }
 
@@ -1360,32 +1362,95 @@ fn paint_calendar(p: &egui::Painter, c: egui::Pos2, color: Color32) {
     );
 }
 
+/// Composite a translucent colour over an opaque
+/// background (the stored channels are premultiplied,
+/// so the composite is fg + bg * (1 - a)).
+fn blend_over(fg: Color32, bg: Color32) -> Color32 {
+    let a = fg.a();
+    if a == 255 {
+        return fg;
+    }
+    if a == 0 {
+        return bg;
+    }
+    let rest = 1.0 - a as f32 / 255.0;
+    let mix = |f: u8, b: u8| -> u8 { (f as f32 + b as f32 * rest).round().clamp(0.0, 255.0) as u8 };
+    Color32::from_rgb(mix(fg.r(), bg.r()), mix(fg.g(), bg.g()), mix(fg.b(), bg.b()))
+}
+
+/// A right-edge fade for clipped text: a horizontal
+/// gradient from transparent to the row's background,
+/// painted over the last stretch of a name zone so a
+/// long name dissolves into the row instead of ending
+/// in a hard mid-letter cut (the user's ask,
+/// 2026-11-26).
+fn fade_right_edge(p: &egui::Painter, zone: egui::Rect, bg: Color32) {
+    let steps = 16usize;
+    let mut mesh = egui::Mesh::default();
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let x = zone.min.x + zone.width() * t;
+        let a = (t * t * 255.0).round() as u8;
+        let col = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), a);
+        for y in [zone.min.y, zone.max.y] {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: egui::pos2(x, y),
+                uv: egui::Pos2::ZERO,
+                color: col,
+            });
+        }
+    }
+    for i in 0..steps {
+        let b = (i * 2) as u32;
+        mesh.indices.extend_from_slice(&[b, b + 1, b + 2, b + 1, b + 3, b + 2]);
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
 fn paint_shield(p: &egui::Painter, rect: egui::Rect, blocked: bool, hovered: bool) {
     let c = rect.center();
-    // The concept's shield, traced from it (the user's
-    // word, 2026-11-24): square top corners, a shallow
-    // roof peak at the top centre, straight sides, then
-    // a curve closing on the bottom point. The old path
-    // dipped at the top centre and read as a ribbon.
-    let pts = vec![
-        egui::pos2(c.x - 9.0, c.y - 6.5),
-        egui::pos2(c.x, c.y - 10.0),
-        egui::pos2(c.x + 9.0, c.y - 6.5),
-        egui::pos2(c.x + 9.0, c.y + 0.5),
-        egui::pos2(c.x + 7.6, c.y + 5.0),
-        egui::pos2(c.x + 4.8, c.y + 8.2),
-        egui::pos2(c.x, c.y + 10.5),
-        egui::pos2(c.x - 4.8, c.y + 8.2),
-        egui::pos2(c.x - 7.6, c.y + 5.0),
-        egui::pos2(c.x - 9.0, c.y + 0.5),
-    ];
-    if blocked {
-        p.add(egui::Shape::convex_polygon(
-            pts.clone(),
-            Color32::from_rgba_unmultiplied(244, 63, 94, 36),
-            Stroke::NONE,
-        ));
+    // The user's reference shield (sent 2026-11-26,
+    // replacing the concept trace): a centre peak on
+    // top, the top edge sweeping down to the corners,
+    // long curved sides closing on the bottom point —
+    // sampled from cubic curves — with the reference's
+    // two-tone split kept as a subtle shade over the
+    // right half.
+    fn cubic(
+        p0: egui::Pos2,
+        p1: egui::Pos2,
+        p2: egui::Pos2,
+        p3: egui::Pos2,
+        n: usize,
+        out: &mut Vec<egui::Pos2>,
+    ) {
+        for i in 1..=n {
+            let t = i as f32 / n as f32;
+            let u = 1.0 - t;
+            out.push(egui::pos2(
+                u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * p3.x,
+                u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * p3.y,
+            ));
+        }
     }
+    let rel = |x: f32, y: f32| egui::pos2(c.x + x, c.y + y);
+    // Left half of the outline: peak → left corner →
+    // down the side → bottom point.
+    let mut pts: Vec<egui::Pos2> = vec![rel(0.0, -10.5)];
+    cubic(rel(0.0, -10.5), rel(-3.0, -8.8), rel(-6.5, -7.6), rel(-9.5, -7.4), 7, &mut pts);
+    pts.push(rel(-9.5, 0.0));
+    cubic(rel(-9.5, 0.0), rel(-9.5, 5.0), rel(-5.5, 8.6), rel(0.0, 10.5), 9, &mut pts);
+    // Right outline, bottom point back up to the peak.
+    let mut right: Vec<egui::Pos2> = vec![rel(0.0, 10.5)];
+    cubic(rel(0.0, 10.5), rel(5.5, 8.6), rel(9.5, 5.0), rel(9.5, 0.0), 9, &mut right);
+    right.push(rel(9.5, -7.4));
+    cubic(rel(9.5, -7.4), rel(6.5, -7.6), rel(3.0, -8.8), rel(0.0, -10.5), 7, &mut right);
+    // The two-tone right half: peak → centre line down
+    // → the right outline back up.
+    let mut half: Vec<egui::Pos2> = vec![rel(0.0, -10.5), rel(0.0, 10.5)];
+    half.extend_from_slice(&right[1..]);
+    let mut outline = pts.clone();
+    outline.extend_from_slice(&right[1..right.len() - 1]);
     let color = if blocked {
         danger_text()
     } else if hovered {
@@ -1393,7 +1458,22 @@ fn paint_shield(p: &egui::Painter, rect: egui::Rect, blocked: bool, hovered: boo
     } else {
         pal().muted
     };
-    p.add(egui::Shape::closed_line(pts, Stroke::new(1.8_f32, color)));
+    if blocked {
+        p.add(egui::Shape::convex_polygon(
+            outline.clone(),
+            Color32::from_rgba_unmultiplied(244, 63, 94, 36),
+            Stroke::NONE,
+        ));
+        p.add(egui::Shape::convex_polygon(
+            half,
+            Color32::from_rgba_unmultiplied(244, 63, 94, 30),
+            Stroke::NONE,
+        ));
+    } else {
+        let shade = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26);
+        p.add(egui::Shape::convex_polygon(half, shade, Stroke::NONE));
+    }
+    p.add(egui::Shape::closed_line(outline, Stroke::new(2.0_f32, color)));
 }
 
 /// The small settings file (alongside the rules). Parsed
@@ -2095,8 +2175,8 @@ impl FluxApp {
                                 .size(12.5)
                                 .color(if selected { pal().text } else { pal().muted }),
                         )
-                        .fill(if selected { cap_hover() } else { cap_fill() })
-                        .stroke(Stroke::new(1.0_f32, cap_stroke()));
+                        .fill(if selected { pal().dd_hover } else { pal().card_inner })
+                        .stroke(Stroke::new(1.0_f32, pal().border));
                         if ui.add_sized([56.0, 22.0], btn).clicked() {
                             self.stats_period = idx;
                         }
@@ -3257,6 +3337,43 @@ impl FluxApp {
                                 egui::FontId::proportional(13.5),
                                 pal().text,
                             );
+                            // A name too long for its
+                            // column dissolves into the
+                            // row over its last 28 pt
+                            // instead of ending in a hard
+                            // mid-letter cut (the user's
+                            // ask, 2026-11-26).
+                            let name_w = ui.ctx().fonts(|f| {
+                                f.layout_no_wrap(
+                                    app.name.clone(),
+                                    egui::FontId::proportional(13.5),
+                                    pal().text,
+                                )
+                                .size()
+                                .x
+                            });
+                            if name_w > name_clip.width() {
+                                let row_bg = if rule.blocked {
+                                    blend_over(
+                                        Color32::from_rgba_unmultiplied(244, 63, 94, 20),
+                                        pal().card,
+                                    )
+                                } else if self.dash_panel.as_deref() == Some(key.as_str()) {
+                                    pal().dd_hover
+                                } else if tile_resp.hovered() {
+                                    pal().card_inner
+                                } else {
+                                    pal().card
+                                };
+                                fade_right_edge(
+                                    &p,
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(name_clip.max.x - 28.0, rect.min.y),
+                                        egui::pos2(name_clip.max.x, rect.max.y),
+                                    ),
+                                    row_bg,
+                                );
+                            }
                             if rule.blocked {
                                 let br = egui::Rect::from_min_size(
                                     egui::pos2(rect.min.x + app_w - badge_w - 2.0, cy - 7.5),
@@ -3944,9 +4061,9 @@ impl FluxApp {
                             egui::Button::new(
                                 RichText::new("Remove limits").size(12.5).color(pal().text),
                             )
-                            .fill(cap_fill())
-                            .stroke(Stroke::new(1.0_f32, cap_stroke()))
-                            .rounding(9.0),
+                            .fill(pal().card_inner)
+                            .stroke(Stroke::new(1.0_f32, pal().border))
+                            .rounding(6.0),
                         )
                         .clicked()
                     {
@@ -4331,6 +4448,31 @@ impl FluxApp {
                         font.clone(),
                         pal().text,
                     );
+                    // Same fade as the dashboard's
+                    // table: an over-long name
+                    // dissolves into the tile over
+                    // its last 24 pt (2026-11-26).
+                    let name_w = ui.ctx().fonts(|f| {
+                        f.layout_no_wrap(app.name.clone(), font.clone(), pal().text).size().x
+                    });
+                    if name_w > name_clip_w {
+                        let row_bg = if rule.blocked {
+                            blend_over(
+                                Color32::from_rgba_unmultiplied(244, 63, 94, 20),
+                                pal().card,
+                            )
+                        } else {
+                            tile_fill
+                        };
+                        fade_right_edge(
+                            &p,
+                            egui::Rect::from_min_max(
+                                egui::pos2(name_clip.max.x - 24.0, tile.min.y),
+                                egui::pos2(name_clip.max.x, tile.max.y),
+                            ),
+                            row_bg,
+                        );
+                    }
                     if rule.blocked {
                         let badge_font = egui::FontId::proportional(9.0);
                         let bw = ui.ctx().fonts(|f| {
@@ -4607,8 +4749,8 @@ impl FluxApp {
                                 .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(244, 63, 94, 61)))
                         } else {
                             egui::Button::new(RichText::new("Block").color(pal().text).size(12.5))
-                                .fill(cap_fill_row())
-                                .stroke(Stroke::new(1.0_f32, cap_stroke_row()))
+                                .fill(pal().card_inner)
+                                .stroke(Stroke::new(1.0_f32, pal().border))
                         };
                         let btn_resp = ui
                             .put(btn_rect, btn)
@@ -4675,8 +4817,8 @@ impl FluxApp {
                                     .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(244, 63, 94, 61)))
                             } else {
                                 egui::Button::new(RichText::new("Block").color(pal().text).size(12.5))
-                                    .fill(cap_fill_row())
-                                    .stroke(Stroke::new(1.0_f32, cap_stroke_row()))
+                                    .fill(pal().card_inner)
+                                    .stroke(Stroke::new(1.0_f32, pal().border))
                             };
                             let btn_resp = ui
                                 .put(btn_rect, btn)
@@ -5222,9 +5364,9 @@ impl FluxApp {
                         .add_sized(
                             [78.0, 28.0],
                             egui::Button::new(RichText::new("Cancel").size(13.5).color(pal().text))
-                                .fill(cap_fill())
-                                .stroke(Stroke::new(1.0_f32, cap_stroke()))
-                                .rounding(7.0),
+                                .fill(pal().card_inner)
+                                .stroke(Stroke::new(1.0_f32, pal().border))
+                                .rounding(6.0),
                         )
                         .clicked()
                     {
@@ -5390,9 +5532,9 @@ impl FluxApp {
                             .add_sized(
                                 [78.0, 28.0],
                                 egui::Button::new(RichText::new("Cancel").size(13.0).color(pal().nav_text))
-                                    .fill(cap_fill())
-                                    .stroke(Stroke::new(1.0_f32, pal().dd_stroke))
-                                    .rounding(7.0),
+                                    .fill(pal().card_inner)
+                                    .stroke(Stroke::new(1.0_f32, pal().border))
+                                    .rounding(6.0),
                             )
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
