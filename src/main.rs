@@ -3352,7 +3352,16 @@ impl FluxApp {
                                 .size()
                                 .x
                             });
-                            if name_w > name_clip.width() {
+                            // The name starts 28 pt into
+                            // the clip (the icon zone), so
+                            // the trigger compares its END
+                            // against the clip's end —
+                            // comparing widths alone let
+                            // names overflow by up to the
+                            // icon zone with no fade at all
+                            // (MicrosoftStartFeedProvider.exe
+                            // on-device, 2026-11-26).
+                            if rect.min.x + 28.0 + name_w > name_clip.max.x {
                                 let row_bg = if rule.blocked {
                                     blend_over(
                                         Color32::from_rgba_unmultiplied(244, 63, 94, 20),
@@ -4636,22 +4645,24 @@ impl FluxApp {
                             egui::pos2(x, cy - 11.0),
                             Vec2::new(if has_limit { 134.0 } else { 194.0 }, 22.0),
                         );
-                        // The limit pill in the on-tile
-                        // capsule degree (fuller fill, softer
-                        // line, tighter 6px corners — 9px
-                        // read too round, the user's call
-                        // 2026-11-23),
-                        // brightening a touch under the
-                        // pointer since it is clickable.
+                        // The limit pill wears the app-wide
+                        // capsule spec the user settled
+                        // 2026-11-26 (the dashboard Unlimited
+                        // capsule: card_inner fill, dd_hover
+                        // under the pointer, the palette
+                        // border line, 6 pt corners) — the
+                        // old translucent on-tile fill read
+                        // as a grey blob next to it
+                        // (his screenshot, 2026-11-26).
                         let pill_hover = ui
                             .input(|i| i.pointer.hover_pos())
                             .is_some_and(|hp| pill.contains(hp));
                         p.rect_filled(
                             pill,
                             6.0,
-                            if pill_hover { cap_hover_row() } else { cap_fill_row() },
+                            if pill_hover { pal().dd_hover } else { pal().card_inner },
                         );
-                        p.rect_stroke(pill, 6.0, Stroke::new(1.0_f32, cap_stroke_row()));
+                        p.rect_stroke(pill, 6.0, Stroke::new(1.0_f32, pal().border));
                         let d_arrow = p.text(
                             pill.left_center() + egui::vec2(10.0, 0.0),
                             egui::Align2::LEFT_CENTER,
@@ -5767,6 +5778,13 @@ impl FluxApp {
     /// stored and an About block.
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         Self::card(ui, |ui| {
+            // Every Settings card spans the full page
+            // width: the frame shrink-wraps to its
+            // content, so cards holding only text and a
+            // button (Data, About) came out narrower
+            // than the toggle cards and the page read
+            // untidy (the user's screenshot, 2026-11-26).
+            ui.set_width(ui.available_width());
             ui.label(RichText::new("Appearance").size(15.0).strong().color(pal().text));
             ui.add_space(8.0);
             let was_light = self.light_mode;
@@ -5782,6 +5800,7 @@ impl FluxApp {
         });
         ui.add_space(12.0);
         Self::card(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.label(RichText::new("General").size(15.0).strong().color(pal().text));
             ui.add_space(8.0);
             Self::toggle_row_desc(
@@ -5802,6 +5821,7 @@ impl FluxApp {
         });
         ui.add_space(12.0);
         Self::card(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.label(RichText::new("Data").size(15.0).strong().color(pal().text));
             ui.add_space(8.0);
             ui.label(
@@ -5822,6 +5842,7 @@ impl FluxApp {
         });
         ui.add_space(12.0);
         Self::card(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.label(RichText::new("About").size(15.0).strong().color(pal().text));
             ui.add_space(8.0);
                         // The version IS the tracking number now
@@ -5835,7 +5856,7 @@ impl FluxApp {
             );
             ui.add_space(2.0);
             ui.label(
-                RichText::new("A modern NetLimiter-like traffic monitor and limiter for Windows, written entirely in Rust. Limits are saved, not enforced yet; blocking applies a Windows Firewall rule.")
+                RichText::new("A modern NetLimiter-like traffic monitor and limiter for Windows, written entirely in Rust. Limits are enforced by the built-in engine (WinDivert) while FluxLimiter runs as administrator; blocking applies a Windows Firewall rule.")
                     .color(pal().muted)
                     .size(12.0),
             );
