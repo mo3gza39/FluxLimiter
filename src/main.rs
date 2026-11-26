@@ -1158,7 +1158,12 @@ fn icon_gradient(p: &egui::Painter, rect: egui::Rect, radius: f32, alpha: u8) {
         Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), alpha)
     };
     let r = radius.min(rect.height() / 2.0).min(rect.width() / 2.0);
-    let cols = 24usize;
+    // One column per pixel of width: with the old fixed 24
+    // columns a small corner radius fell entirely between two
+    // columns and the corner rendered as a long pointed taper
+    // (the user's catch on the Top Applications bar,
+    // 2026-11-26). Dense columns trace the true arc.
+    let cols = (rect.width().ceil() as usize).clamp(24, 512);
     let mut mesh = egui::Mesh::default();
     for i in 0..=cols {
         let t = i as f32 / cols as f32;
@@ -2562,10 +2567,16 @@ impl FluxApp {
                                     // The concept's row division: a
                                     // fixed name zone, then a BOUNDED
                                     // bar column (max 220 px), then
-                                    // the amount right-aligned — the
-                                    // bar never stretches across the
-                                    // whole card.
-                                    let bar_w = (ui.available_width() - 62.0).max(40.0).min(220.0);
+                                    // the amount in its own reserved
+                                    // column — the amount's 86 pt
+                                    // (76 for the text + a 10 pt lane
+                                    // keeping it clear of the scroll
+                                    // bar) is reserved BEFORE the bar
+                                    // is sized, so the bar can never
+                                    // run under the amount and the
+                                    // amount never hugs the card's
+                                    // edge (the user's fix, 2026-11-26).
+                                    let bar_w = (ui.available_width() - 12.0 - 86.0).max(40.0).min(220.0);
                                     let (region, _) =
                                         ui.allocate_exact_size(Vec2::new(bar_w, 22.0), egui::Sense::hover());
                                     let p = ui.painter();
@@ -2582,9 +2593,17 @@ impl FluxApp {
                                         p.rect_filled(fill, 3.0, MID_BLUE);
                                     }
                                     ui.allocate_ui_with_layout(
-                                        Vec2::new(ui.available_width(), 22.0),
+                                        Vec2::new(86.0, 22.0),
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
+                                            // The 10 pt lane goes
+                                            // first so it lands on
+                                            // the container's right
+                                            // edge; the amount sits
+                                            // against it, right-
+                                            // aligned, clear of the
+                                            // scroll bar.
+                                            ui.allocate_space(Vec2::new(10.0, 1.0));
                                             ui.label(RichText::new(format_bytes(total)).size(12.5).color(pal().muted));
                                         },
                                     );
