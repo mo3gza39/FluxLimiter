@@ -1,20 +1,25 @@
 name: engine-probe
 
-# Builds ONLY the standalone engine-probe crate (the main
-# app's workflow is separate and untouched). The probe is
-# built explicitly with `-p engine-probe`; the workspace
-# default member stays the app.
+# Builds the engine bundle: the flux-engine library, the
+# engine-probe CLI, the fluxlimiter-service binary and the
+# GUI, and publishes them together as one Release (the main
+# app's own workflow is separate and untouched).
 
 on:
   push:
     branches: [main]
     paths:
       - "engine-probe/**"
+      - "flux-engine/**"
+      - "flux-service/**"
+      - "src/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/engine-probe.yml"
+
 permissions:
   contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -29,7 +34,7 @@ jobs:
 
       # windivert-sys needs the WinDivert import library at
       # build time (WINDIVERT_PATH); the same package
-      # provides the DLL/SYS/LICENSE shipped in the artifact.
+      # provides the DLL/SYS/LICENSE shipped in the bundle.
       - name: Download WinDivert 2.2.2
         shell: pwsh
         run: |
@@ -39,15 +44,19 @@ jobs:
           "WINDIVERT_PATH=$x64" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Clippy
-        run: cargo clippy -p engine-probe --target x86_64-pc-windows-msvc -- -D warnings
+        run: |
+          cargo clippy -p flux-engine -p engine-probe --target x86_64-pc-windows-msvc -- -D warnings
+          cargo clippy -p flux-service --no-deps --target x86_64-pc-windows-msvc -- -D warnings
 
       - name: Build release
-        run: cargo build --release -p engine-probe --target x86_64-pc-windows-msvc
+        run: cargo build --release -p fluxlimiter -p flux-service -p engine-probe --target x86_64-pc-windows-msvc
 
       - name: Stage artifact
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/fluxlimiter.exe dist/
+          Copy-Item target/x86_64-pc-windows-msvc/release/fluxlimiter-service.exe dist/
           Copy-Item target/x86_64-pc-windows-msvc/release/engine-probe.exe dist/
           Copy-Item "$env:WINDIVERT_PATH/WinDivert.dll" dist/
           Copy-Item "$env:WINDIVERT_PATH/WinDivert64.sys" dist/
@@ -64,6 +73,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          Compress-Archive -Path dist/* -DestinationPath engine-probe.zip
+          Compress-Archive -Path dist/* -DestinationPath fluxlimiter-engine.zip
           $tag = "engine-probe-build-${{ github.run_number }}"
-          gh release create $tag engine-probe.zip --title "engine-probe build ${{ github.run_number }}" --notes "Standalone engine-probe.exe + WinDivert 2.2 runtime files (WinDivert.dll, WinDivert64.sys, license). Unzip, run as Administrator - see README_ENGINE.md inside."
+          gh release create $tag fluxlimiter-engine.zip --title "FluxLimiter engine build ${{ github.run_number }}" --notes "GUI + service + engine-probe with the WinDivert engine integrated, plus the WinDivert 2.2 runtime files and license. Unzip into one folder, run fluxlimiter-service.exe as Administrator, then fluxlimiter.exe - see README_ENGINE.md inside."
