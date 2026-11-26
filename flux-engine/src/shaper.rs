@@ -90,7 +90,14 @@ impl TokenBucket {
             tokens = 0.0;
             vnow + Duration::from_secs_f64(deficit / self.rate)
         };
-        if release > now && release - now > max_wait {
+        // A packet may always wait for its own transmission time
+        // (up to one MTU), otherwise at rates below ~1.2 KB/s a
+        // full-size packet needs more than `max_wait` even from a
+        // full bucket and every one of them would be dropped:
+        // the app would get no traffic at all instead of slow
+        // traffic.
+        let own_time = Duration::from_secs_f64(len_f.min(1500.0) / self.rate);
+        if release > now && release - now > max_wait.max(own_time) {
             return None;
         }
         self.tokens = tokens;
@@ -248,6 +255,19 @@ mod tests {
         let release = b.try_schedule(100 * 1024, MAX_WAIT).expect("small packet schedules");
         let wait = release.duration_since(Instant::now());
         assert!(wait > Duration::from_millis(50) && wait <= MAX_WAIT);
+    }
+
+    #[test]
+    fn a_full_size_packet_is_paced_not_blackholed_at_the_minimum_rate() {
+        // 1 KB/s: a 1500-byte packet needs ~1.5 s from an empty
+        // bucket, far past MAX_WAIT, but it must still schedule.
+        let mut b = TokenBucket::new(1024);
+        let release = b.try_schedule(1500, MAX_WAIT).expect("must not be refused");
+        let wait = release.duration_since(Instant::now());
+        assert!(wait > Duration::from_millis(1000) && wait < Duration::from_millis(1600));
+        // The next packet queues behind it and is refused (not
+        // charged), keeping the queue bounded.
+        assert!(b.try_schedule(1500, MAX_WAIT).is_none());
     }
 
     #[test]
