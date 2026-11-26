@@ -1008,9 +1008,8 @@ name = "engine-probe"
 version = "0.1.0"
 dependencies = [
  "ctrlc",
+ "flux-engine",
  "sysinfo",
- "windivert",
- "windivert-sys",
 ]
 
 [[package]]
@@ -1080,15 +1079,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 
 [[package]]
-name = "etherparse"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "827292ea592108849932ad8e30218f8b1f21c0dfd0696698a18b5d0aed62d990"
-dependencies = [
- "arrayvec",
-]
-
-[[package]]
 name = "event-listener"
 version = "5.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1138,6 +1128,26 @@ dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
  "zlib-rs",
+]
+
+[[package]]
+name = "flux-engine"
+version = "0.1.0"
+dependencies = [
+ "sysinfo",
+ "windivert-sys",
+ "windows 0.48.0",
+]
+
+[[package]]
+name = "flux-service"
+version = "0.1.0"
+dependencies = [
+ "flux-engine",
+ "fluxlimiter",
+ "serde",
+ "serde_json",
+ "windows 0.58.0",
 ]
 
 [[package]]
@@ -3692,18 +3702,6 @@ name = "winapi-x86_64-pc-windows-gnu"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
-
-[[package]]
-name = "windivert"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc6b6833a760d1c36b489314a5541a12a39d162dc8341d8f6f400212b96d3df1"
-dependencies = [
- "etherparse",
- "thiserror 1.0.69",
- "windivert-sys",
- "windows 0.48.0",
-]
 
 [[package]]
 name = "windivert-sys"

@@ -2,18 +2,18 @@
 name = "engine-probe"
 version = "0.1.0"
 edition = "2021"
-description = "Standalone proof-of-concept: per-application bandwidth limiting with WinDivert 2.2 (FLOW + NETWORK layers, token-bucket shaping). Not part of the FluxLimiter app."
 publish = false
+description = "Standalone per-app bandwidth-limit test tool (WinDivert 2.2), built on flux-engine"
 
-# Fail-open requirement: panics must unwind so main's
-# catch_unwind can run and exit the process, which is
-# what closes the WinDivert handles. "unwind" is the workspace default;
-# it is stated here as documentation — profile settings
-# live in the workspace root and are NOT changed.
-# panic = "unwind" (default)
-
+# The shaping engine lives in the `flux-engine` library crate,
+# shared with fluxlimiter-service; this binary is only the CLI
+# front-end: argument parsing, a once-a-second stats line, and
+# Ctrl+C / time-limit handling. Panics use the default `unwind`
+# strategy (the workspace sets no panic profile), and main()
+# catches them so a failure stays fail-open: the engine's
+# WinDivert handles die with the process and traffic returns
+# to normal.
 [dependencies]
-windivert = "0.6"
-windivert-sys = "0.10"
-sysinfo = "0.32"
 ctrlc = "3"
+flux-engine = { path = "../flux-engine" }
+sysinfo = "0.32"

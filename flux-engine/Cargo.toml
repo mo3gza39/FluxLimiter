@@ -1,0 +1,17 @@
+[package]
+name = "flux-engine"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Per-application bandwidth limiting engine for FluxLimiter (WinDivert 2.2)"
+
+# The engine talks to WinDivert through the raw `windivert-sys`
+# bindings on purpose: the service is long-lived, so handles must
+# be closable from any thread (a blocked recv has to fail when the
+# engine stops), which the high-level crate's handle wrapper does
+# not allow. `windows` is pinned to 0.48 because that is the
+# version `windivert-sys` 0.10 builds its HANDLE types on.
+[dependencies]
+sysinfo = "0.32"
+windivert-sys = "0.10"
+windows = { version = "0.48", features = ["Win32_Foundation"] }

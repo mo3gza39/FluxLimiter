@@ -1,5 +1,5 @@
 [workspace]
-members = ["engine-probe"]
+members = ["engine-probe", "flux-engine", "flux-service"]
 # Bare cargo commands at the root keep building ONLY the
 # app, so the existing CI is untouched; engine-probe is
 # built explicitly with `-p engine-probe`.
