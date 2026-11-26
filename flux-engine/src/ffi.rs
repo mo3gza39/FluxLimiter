@@ -136,7 +136,7 @@ struct Api {
 unsafe impl Send for Api {}
 unsafe impl Sync for Api {}
 
-static API: OnceLock<Result<Api, String>> = OnceLock::new();
+static API: OnceLock<Api> = OnceLock::new();
 static DRIVER_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// Point the loader at the folder holding `WinDivert.dll`
@@ -147,23 +147,35 @@ pub fn set_driver_dir(dir: PathBuf) {
     let _ = DRIVER_DIR.set(dir);
 }
 
+/// Only a successful load is cached: a failure (the driver
+/// files not extracted yet, a scanner holding them) is retried
+/// on the next start instead of sticking for the whole process.
 fn api() -> Result<&'static Api, String> {
-    match API.get_or_init(load_api) {
-        Ok(api) => Ok(api),
-        Err(e) => Err(e.clone()),
+    if let Some(api) = API.get() {
+        return Ok(api);
     }
+    let loaded = load_api()?;
+    let _ = API.set(loaded);
+    API.get()
+        .ok_or_else(|| "WinDivert API initialization failed".to_string())
 }
 
 fn load_api() -> Result<Api, String> {
-    let path: Vec<u16> = match DRIVER_DIR.get() {
-        Some(dir) => dir
-            .join("WinDivert.dll")
-            .to_string_lossy()
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect(),
-        None => "WinDivert.dll\0".encode_utf16().collect(),
+    // Always an absolute path: a bare "WinDivert.dll" would search
+    // the working directory and PATH, which a non-admin user can
+    // write to while this runs elevated (service / probe).
+    let dll = match DRIVER_DIR.get() {
+        Some(dir) => dir.join("WinDivert.dll"),
+        None => std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("WinDivert.dll")))
+            .ok_or_else(|| "cannot resolve the executable folder to load WinDivert.dll".to_string())?,
     };
+    let path: Vec<u16> = dll
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let module = unsafe { LoadLibraryW(PCWSTR(path.as_ptr())) }
         .map_err(|e| format!("cannot load WinDivert.dll: {e}"))?;
     if module.0 == 0 {
@@ -188,7 +200,8 @@ fn load_api() -> Result<Api, String> {
 /// code and the usual causes.
 pub fn open(filter: &str, layer: u32, flags: u64) -> Result<isize, String> {
     let api = api()?;
-    let c_filter = CString::new(filter).unwrap();
+    let c_filter =
+        CString::new(filter).map_err(|_| "invalid filter string (contains NUL)".to_string())?;
     let handle = unsafe { (api.open)(c_filter.as_ptr() as *const u8, layer, 0, flags) };
     if handle == -1 || handle == 0 {
         let code = unsafe { GetLastError().0 };
