@@ -10,7 +10,10 @@
 //! Model: one shared limit per exe path across all of its PIDs
 //! and connections, with separate download and upload token
 //! buckets. Rates are KB/s (1 KB = 1024 bytes). The FLOW layer
-//! learns which connections belong to which exe; the NETWORK
+//! learns which connections belong to which exe, and the OS
+//! connection tables seed the same attribution for
+//! connections that were already open when a limit landed
+//! (see [`conntrack`]); the NETWORK
 //! layer diverts only non-loopback TCP/UDP, and packets of
 //! limited apps are delayed through the shaper (drop only when
 //! the wait would exceed `shaper::MAX_WAIT`).
@@ -21,6 +24,7 @@
 //! returns to normal. If this process dies, the handles die
 //! with it — fail-open by construction.
 
+pub mod conntrack;
 pub mod engine;
 pub mod ffi;
 pub mod shaper;

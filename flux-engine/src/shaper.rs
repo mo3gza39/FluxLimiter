@@ -25,6 +25,10 @@ pub const MAX_WAIT: Duration = Duration::from_millis(250);
 /// runs ahead of it while borrowed credit is being
 /// repaid, which is what paces the packets behind a
 /// big one without a separate timer.
+///
+/// A bucket starts EMPTY (no credit): a limit that
+/// lands on an app already transferring must bite at
+/// once, not after a free second of burst.
 pub struct TokenBucket {
     rate: f64, // bytes per second
     capacity: f64,
@@ -38,7 +42,7 @@ impl TokenBucket {
         Self {
             rate,
             capacity: rate,
-            tokens: rate,
+            tokens: 0.0,
             vnow: Instant::now(),
         }
     }
@@ -223,5 +227,44 @@ impl Counters {
 
     pub fn queued_now(&self) -> u64 {
         self.queued.load(Ordering::Relaxed).max(0) as u64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_bucket_starts_empty() {
+        // 1 MB/s bucket (capacity = one second of rate).
+        let mut b = TokenBucket::new(1024 * 1024);
+        // A full second of traffic at once gets no free
+        // pass: with zero credit it would wait ~1 s,
+        // far past MAX_WAIT, so it is refused outright
+        // (and, per try_schedule, not charged).
+        assert!(b.try_schedule(1024 * 1024, MAX_WAIT).is_none());
+        // A 100 KB packet waits only its own
+        // transmission time (~100 ms at this rate).
+        let release = b.try_schedule(100 * 1024, MAX_WAIT).expect("small packet schedules");
+        let wait = release.duration_since(Instant::now());
+        assert!(wait > Duration::from_millis(50) && wait <= MAX_WAIT);
+    }
+
+    #[test]
+    fn packets_queue_behind_each_other_and_credit_refills() {
+        let mut b = TokenBucket::new(1024 * 1024);
+        let first = b.try_schedule(200 * 1024, MAX_WAIT).expect("first schedules");
+        // A second 200 KB right behind it would release
+        // ~400 ms out — past MAX_WAIT — so it is refused
+        // and NOT charged (the bucket is unchanged).
+        assert!(b.try_schedule(200 * 1024, MAX_WAIT).is_none());
+        let _ = first;
+        // After real time passes, credit refills at the
+        // rate and the same packet schedules again.
+        std::thread::sleep(Duration::from_millis(300));
+        let release = b
+            .try_schedule(200 * 1024, MAX_WAIT)
+            .expect("refilled bucket schedules");
+        assert!(release.duration_since(Instant::now()) <= MAX_WAIT);
     }
 }

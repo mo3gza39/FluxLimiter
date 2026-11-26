@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use sysinfo::{ProcessesToUpdate, System};
 
+use crate::conntrack::{self, FlowKey, SeededFlows};
 use crate::ffi::{self, WinDivertAddress};
 
 use crate::shaper::{Counters, DelayQueue, QueuedPacket, TokenBucket, MAX_WAIT};
@@ -40,18 +41,6 @@ pub struct ExeStat {
     pub dropped: u64,
 }
 
-/// A connection's identity: protocol, both endpoints. Built
-/// identically from FLOW-layer events and from parsed packet
-/// headers, so the two meet in one map.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct FlowKey {
-    proto: u8,
-    local: IpAddr,
-    local_port: u16,
-    remote: IpAddr,
-    remote_port: u16,
-}
-
 #[derive(PartialEq)]
 enum Life {
     Stopped,
@@ -65,6 +54,14 @@ struct Inner {
     limits: RwLock<HashMap<String, Limit>>,
     limits_version: AtomicU64,
     flows: RwLock<HashMap<FlowKey, String>>,
+    /// Attribution seeded from the OS connection tables
+    /// (see conntrack): covers connections that were
+    /// already open when their exe's limit landed.
+    seeded: RwLock<SeededFlows>,
+    /// The seeder's own process snapshot, separate from
+    /// the flow loop's.
+    seed_sys: Mutex<System>,
+    last_seed: Mutex<Instant>,
     counters: RwLock<HashMap<String, Arc<Counters>>>,
     queue: DelayQueue,
     stop: AtomicBool,
@@ -111,6 +108,9 @@ impl Engine {
                 limits: RwLock::new(HashMap::new()),
                 limits_version: AtomicU64::new(0),
                 flows: RwLock::new(HashMap::new()),
+                seeded: RwLock::new(SeededFlows::default()),
+                seed_sys: Mutex::new(System::new()),
+                last_seed: Mutex::new(Instant::now() - Duration::from_secs(60)),
                 counters: RwLock::new(HashMap::new()),
                 queue: DelayQueue::new(),
                 stop: AtomicBool::new(false),
@@ -149,7 +149,16 @@ impl Engine {
             },
         );
         self.inner.limits_version.fetch_add(1, Ordering::SeqCst);
-        self.ensure_started()
+        let started = self.ensure_started();
+        if started.is_ok() && self.is_running() {
+            // A limit that lands on an app with
+            // connections already open must bite at
+            // once: seed the attribution from the
+            // connection tables now, not at the next
+            // periodic refresh.
+            seed_now(&self.inner);
+        }
+        started
     }
 
     /// Remove one exe's limit. Stops the engine when it was
@@ -287,6 +296,10 @@ fn start_locked(inner: &Arc<Inner>) -> Result<(), String> {
         let inner = inner.clone();
         move || capture_loop(inner, net)
     }));
+    threads.push(std::thread::spawn({
+        let inner = inner.clone();
+        move || seed_loop(inner)
+    }));
     Ok(())
 }
 
@@ -314,6 +327,7 @@ fn stop_sequence(inner: Arc<Inner>) {
         let _ = t.join();
     }
     inner.flows.write().unwrap().clear();
+    inner.seeded.write().unwrap().clear();
     inner.running.store(false, Ordering::SeqCst);
     {
         let mut life = inner.life.lock().unwrap();
@@ -338,6 +352,66 @@ fn send_raw(handle: isize, data: &[u8], addr: &WinDivertAddress) -> bool {
         )
     };
     ok && sent as usize == data.len()
+}
+
+/// Snapshot of PID -> normalized exe path.
+fn pid_path_map(sys: &mut System) -> HashMap<u32, String> {
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    sys.processes()
+        .iter()
+        .filter_map(|(pid, p)| p.exe().map(|e| (pid.as_u32(), norm(&e.to_string_lossy()))))
+        .collect()
+}
+
+/// One connection-table seed: read the tables and
+/// rebuild the seeded attribution for the currently
+/// limited exes. A failed read keeps the previous
+/// seed untouched.
+fn seed_now(inner: &Inner) {
+    let Some(rows) = conntrack::read_connection_table() else {
+        return;
+    };
+    let limited: std::collections::HashSet<String> =
+        inner.limits.read().unwrap().keys().cloned().collect();
+    if limited.is_empty() {
+        return;
+    }
+    let paths = {
+        let mut sys = inner.seed_sys.lock().unwrap();
+        pid_path_map(&mut sys)
+    };
+    inner
+        .seeded
+        .write()
+        .unwrap()
+        .refresh(&rows, |pid| paths.get(&pid).cloned(), &limited);
+    *inner.last_seed.lock().unwrap() = Instant::now();
+}
+
+/// Background seed refresh: an immediate seed, then
+/// about once a second — connections of limited apps
+/// get attributed even if their FLOW event was
+/// missed, and closed connections / exited PIDs are
+/// pruned by the rebuild.
+fn seed_loop(inner: Arc<Inner>) {
+    seed_now(&inner);
+    let mut last = Instant::now();
+    while !inner.stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(200));
+        if last.elapsed() >= Duration::from_secs(1) {
+            last = Instant::now();
+            seed_now(&inner);
+        }
+    }
+}
+
+/// Whether a live bucket pair still matches the exe's
+/// current limit. The capture loop drops buckets that
+/// fail this check, so a limit changed mid-transfer
+/// is rebuilt (empty) at the new rate on the next
+/// packet instead of pacing at the old one.
+fn bucket_matches(bucket: &(Option<u32>, Option<u32>), limit: &Limit) -> bool {
+    bucket.0 == limit.down_kbps && bucket.1 == limit.up_kbps
 }
 
 /// FLOW layer: learn flow -> exe path for limited apps, and
@@ -381,14 +455,7 @@ fn flow_loop(inner: Arc<Inner>, flow_handle: isize) {
                 if last_refresh.elapsed() > Duration::from_millis(250)
                     || !pid_paths.contains_key(&f.process_id)
                 {
-                    sys.refresh_processes(ProcessesToUpdate::All, true);
-                    pid_paths = sys
-                        .processes()
-                        .iter()
-                        .filter_map(|(pid, p)| {
-                            p.exe().map(|e| (pid.as_u32(), norm(&e.to_string_lossy())))
-                        })
-                        .collect();
+                    pid_paths = pid_path_map(&mut sys);
                     last_refresh = Instant::now();
                 }
                 if let Some(path) = pid_paths.get(&f.process_id) {
@@ -461,7 +528,26 @@ fn capture_loop(inner: Arc<Inner>, net_handle: isize) {
             remote,
             remote_port,
         };
-        let exe = inner.flows.read().unwrap().get(&key).cloned();
+        let mut exe = inner
+            .flows
+            .read()
+            .unwrap()
+            .get(&key)
+            .cloned()
+            .or_else(|| inner.seeded.read().unwrap().lookup(&key).map(str::to_owned));
+        if exe.is_none() {
+            // Unknown flow: it may predate the engine
+            // or its exe's limit. Force a connection-
+            // table rescan (rate-limited to 4 a second;
+            // one scan seeds every limited app at once)
+            // and look once more before passing the
+            // packet through.
+            let due = inner.last_seed.lock().unwrap().elapsed() > Duration::from_millis(250);
+            if due {
+                seed_now(&inner);
+                exe = inner.seeded.read().unwrap().lookup(&key).map(str::to_owned);
+            }
+        }
         let Some(exe) = exe else {
             let _ = send_raw(net_handle, data, &addr);
             continue;
@@ -478,7 +564,7 @@ fn capture_loop(inner: Arc<Inner>, net_handle: isize) {
             seen_version = version;
             let limits = inner.limits.read().unwrap();
             buckets.retain(|exe, (_, _, d, u)| {
-                limits.get(exe).is_some_and(|l| l.down_kbps == *d && l.up_kbps == *u)
+                limits.get(exe).is_some_and(|l| bucket_matches(&(*d, *u), l))
             });
         }
         let bytes = data.len();
@@ -602,5 +688,31 @@ fn parse_packet(data: &[u8]) -> Option<(u8, IpAddr, u16, IpAddr, u16)> {
             Some((proto, src, sport, dst, dport))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bucket_survives_only_an_unchanged_limit() {
+        let limit = Limit {
+            down_kbps: Some(500),
+            up_kbps: Some(100),
+        };
+        assert!(bucket_matches(&(Some(500), Some(100)), &limit));
+        // A limit changed mid-transfer must not keep
+        // pacing on the old bucket: either side changing
+        // drops it, and the next packet rebuilds it
+        // (empty) at the new rate.
+        assert!(!bucket_matches(&(Some(200), Some(100)), &limit));
+        assert!(!bucket_matches(&(Some(500), Some(50)), &limit));
+        assert!(!bucket_matches(&(None, None), &limit));
+        let one_sided = Limit {
+            down_kbps: None,
+            up_kbps: Some(100),
+        };
+        assert!(bucket_matches(&(None, Some(100)), &one_sided));
     }
 }

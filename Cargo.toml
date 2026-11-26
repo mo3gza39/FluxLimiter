@@ -8,7 +8,7 @@ resolver = "2"
 
 [package]
 name = "fluxlimiter"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2021"
 description = "FluxLimiter - a modern NetLimiter-like traffic monitor and limiter for Windows, written entirely in Rust"
 
