@@ -81,11 +81,12 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 fn date_shift(date: &str, delta_days: i64) -> String {
-    let (Ok(y), Ok(m), Ok(d)) = (
-        date[0..4].parse::<i64>(),
-        date[5..7].parse::<i64>(),
-        date[8..10].parse::<i64>(),
-    ) else {
+    // `get` instead of indexing: a hand-edited or truncated key
+    // must not panic on a byte boundary.
+    let (Some(ys), Some(ms), Some(ds)) = (date.get(0..4), date.get(5..7), date.get(8..10)) else {
+        return date.to_string();
+    };
+    let (Ok(y), Ok(m), Ok(d)) = (ys.parse::<i64>(), ms.parse::<i64>(), ds.parse::<i64>()) else {
         return date.to_string();
     };
     civil_from_days(days_from_civil(y, m, d) + delta_days)
