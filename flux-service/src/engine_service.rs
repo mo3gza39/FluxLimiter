@@ -90,6 +90,9 @@ impl EngineService {
             return;
         };
         // Atomic replace, the same pattern the app settings use.
+        if let Some(parent) = self.store_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         let tmp = self.store_path.with_extension("json.tmp");
         if std::fs::write(&tmp, text).is_ok() {
             let _ = std::fs::rename(&tmp, &self.store_path);
@@ -137,16 +140,18 @@ impl EngineService {
                 if down.is_none() && up.is_none() {
                     return err("SetLimit needs at least one of down_kbps/up_kbps; use ClearLimit to remove a limit");
                 }
-                match self.engine.set_limit(exe, down, up) {
-                    Ok(()) => {
-                        self.persist();
-                        Response {
-                            id: req.id,
-                            ok: true,
-                            error: None,
-                            body: json!({ "exe": exe.to_lowercase(), "down_kbps": down, "up_kbps": up }),
-                        }
-                    }
+                let result = self.engine.set_limit(exe, down, up);
+                // The engine records the limit even when starting
+                // WinDivert failed (not elevated, driver missing),
+                // so persist either way: a restart must not lose it.
+                self.persist();
+                match result {
+                    Ok(()) => Response {
+                        id: req.id,
+                        ok: true,
+                        error: None,
+                        body: json!({ "exe": exe.trim().to_lowercase(), "down_kbps": down, "up_kbps": up }),
+                    },
                     Err(e) => err(&e),
                 }
             }
@@ -159,7 +164,7 @@ impl EngineService {
                     .engine
                     .limits()
                     .iter()
-                    .any(|(e, _)| e.eq_ignore_ascii_case(exe));
+                    .any(|(e, _)| *e == exe.trim().to_lowercase());
                 self.engine.clear_limit(exe);
                 self.persist();
                 Response {
@@ -207,8 +212,8 @@ impl EngineService {
                         "exe": stat.exe,
                         "down_kbps": dl,
                         "up_kbps": ul,
-                        "down_rate_kbps": (stat.down_bytes - pd) as f64 / elapsed / 1024.0,
-                        "up_rate_kbps": (stat.up_bytes - pu) as f64 / elapsed / 1024.0,
+                        "down_rate_kbps": stat.down_bytes.saturating_sub(pd) as f64 / elapsed / 1024.0,
+                        "up_rate_kbps": stat.up_bytes.saturating_sub(pu) as f64 / elapsed / 1024.0,
                         "queued": stat.queued,
                         "dropped": stat.dropped,
                     }));

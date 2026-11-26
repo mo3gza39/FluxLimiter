@@ -964,7 +964,7 @@ impl Default for FluxApp {
             nav_pop_page: Page::Dashboard,
             nav_pop_start: 0.0,
             quick_limit: None,
-            monthly_limit_gb: if settings.monthly_limit_gb > 0.0 { settings.monthly_limit_gb } else { 200.0 },
+            monthly_limit_gb: if settings.monthly_limit_gb.is_finite() && settings.monthly_limit_gb > 0.0 { settings.monthly_limit_gb } else { 200.0 },
             cycle_day: settings.cycle_day.clamp(1, 31),
             monthly_edit: None,
             titlebar_theme: None,
@@ -2239,14 +2239,14 @@ impl FluxApp {
                     ui.painter().text(
                         egui::pos2(cx, base + 3.0),
                         egui::Align2::CENTER_TOP,
-                        &date[5..],
+                        date.get(5..).unwrap_or(date.as_str()),
                         egui::FontId::proportional(10.0),
                         pal().muted);
                 }
                 ui.label(
                     RichText::new(format!(
                         "Peak day {}: {} down / {} up",
-                        &peak_date[5..],
+                        peak_date.get(5..).unwrap_or(peak_date.as_str()),
                         format_bytes(peak_down),
                         format_bytes(peak_up)
                     ))
@@ -2803,12 +2803,13 @@ impl FluxApp {
                                     up_text(),
                                 );
                             }
-                            let label = if date.len() == 10 {
-                                let m: usize = date[5..7].parse().unwrap_or(1);
-                                let d: u32 = date[8..10].parse().unwrap_or(0);
-                                format!("{} {}", MON[(m - 1).clamp(0, 11)], d)
-                            } else {
-                                date.clone()
+                            let label = match (date.get(5..7), date.get(8..10)) {
+                                (Some(ms), Some(ds)) if date.len() == 10 => {
+                                    let m: usize = ms.parse().unwrap_or(1);
+                                    let d: u32 = ds.parse().unwrap_or(0);
+                                    format!("{} {}", MON[m.saturating_sub(1).min(11)], d)
+                                }
+                                _ => date.clone(),
                             };
                             p.text(
                                 egui::pos2(cx, rect.max.y - 15.0),
@@ -5388,7 +5389,7 @@ impl FluxApp {
         if save {
             let edit = self.monthly_edit.take().unwrap();
             if let Ok(v) = edit.limit_text.trim().parse::<f64>() {
-                if v > 0.0 {
+                if v.is_finite() && v > 0.0 {
                     self.monthly_limit_gb = if edit.unit_tb { v * 1024.0 } else { v };
                 }
             }
@@ -5875,7 +5876,10 @@ impl FluxApp {
     /// Monthly Usage page: per-day totals for the current month.
     fn monthly_page(&mut self, ui: &mut egui::Ui) {
         let days = self.stats.last_days(62);
-        let prefix = days.last().map(|d| d.0[..7].to_string()).unwrap_or_default();
+        let prefix = days
+            .last()
+            .map(|d| d.0.get(..7).unwrap_or(d.0.as_str()).to_string())
+            .unwrap_or_default();
         let month_days: Vec<_> = days.into_iter().filter(|d| d.0.starts_with(&prefix)).collect();
         let (md, mu) = self.stats.current_month();
         let total = md + mu;

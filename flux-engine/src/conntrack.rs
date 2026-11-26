@@ -113,6 +113,18 @@ impl SeededFlows {
             if let Some(exe) = self.udp_local.get(&(key.local, key.local_port)) {
                 return Some(exe.as_str());
             }
+            // A socket bound to the wildcard address (QUIC, games,
+            // torrent clients) is listed as 0.0.0.0:port or [::]:port
+            // while its packets carry the NIC's real address; a
+            // dual-stack [::] socket also carries IPv4 packets.
+            for unspec in [
+                IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+                IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+            ] {
+                if let Some(exe) = self.udp_local.get(&(unspec, key.local_port)) {
+                    return Some(exe.as_str());
+                }
+            }
         }
         None
     }
@@ -131,6 +143,15 @@ impl SeededFlows {
     }
 }
 
+/// An IPv4 address as the IpHelper tables store it: four
+/// network-order bytes inside a DWORD, so the first octet is the
+/// first byte in memory. `Ipv4Addr::from(u32)` would read the
+/// DWORD as a host-order number and reverse the octets.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn ipv4_from_table_dword(raw: u32) -> std::net::Ipv4Addr {
+    std::net::Ipv4Addr::from(raw.to_ne_bytes())
+}
+
 /// Read the TCP + UDP connection tables (v4 and v6)
 /// with owner PIDs. `None` when the read failed, so
 /// the caller keeps the previous seed; an empty vec
@@ -147,6 +168,7 @@ pub fn read_connection_table() -> Option<Vec<ConnRow>> {
 
 #[cfg(windows)]
 mod imp {
+    use super::ipv4_from_table_dword as ipv4;
     use super::ConnRow;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use windows::Win32::NetworkManagement::IpHelper::{
@@ -169,13 +191,23 @@ mod imp {
         if rc != ERROR_INSUFFICIENT_BUFFER || size == 0 {
             return None;
         }
-        let mut buf = vec![0u8; size as usize];
-        let rc = call(Some(buf.as_mut_ptr() as *mut std::ffi::c_void), &mut size);
-        if rc != 0 {
-            return None;
+        // A connection can open between the size query and the
+        // fill: leave slack and retry a few times on a short
+        // buffer instead of giving up on the whole table.
+        for _ in 0..4 {
+            let mut cap = size.saturating_add(4096);
+            let mut buf = vec![0u8; cap as usize];
+            let rc = call(Some(buf.as_mut_ptr() as *mut std::ffi::c_void), &mut cap);
+            if rc == 0 {
+                buf.truncate(cap as usize);
+                return Some(buf);
+            }
+            if rc != ERROR_INSUFFICIENT_BUFFER {
+                return None;
+            }
+            size = cap;
         }
-        buf.truncate(size as usize);
-        Some(buf)
+        None
     }
 
     /// Ports in the table are stored in network byte
@@ -247,9 +279,9 @@ mod imp {
         }
         Some(ConnRow {
             proto: 6,
-            local: IpAddr::V4(Ipv4Addr::from(r.dwLocalAddr)),
+            local: IpAddr::V4(ipv4(r.dwLocalAddr)),
             local_port: port(r.dwLocalPort),
-            remote: IpAddr::V4(Ipv4Addr::from(r.dwRemoteAddr)),
+            remote: IpAddr::V4(ipv4(r.dwRemoteAddr)),
             remote_port,
             pid: r.dwOwningPid,
         })
@@ -276,7 +308,7 @@ mod imp {
         }
         Some(ConnRow {
             proto: 17,
-            local: IpAddr::V4(Ipv4Addr::from(r.dwLocalAddr)),
+            local: IpAddr::V4(ipv4(r.dwLocalAddr)),
             local_port: port(r.dwLocalPort),
             remote: IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0)),
             remote_port: 0,
@@ -372,6 +404,38 @@ mod tests {
         // The limit went away entirely: nothing seeds.
         assert_eq!(seed.refresh(&rows, exe_of, &HashSet::new()), 0);
         assert!(seed.is_empty());
+    }
+
+    #[test]
+    fn table_dword_keeps_the_octet_order() {
+        // 192.168.1.5 sits in memory as [192, 168, 1, 5]
+        // whatever the host byte order is.
+        let raw = u32::from_ne_bytes([192, 168, 1, 5]);
+        assert_eq!(ipv4_from_table_dword(raw), Ipv4Addr::new(192, 168, 1, 5));
+    }
+
+    #[test]
+    fn wildcard_udp_socket_matches_packets_on_the_real_address() {
+        let mut seed = SeededFlows::default();
+        let rows = vec![ConnRow {
+            proto: 17,
+            local: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            local_port: 443,
+            remote: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            remote_port: 0,
+            pid: 10,
+        }];
+        assert_eq!(seed.refresh(&rows, exe_of, &limited()), 1);
+        let key = FlowKey {
+            proto: 17,
+            local: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)),
+            local_port: 443,
+            remote: IpAddr::V4(Ipv4Addr::new(142, 250, 1, 1)),
+            remote_port: 443,
+        };
+        assert_eq!(seed.lookup(&key), Some("c:\\apps\\idm.exe"));
+        let other_port = FlowKey { local_port: 444, ..key };
+        assert_eq!(seed.lookup(&other_port), None);
     }
 
     #[test]

@@ -10,6 +10,10 @@ use fluxlimiter::stats::StatsStore;
 #[test]
 fn formatting_and_units() {
     assert_eq!(format_bytes(0), "0 B");
+    // Just under a unit boundary rolls over instead of printing "1024.0".
+    assert_eq!(format_bytes(1_048_550), "1 MB");
+    assert_eq!(format_speed(1023.96 * 1024.0, false), "1.00 MB/s");
+    assert_eq!(parse_limit_kbps("99999999999 GB/s"), None);
     assert_eq!(format_bytes(1536), "1.5 KB");
     assert_eq!(format_bytes(3_500_000_000), "3.26 GB");
     // default display unit is KB/s (binary), per the user's decision
