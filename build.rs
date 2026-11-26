@@ -46,6 +46,11 @@ fn b85_decode(text: &str) -> Vec<u8> {
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.b85");
     println!("cargo:rerun-if-changed=build.rs");
+    // The git hash below must follow new commits: HEAD names the
+    // branch, the branch ref moves on commit.
+    println!("cargo:rerun-if-changed=.git/HEAD");
+    println!("cargo:rerun-if-changed=.git/refs/heads");
+    println!("cargo:rerun-if-changed=.git/packed-refs");
     // Stamp the build with the short git hash when building
     // from a checkout (CI does), so the running build can be
     // told apart from a stale copy in Settings > About.
