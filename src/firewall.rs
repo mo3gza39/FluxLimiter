@@ -156,9 +156,15 @@ fn inspect_rule(name: &str, exe_path: &str) -> (bool, bool) {
             // in the dump and report a block that is not
             // really in place.
             let want = exe_path.to_lowercase();
+            // netsh prints field names in the Windows display
+            // language ("Programm:", "Programme:", ...), so accept
+            // the value after the first colon of any line; the
+            // rule was looked up by its own name, and only its
+            // Program line can equal the executable path.
             let program_ok = text.lines().any(|line| {
-                line.trim()
-                    .strip_prefix("program:")
+                let line = line.trim();
+                line.strip_prefix("program:")
+                    .or_else(|| line.split_once(':').map(|(_, value)| value))
                     .map(|value| value.trim() == want)
                     .unwrap_or(false)
             });
