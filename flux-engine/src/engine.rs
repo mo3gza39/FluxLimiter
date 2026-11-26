@@ -62,6 +62,11 @@ struct Inner {
     /// the flow loop's.
     seed_sys: Mutex<System>,
     last_seed: Mutex<Instant>,
+    /// Set by the capture loop when it meets a flow it cannot
+    /// attribute; the seed thread serves it. The capture loop
+    /// must never scan the OS tables itself: that walks every
+    /// process and would stall all packets for tens of ms.
+    seed_requested: AtomicBool,
     counters: RwLock<HashMap<String, Arc<Counters>>>,
     queue: DelayQueue,
     stop: AtomicBool,
@@ -110,7 +115,12 @@ impl Engine {
                 flows: RwLock::new(HashMap::new()),
                 seeded: RwLock::new(SeededFlows::default()),
                 seed_sys: Mutex::new(System::new()),
-                last_seed: Mutex::new(Instant::now() - Duration::from_secs(60)),
+                last_seed: Mutex::new(
+                    Instant::now()
+                        .checked_sub(Duration::from_secs(60))
+                        .unwrap_or_else(Instant::now),
+                ),
+                seed_requested: AtomicBool::new(false),
                 counters: RwLock::new(HashMap::new()),
                 queue: DelayQueue::new(),
                 stop: AtomicBool::new(false),
@@ -192,8 +202,10 @@ impl Engine {
     /// when it has shaped nothing yet).
     pub fn snapshot(&self) -> Vec<ExeStat> {
         let counters = self.inner.counters.read().unwrap();
+        let limits = self.inner.limits.read().unwrap();
         let mut out: Vec<ExeStat> = counters
             .iter()
+            .filter(|(exe, _)| limits.contains_key(*exe))
             .map(|(exe, c)| ExeStat {
                 exe: exe.clone(),
                 down_bytes: c.down_bytes.load(Ordering::Relaxed),
@@ -202,7 +214,7 @@ impl Engine {
                 dropped: c.dropped.load(Ordering::Relaxed),
             })
             .collect();
-        for exe in self.inner.limits.read().unwrap().keys() {
+        for exe in limits.keys() {
             if !counters.contains_key(exe) {
                 out.push(ExeStat {
                     exe: exe.clone(),
@@ -250,7 +262,9 @@ impl Engine {
     fn request_stop(&self) {
         {
             let mut life = self.inner.life.lock().unwrap();
-            if *life != Life::Running {
+            // Re-check under the lock: a set_limit that landed
+            // after clear_limit looked must keep the engine up.
+            if *life != Life::Running || !self.inner.limits.read().unwrap().is_empty() {
                 return;
             }
             *life = Life::Stopping;
@@ -258,6 +272,30 @@ impl Engine {
         self.inner.stop.store(true, Ordering::SeqCst);
         let inner = self.inner.clone();
         std::thread::spawn(move || stop_sequence(inner));
+    }
+}
+
+impl Drop for Engine {
+    /// Dropping the engine stops it synchronously: queued
+    /// packets are flushed and both handles are closed before
+    /// the owner moves on (traffic is back to normal).
+    fn drop(&mut self) {
+        let run = {
+            let mut life = self.inner.life.lock().unwrap();
+            while *life == Life::Stopping {
+                life = self.inner.life_cv.wait(life).unwrap();
+            }
+            if *life == Life::Running {
+                *life = Life::Stopping;
+                true
+            } else {
+                false
+            }
+        };
+        if run {
+            self.inner.stop.store(true, Ordering::SeqCst);
+            stop_sequence(self.inner.clone());
+        }
     }
 }
 
@@ -397,8 +435,9 @@ fn seed_loop(inner: Arc<Inner>) {
     seed_now(&inner);
     let mut last = Instant::now();
     while !inner.stop.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(200));
-        if last.elapsed() >= Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(50));
+        let requested = inner.seed_requested.swap(false, Ordering::AcqRel);
+        if requested || last.elapsed() >= Duration::from_secs(1) {
             last = Instant::now();
             seed_now(&inner);
         }
@@ -419,7 +458,9 @@ fn bucket_matches(bucket: &(Option<u32>, Option<u32>), limit: &Limit) -> bool {
 fn flow_loop(inner: Arc<Inner>, flow_handle: isize) {
     let mut sys = System::new();
     let mut pid_paths: HashMap<u32, String> = HashMap::new();
-    let mut last_refresh = Instant::now() - Duration::from_secs(1);
+    let mut last_refresh = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .unwrap_or_else(Instant::now);
     loop {
         if inner.stop.load(Ordering::Relaxed) {
             break;
@@ -480,9 +521,6 @@ fn capture_loop(inner: Arc<Inner>, net_handle: isize) {
     let mut seq: u64 = 0;
     let mut buf = vec![0u8; 65575];
     loop {
-        if inner.stop.load(Ordering::Relaxed) {
-            break;
-        }
         let mut addr = WinDivertAddress::default();
         let mut len: u32 = 0;
         let ok = unsafe {
@@ -503,9 +541,13 @@ fn capture_loop(inner: Arc<Inner>, net_handle: isize) {
         }
         let data = &buf[..len as usize];
         if inner.stop.load(Ordering::Relaxed) {
-            // Stopping: hand this packet straight back, then go.
+            // Stopping: hand every packet straight back until
+            // the stop sequence closes the handle (which makes
+            // recv fail and ends this loop). Leaving earlier
+            // would strand packets in WinDivert's queue, and
+            // closing the handle drops them.
             let _ = send_raw(net_handle, data, &addr);
-            break;
+            continue;
         }
         let outbound = addr.outbound();
         if addr.loopback() {
@@ -528,7 +570,7 @@ fn capture_loop(inner: Arc<Inner>, net_handle: isize) {
             remote,
             remote_port,
         };
-        let mut exe = inner
+        let exe = inner
             .flows
             .read()
             .unwrap()
@@ -537,15 +579,15 @@ fn capture_loop(inner: Arc<Inner>, net_handle: isize) {
             .or_else(|| inner.seeded.read().unwrap().lookup(&key).map(str::to_owned));
         if exe.is_none() {
             // Unknown flow: it may predate the engine
-            // or its exe's limit. Force a connection-
-            // table rescan (rate-limited to 4 a second;
-            // one scan seeds every limited app at once)
-            // and look once more before passing the
-            // packet through.
+            // or its exe's limit. Ask the seed thread
+            // for a connection-table rescan (rate-limited
+            // to 4 a second; one scan seeds every limited
+            // app at once) and pass the packet through
+            // now; the next packets of the flow find the
+            // fresh seed.
             let due = inner.last_seed.lock().unwrap().elapsed() > Duration::from_millis(250);
             if due {
-                seed_now(&inner);
-                exe = inner.seeded.read().unwrap().lookup(&key).map(str::to_owned);
+                inner.seed_requested.store(true, Ordering::Release);
             }
         }
         let Some(exe) = exe else {
