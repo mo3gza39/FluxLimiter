@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
+mod engine_client;
 mod taskbar_dock;
 
 /// Decode base85 text (the project's sync channel carries text
@@ -906,6 +907,14 @@ struct FluxApp {
     /// Network card; refreshed at most every 20 s.
     net_info: Arc<Mutex<Option<(String, bool)>>>,
     net_info_at: Option<Instant>,
+    /// The limiting-engine link (v0.6.0): the channel the
+    /// periodic sync pushes the desired limit map into, the
+    /// worker's live view of the service's engine, the map
+    /// last pushed, and when the sync last ran.
+    engine_tx: std::sync::mpsc::Sender<engine_client::DesiredLimits>,
+    engine_view: Arc<Mutex<engine_client::EngineView>>,
+    engine_sent: engine_client::DesiredLimits,
+    engine_sync_at: Instant,
 }
 
 impl Default for FluxApp {
@@ -921,6 +930,10 @@ impl Default for FluxApp {
         monitor.set_seed(stats.today_apps());
         let snap = monitor.poll();
         let strip_action = Arc::new(Mutex::new(None));
+        // The engine link's worker thread (v0.6.0): retries
+        // the service connection on its own; until the service
+        // is there, limits stay saved-only, as labelled.
+        let (engine_tx, engine_view) = engine_client::spawn();
         #[cfg(windows)]
         let dock = {
             let shared = Arc::new(taskbar_dock::DockShared::new(strip_action.clone()));
@@ -974,6 +987,10 @@ impl Default for FluxApp {
             dash_panel: None,
             net_info: Arc::new(Mutex::new(None)),
             net_info_at: None,
+            engine_tx,
+            engine_view,
+            engine_sent: engine_client::DesiredLimits::new(),
+            engine_sync_at: Instant::now() - std::time::Duration::from_secs(2),
         }
     }
 }
@@ -2663,6 +2680,15 @@ impl FluxApp {
             .lock()
             .map(|m| m.clone())
             .unwrap_or_default();
+        // Same once-per-frame snapshot for the limiting
+        // engine's live view (v0.6.0): the rows paint a
+        // LIMITED tag — instead of SAVED ONLY — for the exes
+        // the service's engine is actually enforcing.
+        let engine_snap: engine_client::EngineView = self
+            .engine_view
+            .lock()
+            .map(|v| v.clone())
+            .unwrap_or_default();
         Self::card(ui, |ui| {
             // ---- card header: title, filter, search ----
             // The header row lives in a fixed 30 pt
@@ -3524,7 +3550,7 @@ impl FluxApp {
                     Vec2::new(panel_w, body_h),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
-                        self.dash_panel_ui(ui, &papp, &fw_states_snap, panel_w, body_h);
+                        self.dash_panel_ui(ui, &papp, &fw_states_snap, &engine_snap, panel_w, body_h);
                     },
                 );
             }
@@ -3542,6 +3568,7 @@ impl FluxApp {
         ui: &mut egui::Ui,
         app: &AppTraffic,
         fw_states_snap: &std::collections::HashMap<String, FwState>,
+        engine_snap: &engine_client::EngineView,
         panel_w: f32,
         body_h: f32,
     ) {
@@ -3696,6 +3723,74 @@ impl FluxApp {
                             });
                             ui.add_space(1.0);
                         }
+                        // Engine state for this app (v0.6.0):
+                        // the live shaped rates the service's
+                        // engine reports while it enforces this
+                        // app's limits — or a plain statement
+                        // that saved limits are not being
+                        // enforced right now.
+                        if !app.exe_path.is_empty() {
+                            let live = engine_snap
+                                .apps
+                                .get(&app.exe_path.to_lowercase());
+                            match live {
+                                Some(l) => {
+                                    let erows: [(&str, String, Color32); 3] = [
+                                        (
+                                            "Engine down",
+                                            format_speed(l.down_rate_kbps * 1024.0, self.use_bits),
+                                            if l.down_rate_kbps > 0.0 { down_col() } else { pal().muted },
+                                        ),
+                                        (
+                                            "Engine up",
+                                            format_speed(l.up_rate_kbps * 1024.0, self.use_bits),
+                                            if l.up_rate_kbps > 0.0 { blue_text() } else { pal().muted },
+                                        ),
+                                        (
+                                            "Engine queue",
+                                            format!(
+                                                "{} queued \u{00b7} {} dropped",
+                                                l.queued, l.dropped
+                                            ),
+                                            pal().nav_text,
+                                        ),
+                                    ];
+                                    for (label, value, vcol) in erows {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(label).size(12.5).color(pal().muted));
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(RichText::new(value).size(13.5).color(vcol));
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(1.0);
+                                    }
+                                }
+                                None if has_limits => {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("Engine").size(12.5).color(pal().muted));
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(if engine_snap.connected {
+                                                        "Not enforcing"
+                                                    } else {
+                                                        "Service offline"
+                                                    })
+                                                    .size(13.5)
+                                                    .color(warn_text()),
+                                                );
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(1.0);
+                                }
+                                None => {}
+                            }
+                        }
                     });
                 ui.add_space(4.0);
                 // Block / Unblock, the panel's one action —
@@ -3818,6 +3913,15 @@ impl FluxApp {
             .fw_states
             .lock()
             .map(|m| m.clone())
+            .unwrap_or_default();
+        // Same once-per-frame snapshot for the limiting
+        // engine's live view (v0.6.0): the rows paint a
+        // LIMITED tag — instead of SAVED ONLY — for the exes
+        // the service's engine is actually enforcing.
+        let engine_snap: engine_client::EngineView = self
+            .engine_view
+            .lock()
+            .map(|v| v.clone())
             .unwrap_or_default();
         // The selected row's detail panel sits beside the
         // table and exists only while a row is selected;
@@ -4357,9 +4461,29 @@ impl FluxApp {
                             pal().text,
                         );
                         if has_limit {
+                            // LIMITED (green) when the
+                            // service's engine is enforcing
+                            // this exe right now; SAVED ONLY
+                            // (amber) whenever it is not —
+                            // a saved limit must never read
+                            // as an enforced one.
+                            let enforced = engine_snap.connected
+                                && engine_snap
+                                    .apps
+                                    .contains_key(&rule.exe_path.to_lowercase());
+                            let (tag_text, tag_fill, tag_line, tag_fg) = if enforced {
+                                (
+                                    "LIMITED",
+                                    Color32::from_rgba_unmultiplied(34, 197, 94, 41),
+                                    Color32::from_rgba_unmultiplied(34, 197, 94, 61),
+                                    green_text(),
+                                )
+                            } else {
+                                ("SAVED ONLY", warn_bg(), warn_line(), warn_text())
+                            };
                             let tag_font = egui::FontId::proportional(8.5);
                             let tw = ui.ctx().fonts(|f| {
-                                f.layout_no_wrap("SAVED ONLY".to_string(), tag_font.clone(), warn_text())
+                                f.layout_no_wrap(tag_text.to_string(), tag_font.clone(), tag_fg)
                                     .size()
                                     .x
                             }) + 12.0;
@@ -4367,14 +4491,14 @@ impl FluxApp {
                                 egui::pos2(x + 138.0, cy - 8.0),
                                 Vec2::new(tw, 16.0),
                             );
-                            p.rect_filled(tag_rect, 5.0, warn_bg());
-                            p.rect_stroke(tag_rect, 5.0, Stroke::new(1.0_f32, warn_line()));
+                            p.rect_filled(tag_rect, 5.0, tag_fill);
+                            p.rect_stroke(tag_rect, 5.0, Stroke::new(1.0_f32, tag_line));
                             p.text(
                                 tag_rect.center(),
                                 egui::Align2::CENTER_CENTER,
-                                "SAVED ONLY",
+                                tag_text,
                                 tag_font,
-                                warn_text(),
+                                tag_fg,
                             );
                         }
                         // The pill is clickable (it opens
@@ -5220,7 +5344,7 @@ impl FluxApp {
     /// Rules page: every saved rule, with block toggles and delete.
     fn rules_page(&mut self, ui: &mut egui::Ui) {
         ui.label(
-            RichText::new("Saved rules - one per executable, shared by all its processes. Limits are saved, not enforced yet; blocking applies a Windows Firewall rule.")
+            RichText::new("Saved rules - one per executable, shared by all its processes. Limits are enforced by the service engine while it runs (otherwise saved only); blocking applies a Windows Firewall rule.")
                 .color(pal().muted)
                 .size(12.0),
         );
@@ -5377,7 +5501,7 @@ impl FluxApp {
             .inner_margin(egui::Margin::symmetric(12.0, 8.0))
             .show(ui, |ui| {
                 ui.label(
-                    RichText::new("Activating a profile applies its saved limits and blocks everywhere. Limits are saved, not enforced, until the driver engine ships.")
+                    RichText::new("Activating a profile applies its saved limits and blocks everywhere. Limits are enforced by the service engine while it runs; with the service off they stay saved only.")
                         .size(12.5)
                         .color(warn_text()),
                 );
@@ -5838,6 +5962,33 @@ impl eframe::App for FluxApp {
             ctx.set_visuals(theme_visuals(self.light_mode));
             self.theme_dirty = false;
         }
+        // Engine sync (v0.6.0): once a second, rebuild the
+        // desired limit map from the ACTIVE profile's rules
+        // and hand it to the engine-link worker when it
+        // changed. Diffing here — instead of hooking every
+        // edit site — means quick-limit saves, panel edits,
+        // dashboard dropdowns and profile activations all
+        // reach the service's engine with no per-site code.
+        if self.engine_sync_at.elapsed() >= std::time::Duration::from_secs(1) {
+            self.engine_sync_at = Instant::now();
+            let desired: engine_client::DesiredLimits = self
+                .rules
+                .all()
+                .into_iter()
+                .filter(|r| r.has_limit() && !r.exe_path.is_empty())
+                .map(|r| {
+                    (
+                        r.exe_path.to_lowercase(),
+                        (r.limit_down_kbps, r.limit_up_kbps),
+                    )
+                })
+                .collect();
+            if desired != self.engine_sent {
+                if self.engine_tx.send(desired.clone()).is_ok() {
+                    self.engine_sent = desired;
+                }
+            }
+        }
         // Keep the native title bar in the app's theme
         // (retried until the window exists and after every
         // theme flip).
@@ -5915,7 +6066,7 @@ impl eframe::App for FluxApp {
                 .show(ctx, |ui| {
                     ui.set_max_width(320.0);
                     ui.label(
-                        RichText::new("Limits are saved, not enforced yet - the driver engine is the next milestone. Blocking applies a Windows Firewall rule; you will be asked for admin approval.")
+                        RichText::new("Limits are enforced by the FluxLimiter service's engine while it runs; start fluxlimiter-service (as administrator) to enforce them. Blocking applies a Windows Firewall rule; you will be asked for admin approval.")
                             .color(AMBER)
                             .size(12.0),
                     );
@@ -6184,15 +6335,42 @@ impl eframe::App for FluxApp {
                         });
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Enforcement").color(pal().muted));
+                            // Live from the engine link
+                            // (v0.6.0): ON only while the
+                            // service's engine is connected
+                            // and actually enforcing.
+                            let (eng_on, eng_err) = self
+                                .engine_view
+                                .lock()
+                                .map(|v| (v.connected && v.running, v.error.clone()))
+                                .unwrap_or((false, None));
                             let (dot, _) = ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
-                            ui.painter().circle_filled(dot.center(), 3.5, AMBER);
-                            ui.label(RichText::new("OFF").color(amber_text()).strong());
+                            ui.painter().circle_filled(dot.center(), 3.5, if eng_on { GREEN } else { AMBER });
+                            ui.label(
+                                RichText::new(if eng_on { "ON" } else { "OFF" })
+                                    .color(if eng_on { green_text() } else { amber_text() })
+                                    .strong(),
+                            );
                         });
                         ui.label(
-                            RichText::new("Driver engine is the next milestone.")
+                            RichText::new(if self.engine_view.lock().map(|v| v.connected).unwrap_or(false) {
+                                "Limits are enforced by the service engine (WinDivert)."
+                            } else {
+                                "Service offline — limits are saved, not enforced."
+                            })
                                 .color(pal().muted)
                                 .size(12.0),
                         );
+                        if let Some(e) = self
+                            .engine_view
+                            .lock()
+                            .ok()
+                            .and_then(|v| v.error.clone())
+                        {
+                            ui.label(
+                                RichText::new(e).color(warn_text()).size(11.5),
+                            );
+                        }
                     });
                 ui.add_space(10.0);
             });

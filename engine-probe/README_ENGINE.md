@@ -1,111 +1,107 @@
-# engine-probe
+# FluxLimiter engine bundle
 
-A standalone proof-of-concept: **per-application bandwidth limiting** on
-Windows with [WinDivert 2.2](https://reqrypt.org/windivert.html). It is
-**not** part of the FluxLimiter app — it exists to prove (or disprove)
-that the limiting approach works before any of it is integrated.
+Per-application bandwidth limiting on Windows with
+[WinDivert 2.2](https://reqrypt.org/windivert.html), built on the
+shared **`flux-engine`** library crate.
 
-> Status: **untested on a real machine.** It compiles cleanly
-> (including clippy), but nobody has run it yet. Expect the first run
-> to teach us something.
+> Status: the shaping core is **runtime-tested** — on 2026-11-26
+> the standalone probe held a real download (EZZO) at a set
+> 500 KB/s limit, steady at ~500–510 KB/s wire rate with no
+> stalls, and traffic returned to normal on Ctrl+C. The
+> **service + GUI integration described below is new and has
+> NOT been tested on a real machine yet.**
 
-## What it does
+## What's in the bundle
+
+| File | What it is |
+| --- | --- |
+| `fluxlimiter.exe` | The GUI (monitoring + limit editing). |
+| `fluxlimiter-service.exe` | The service: owns the engine. **Must run as Administrator** (WinDivert), with the two WinDivert files next to it. |
+| `engine-probe.exe` | Standalone test CLI for the same engine (below). |
+| `WinDivert.dll`, `WinDivert64.sys` | WinDivert 2.2 runtime — keep next to `fluxlimiter-service.exe` / `engine-probe.exe`. |
+| `WinDivert-LICENSE.txt` | WinDivert's license (dual LGPLv3 / GPLv2). |
+| `README_ENGINE.md` | This file. |
+
+## How the pieces fit
+
+```
+GUI  --(named pipe \\.\pipe\FluxLimiter.Engine)-->  fluxlimiter-service  -->  flux-engine (WinDivert)
+GUI  --(named pipe \\.\pipe\FluxLimiter.Control)->  fluxlimiter-service     (rules / snapshot / stats, unchanged)
+```
+
+* The GUI sends the active profile's limits to the service
+  (`SetLimit` / `ClearLimit`), polls `Status` once a second,
+  and paints a green **LIMITED** tag on apps the engine is
+  enforcing, the live shaped rates in the detail panel, and
+  the Enforcement state in the sidebar. A limit the engine is
+  not enforcing keeps the amber **SAVED ONLY** tag.
+* The service persists engine limits to
+  `%APPDATA%\FluxLimiter\engine-limits.json` on every change
+  and re-applies them at startup, so enforcement resumes even
+  with the GUI closed. The GUI re-sends its rules whenever it
+  connects, so the GUI's active profile wins while it runs.
+* The engine holds **no WinDivert handles while no limit is
+  set**. The first limit starts it; clearing the last one
+  stops it and closes the handles.
+* **Fail-open:** if the service or the engine stops or
+  crashes, the handles die with the process and traffic
+  returns to normal immediately. The GUI never touches
+  traffic itself — with the service off it just keeps
+  monitoring.
+
+## The limiting model
+
+* One shared limit per exe path across all its PIDs and
+  connections; separate download and upload token buckets.
+* Rates are KB/s, 1 KB = 1024 bytes. Burst credit is one
+  second of the rate.
+* Packets are **delayed**, not dropped: a packet waits in a
+  queue for its release time and is dropped only when the
+  wait would exceed **250 ms** (`MAX_WAIT`). Dropped packets
+  are *not* charged to the bucket (`try_schedule`) — charging
+  them pushed the virtual clock ahead and starved the flow
+  (deep sawtooth dips in the first build; the fix made the
+  shaped rate a flat line).
+
+## Running it
+
+1. Unzip everything into one folder.
+2. Start `fluxlimiter-service.exe` **as Administrator**.
+3. Start `fluxlimiter.exe` normally (no elevation needed).
+4. Set a download/upload limit on an app (quick-limit, detail
+   panel, or dashboard dropdowns). The app's tag flips from
+   SAVED ONLY to LIMITED once the engine enforces it.
+5. To stop enforcement: clear the limits, or just close the
+   service — traffic returns to normal either way.
+
+## engine-probe (standalone)
 
 ```
 engine-probe.exe <process name or exe path> <download KB/s> <upload KB/s> [minutes]
 engine-probe.exe chrome.exe 500 100 10
 ```
 
-* A WinDivert **FLOW**-layer handle watches flow events and learns
-  which flows (protocol + local/remote address and port) belong to the
-  target exe. All PIDs of the exe share **one** limit.
-* A WinDivert **NETWORK**-layer handle captures non-loopback TCP/UDP.
-  Packets of every *other* app are reinjected immediately; the
-  target's packets go through two token buckets (download / upload,
-  1 KB = 1024 bytes) and a delay queue, and are reinjected at their
-  release times. If a packet would have to wait more than **2
-  seconds**, it is dropped instead.
-* Every second it prints the shaped rates and queue state:
-
-  ```
-  down    498.2 KB/s   up     97.4 KB/s   queued    3   dropped 0
-  ```
-
-## How to run
-
-1. Get the artifact (or build it — see below). The folder must contain:
-   `engine-probe.exe`, `WinDivert.dll`, `WinDivert64.sys`,
-   `WinDivert-LICENSE.txt`.
-2. Open the folder in a terminal **as Administrator** (WinDivert
-   refuses to load its driver otherwise).
-3. Run the command above. Start the target app (or new downloads in
-   it) *after* the probe is running — see the limits below.
-4. Watch the per-second line: download a big file in the target app
-   and compare the shaped rate with an outside measurement
-   (Task Manager, the router, a second machine).
-
-## How to stop
-
-* **Ctrl+C** — graceful: the queue drains (≤ ~2 s), the process
-  exits, traffic flows normally again. Press Ctrl+C a second time to
-  exit immediately.
-* **Wait** — the probe stops by itself after `[minutes]` (default 5).
-* **Close the window / kill the process** — also safe: the WinDivert
-  handles belong to the process, so the driver stops diverting the
-  moment the process dies. Packets sitting in the delay queue at that
-  instant are lost (TCP retransmits; a download should not break).
-
-Fail-open is the design rule: there is no state in which the probe
-exits and traffic stays captured.
-
-## Build
-
-```powershell
-# WinDivert 2.2.2 binary package (for the import library at build
-# time and the DLL/SYS at run time):
-Invoke-WebRequest https://reqrypt.org/download/WinDivert-2.2.2-A.zip -OutFile wd.zip
-Expand-Archive wd.zip -DestinationPath windivert-pkg
-$env:WINDIVERT_PATH = "$PWD\windivert-pkg\WinDivert-2.2.2-A\x64"
-
-cargo clippy -p engine-probe --target x86_64-pc-windows-msvc -- -D warnings
-cargo build --release -p engine-probe --target x86_64-pc-windows-msvc
-# exe: target\x86_64-pc-windows-msvc\release\engine-probe.exe
-# copy WinDivert.dll + WinDivert64.sys + LICENSE next to it.
-```
-
-CI does exactly this (`.github/workflows/engine-probe.yml`) and
-uploads the ready-to-run folder as the `engine-probe` artifact.
+Run as Administrator, with `WinDivert.dll` + `WinDivert64.sys`
+next to it. It prints once a second: shaped download/upload
+KB/s, queued packets, dropped packets. Stop with Ctrl+C
+(graceful) or wait out the minutes (default 5).
 
 ## Known limits
 
-* **Pre-existing flows.** The FLOW layer reports flows as they are
-  established. A connection that was already open when the probe
-  started may not be learned (and not shaped) until it reconnects —
-  restart the target app or open a new download to be sure. Whether
-  WinDivert replays existing flows is one of the things the first
-  test should settle.
-* **The whole machine passes through the capture loop.** Only the
-  target's packets are delayed, but every non-loopback TCP/UDP packet
-  is captured and reinjected. The overhead is small; a probe crash is
-  still fail-open (see above), but don't leave it running unattended
-  for hours during the first tests.
-* **Limits are wire bytes.** Packet sizes include IP/TCP headers, so
-  the app-level speed you see (e.g. in a browser) reads a few percent
-  below the configured limit.
-* **Burst = 1 second.** Each bucket starts (and refills) with one
-  second's worth of credit, so a transfer can burst at full speed for
-  roughly the first second before the pace takes over.
-* **IPv6 extension headers** are not parsed; such packets pass
-  unshaped. Plain IPv6 TCP/UDP is shaped.
-* **UDP is delay-shaped.** Delaying UDP adds jitter; real-time apps
-  (voice, games) may react badly even at generous limits.
-* **Loopback is never captured** (filter + per-packet check), so
-  localhost traffic and local proxies are untouched — which also
-  means traffic routed *through* a local proxy is attributed to the
-  proxy, not the target.
-* **PID reuse.** Flow entries are removed when the driver reports the
-  flow deleted; a recycled PID could theoretically inherit a stale
-  entry until that flow closes.
-* WinDivert is **LGPLv3/GPLv2** (its license ships in the artifact).
-  Fine for this personal proof-of-concept; re-check before any
-  distribution.
+* A connection opened **before** its app's limit was set may
+  only be learned when it reconnects — the FLOW layer reports
+  flows as they are established.
+* IPv6 packets with extension headers pass through unshaped
+  (plain IPv6 TCP/UDP is shaped).
+* Shaping is delay-based; UDP has no congestion signal, so
+  very low limits on UDP-heavy apps behave roughly.
+* The engine counts **wire bytes** (headers included), so an
+  app's own readout (file bytes) reads slightly lower.
+* The service must run elevated for WinDivert; the GUI does
+  not need elevation. If the service is later installed as a
+  real Windows service under SYSTEM, its
+  `engine-limits.json` lives in SYSTEM's profile — the GUI's
+  connect-time sync still keeps enforcement aligned with the
+  GUI's rules.
+* This is a working integration, not a finished product:
+  expect the first real-machine runs to teach us something.
