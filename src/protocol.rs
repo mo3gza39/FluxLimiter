@@ -1,15 +1,22 @@
 //! Service control protocol v1 - carried over from the previous
 //! project's specification (it was well designed, language-neutral):
 //!
-//! * Transport: named pipe `\\.\pipe\FluxLimiter.Control`, local only.
+//! * Transport: named pipes, local only. The control pipe is
+//!   `\\.\pipe\FluxLimiter.Control`; the limiting engine has its
+//!   own pipe, `\\.\pipe\FluxLimiter.Engine`.
 //! * Framing: `[i32 little-endian length][UTF-8 JSON]`, max 1 MiB.
 //! * Request:  `{ "version": 1, "id": 42, "command": "getSnapshot", "body": { ... } }`
 //! * Response: `{ "id": 42, "ok": true, "error": null, "body": { ... } }`
-//! * Commands: ping, getStatus, getSnapshot, getRules, setRule,
-//!   deleteRule, syncFirewall.
-//! * A limit of `null` means unlimited; limits are stored but NOT
-//!   enforced until the driver engine exists; only `blocked` is
-//!   applied today (Windows Firewall, owned by the service).
+//! * Control commands: ping, getStatus, getSnapshot, getRules,
+//!   setRule, deleteRule, syncFirewall.
+//! * Engine commands (served by `fluxlimiter-service` on the
+//!   engine pipe): ping, SetLimit `{exe, down_kbps, up_kbps}`,
+//!   ClearLimit `{exe}`, ListLimits, Status. A limit of `null`
+//!   means unlimited on that side. Limits set there are enforced
+//!   by the WinDivert engine for as long as they exist; the
+//!   engine holds no handles while no limit is set.
+//! * `blocked` on a rule is applied via Windows Firewall, owned
+//!   by the service.
 //! * Pipe security requirements for the Rust service: deny network SID,
 //!   first-instance ownership, per-request timeout, admin check for
 //!   mutating commands, and error replies must not leak exception text.
@@ -18,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const PIPE_NAME: &str = r"\\.\pipe\FluxLimiter.Control";
+pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\FluxLimiter.Engine";
 pub const MAX_FRAME_BYTES: usize = 1 << 20; // 1 MiB
 pub const PROTOCOL_VERSION: u32 = 1;
 

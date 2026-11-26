@@ -6,10 +6,13 @@
 //! holds the rules, the live snapshot and the daily stats.
 //!
 //! Transport is deliberately separate from dispatch: `Service` only
-//! turns a `Request` into a `Response`. The binary (`src/bin/
-//! fluxlimiter-service.rs`) owns the transport — a Windows named pipe
-//! on Windows, length-prefixed frames on stdin/stdout elsewhere (so
-//! the dispatch logic can be exercised on any platform).
+//! turns a `Request` into a `Response`. The binary (the
+//! `flux-service` crate's `fluxlimiter-service`) owns the transport
+//! — a Windows named pipe on Windows, length-prefixed frames on
+//! stdin/stdout elsewhere (so the dispatch logic can be exercised
+//! on any platform). The limiting engine has its own dispatch and
+//! pipe (`flux_engine`, `protocol::ENGINE_PIPE_NAME`) in the same
+//! binary.
 //!
 //! Honesty notes, carried from the C# audit:
 //! * Limits are stored, NOT enforced — there is still no driver
