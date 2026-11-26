@@ -55,8 +55,15 @@ jobs:
           Copy-Item $lic dist/WinDivert-LICENSE.txt
           Copy-Item engine-probe/README_ENGINE.md dist/
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: engine-probe
-          path: dist/
+      # Delivery is a GitHub Release, NOT an Actions
+      # artifact: this account's artifact storage quota
+      # is exhausted (the same reason the main app's
+      # workflow publishes Releases since build-96).
+      - name: Publish to Releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Compress-Archive -Path dist/* -DestinationPath engine-probe.zip
+          $tag = "engine-probe-build-${{ github.run_number }}"
+          gh release create $tag engine-probe.zip --title "engine-probe build ${{ github.run_number }}" --notes "Standalone engine-probe.exe + WinDivert 2.2 runtime files (WinDivert.dll, WinDivert64.sys, license). Unzip, run as Administrator - see README_ENGINE.md inside."
