@@ -6,7 +6,7 @@
 //! it waits in the delay queue until its release time;
 //! if the wait would exceed `MAX_WAIT` the packet is
 //! dropped instead — the queue never holds more than
-//! ~2 seconds of traffic.
+//! ~250 ms of traffic.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -19,7 +19,7 @@ use windivert::packet::WinDivertPacket;
 
 /// Longest a packet may wait in the queue before new
 /// arrivals are dropped instead of queued.
-pub const MAX_WAIT: Duration = Duration::from_secs(2);
+pub const MAX_WAIT: Duration = Duration::from_millis(250);
 
 /// A token bucket with a one-second burst capacity.
 /// `vnow` is a virtual clock: it tracks real time, but
@@ -46,6 +46,7 @@ impl TokenBucket {
 
     /// Charge a packet of `len` bytes and return the
     /// instant it may be reinjected (now = send at once).
+    #[allow(dead_code)]
     pub fn schedule(&mut self, len: usize) -> Instant {
         let now = Instant::now();
         if now > self.vnow {
@@ -62,6 +63,36 @@ impl TokenBucket {
         self.tokens = 0.0;
         self.vnow += Duration::from_secs_f64(deficit / self.rate);
         self.vnow
+    }
+
+    /// Like `schedule`, but a packet that would have to wait
+    /// longer than `max_wait` is NOT charged: `None` is returned
+    /// and the bucket is left untouched. Charging dropped packets
+    /// would push the virtual clock further ahead with every drop
+    /// and starve the flow for seconds.
+    pub fn try_schedule(&mut self, len: usize, max_wait: Duration) -> Option<Instant> {
+        let now = Instant::now();
+        let mut vnow = self.vnow;
+        let mut tokens = self.tokens;
+        if now > vnow {
+            tokens = (tokens + now.duration_since(vnow).as_secs_f64() * self.rate).min(self.capacity);
+            vnow = now;
+        }
+        let len_f = len as f64;
+        let release = if tokens >= len_f {
+            tokens -= len_f;
+            vnow
+        } else {
+            let deficit = len_f - tokens;
+            tokens = 0.0;
+            vnow + Duration::from_secs_f64(deficit / self.rate)
+        };
+        if release > now && release - now > max_wait {
+            return None;
+        }
+        self.tokens = tokens;
+        self.vnow = release;
+        Some(release)
     }
 }
 

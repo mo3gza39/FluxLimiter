@@ -302,7 +302,11 @@ fn handle_packet(
     // Target traffic: shape it.
     let bytes = packet.data.len();
     let bucket = if outbound { up_bucket } else { down_bucket };
-    let release = bucket.schedule(bytes);
+    let Some(release) = bucket.try_schedule(bytes, MAX_WAIT) else {
+        // The queue already holds MAX_WAIT of traffic; drop without charging the bucket.
+        shared.counters.add_dropped(1);
+        return;
+    };
     let now = Instant::now();
     if release <= now {
         if net.0.send(&packet).is_ok() {
@@ -310,9 +314,6 @@ fn handle_packet(
         } else {
             shared.counters.add_dropped(1);
         }
-    } else if release - now > MAX_WAIT {
-        // The queue already holds 2+ seconds of traffic.
-        shared.counters.add_dropped(1);
     } else {
         *seq += 1;
         shared.queue.push(QueuedPacket {
