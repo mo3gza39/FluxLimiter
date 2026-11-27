@@ -338,49 +338,49 @@ struct Palette {
 /// otherwise reserved for data (down = cyan, up = violet, warning =
 /// amber, danger = red, connected = green).
 const DARK_PALETTE: Palette = Palette {
-    bg: Color32::from_rgb(10, 13, 20),
-    sidebar: Color32::from_rgb(13, 17, 25),
-    card: Color32::from_rgb(17, 21, 31),
-    card_inner: Color32::from_rgb(22, 27, 40),
-    tile: Color32::from_rgb(17, 21, 31),
-    border: Color32::from_rgb(31, 38, 54),
-    bar_track: Color32::from_rgb(26, 32, 48),
+    bg: Color32::from_rgb(13, 14, 17),
+    sidebar: Color32::from_rgb(18, 19, 24),
+    card: Color32::from_rgb(22, 24, 30),
+    card_inner: Color32::from_rgb(28, 31, 38),
+    tile: Color32::from_rgb(22, 24, 30),
+    border: Color32::from_rgb(38, 41, 50),
+    bar_track: Color32::from_rgb(34, 37, 46),
     tile_green: (Color32::from_rgb(11, 42, 51), Color32::from_rgb(15, 59, 71)),
     tile_blue: (Color32::from_rgb(28, 24, 56), Color32::from_rgb(42, 34, 82)),
-    tile_purple: (Color32::from_rgb(20, 27, 43), Color32::from_rgb(31, 42, 64)),
-    row_line: Color32::from_rgb(26, 32, 48),
-    muted: Color32::from_rgb(138, 147, 166),
-    text: Color32::from_rgb(230, 234, 242),
-    amber_bg: Color32::from_rgb(42, 33, 18),
-    dd_fill: Color32::from_rgb(26, 32, 48),
-    dd_hover: Color32::from_rgb(33, 42, 61),
-    dd_stroke: Color32::from_rgb(38, 47, 68),
-    nav_sel: Color32::from_rgb(16, 40, 51),
-    nav_hov: Color32::from_rgb(19, 26, 39),
-    nav_text: Color32::from_rgb(138, 147, 166),
+    tile_purple: (Color32::from_rgb(26, 29, 38), Color32::from_rgb(38, 42, 54)),
+    row_line: Color32::from_rgb(30, 32, 40),
+    muted: Color32::from_rgb(150, 156, 168),
+    text: Color32::from_rgb(242, 244, 248),
+    amber_bg: Color32::from_rgb(41, 31, 18),
+    dd_fill: Color32::from_rgb(28, 31, 38),
+    dd_hover: Color32::from_rgb(36, 40, 50),
+    dd_stroke: Color32::from_rgb(46, 51, 64),
+    nav_sel: Color32::from_rgb(26, 38, 43),
+    nav_hov: Color32::from_rgb(25, 28, 34),
+    nav_text: Color32::from_rgb(150, 156, 168),
 };
 
 const LIGHT_PALETTE: Palette = Palette {
-    bg: Color32::from_rgb(244, 246, 250),
+    bg: Color32::from_rgb(244, 245, 247),
     sidebar: Color32::from_rgb(255, 255, 255),
     card: Color32::from_rgb(255, 255, 255),
-    card_inner: Color32::from_rgb(241, 244, 249),
-    tile: Color32::from_rgb(246, 248, 251),
-    border: Color32::from_rgb(227, 232, 240),
-    bar_track: Color32::from_rgb(230, 234, 241),
+    card_inner: Color32::from_rgb(248, 249, 250),
+    tile: Color32::from_rgb(248, 249, 250),
+    border: Color32::from_rgb(226, 229, 236),
+    bar_track: Color32::from_rgb(234, 236, 239),
     tile_green: (Color32::from_rgb(214, 242, 247), Color32::from_rgb(165, 225, 236)),
     tile_blue: (Color32::from_rgb(231, 224, 251), Color32::from_rgb(205, 191, 245)),
-    tile_purple: (Color32::from_rgb(232, 237, 245), Color32::from_rgb(203, 213, 229)),
-    row_line: Color32::from_rgb(235, 239, 245),
-    muted: Color32::from_rgb(91, 101, 119),
-    text: Color32::from_rgb(18, 24, 38),
+    tile_purple: (Color32::from_rgb(236, 238, 242), Color32::from_rgb(212, 216, 225)),
+    row_line: Color32::from_rgb(237, 239, 243),
+    muted: Color32::from_rgb(82, 88, 102),
+    text: Color32::from_rgb(17, 19, 24),
     amber_bg: Color32::from_rgb(254, 243, 199),
     dd_fill: Color32::from_rgb(255, 255, 255),
-    dd_hover: Color32::from_rgb(238, 242, 247),
-    dd_stroke: Color32::from_rgb(213, 220, 232),
-    nav_sel: Color32::from_rgb(217, 243, 248),
-    nav_hov: Color32::from_rgb(238, 242, 247),
-    nav_text: Color32::from_rgb(91, 101, 119),
+    dd_hover: Color32::from_rgb(237, 239, 243),
+    dd_stroke: Color32::from_rgb(213, 217, 226),
+    nav_sel: Color32::from_rgb(224, 245, 249),
+    nav_hov: Color32::from_rgb(241, 243, 246),
+    nav_text: Color32::from_rgb(82, 88, 102),
 };
 
 static LIGHT_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -424,9 +424,9 @@ fn cap_stroke() -> Color32 {
     // Icon palette (2026-11-26): the line follows the
     // palette border #1E3573.
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(213, 220, 232)
+        Color32::from_rgb(213, 217, 226)
     } else {
-        Color32::from_rgb(38, 47, 68)
+        Color32::from_rgb(46, 51, 64)
     }
 }
 
@@ -453,9 +453,9 @@ fn cap_hover_row() -> Color32 {
 fn cap_stroke_row() -> Color32 {
     // Same line as cap_stroke: the palette border colour.
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(213, 220, 232)
+        Color32::from_rgb(213, 217, 226)
     } else {
-        Color32::from_rgb(38, 47, 68)
+        Color32::from_rgb(46, 51, 64)
     }
 }
 
@@ -1119,9 +1119,9 @@ fn paint_bg_gradient(p: &egui::Painter, rect: egui::Rect) {
     // darker step at the bottom, so cards sit on a neutral
     // ground instead of navy.
     let stops = [
-        Color32::from_rgb(10, 13, 20),
-        Color32::from_rgb(8, 11, 17),
-        Color32::from_rgb(6, 8, 13),
+        Color32::from_rgb(13, 14, 17),
+        Color32::from_rgb(11, 12, 15),
+        Color32::from_rgb(8, 9, 12),
     ];
     let lerp = |a: u8, b: u8, u: f32| -> u8 { (a as f32 + (b as f32 - a as f32) * u).round() as u8 };
     let cols = 28usize;
