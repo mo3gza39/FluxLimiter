@@ -2002,9 +2002,20 @@ impl FluxApp {
         if let Ok(mut s) = dock.up.lock() {
             *s = format_speed(self.snap.up_bps, self.use_bits);
         }
+        // Limiter queue: one extra balloon line and the pressure dot.
+        let gate = self.gate_pressure();
         if let Ok(mut s) = dock.hover.lock() {
-            *s = self.hover_text();
+            let mut text = self.hover_text();
+            if let Some(line) = gate.hover_line() {
+                text.push('\n');
+                text.push_str(&line);
+            }
+            *s = text;
         }
+        dock.pressure.store(
+            fluxlimiter::flow_view::dock_pressure_level(gate.active, gate.max_queued, gate.recent_drop),
+            Ordering::Relaxed,
+        );
         dock.visible.store(self.show_strip, Ordering::Relaxed);
         dock.use_bits.store(self.use_bits, Ordering::Relaxed);
         dock.light.store(self.light_mode, Ordering::Relaxed);
