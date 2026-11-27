@@ -395,7 +395,7 @@ impl FluxApp {
                             .size(13.0),
                     );
                     ui.separator();
-                    ui.label(RichText::new(format!("{limited_count}")).color(CYAN).strong().size(12.5));
+                    ui.label(RichText::new(format!("{limited_count}")).color(down_col()).strong().size(12.5));
                     ui.label(RichText::new("limited").size(12.0).color(p.muted));
                     if limited_count > 0 && !engine_enforced {
                         ui.separator();

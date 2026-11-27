@@ -145,58 +145,37 @@ impl Page {
     }
 }
 
-/// Sidebar navigation colors live in the palette (nav_sel /
-/// nav_hov / nav_text): a quiet tinted pill for the current
-/// page (not a loud solid block), a fainter one on hover,
-/// and a blue accent bar on the pill's left edge.
-
-/// Each sidebar page's accent color, shared by its icon and
-/// the selection glow behind it.
-fn nav_accent(page: Page) -> Color32 {
-    match page {
-        Page::Dashboard => Color32::from_rgb(45, 170, 255),
-        Page::Applications => GREEN,
-        Page::Flow => CYAN,
-        Page::Rules => AMBER,
-        Page::Profiles => PURPLE,
-        Page::Monthly => Color32::from_rgb(159, 180, 255),
-        Page::Statistics => MID_BLUE,
-        Page::Settings => Color32::from_rgb(167, 139, 250),
-    }
-}
-
-/// Hand-drawn navigation icons (16px box), one per page, drawn
-/// with the painter so they render identically everywhere - no
-/// dependence on symbol fonts. Each icon pairs the caller's base
-/// color with its own accent color, so the sidebar reads rich
-/// and colorful rather than flat single-tone shapes. `scale`
-/// grows the icon around its center — the navigation "pop"
-/// animation drives it (1.0 at rest).
+/// Hand-drawn navigation icons (16px box), one per page, drawn with
+/// the painter so they render identically everywhere. Monochrome:
+/// every icon is drawn with the caller's `color` only (muted when
+/// idle, cyan when selected). `scale` grows the icon around its
+/// center for the navigation "pop" animation (1.0 at rest).
 fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: Color32, scale: f32) {
     let s = scale;
     let c = rect.center();
     let (x, y) = (c.x - 8.0 * s, c.y - 8.0 * s);
-    let accent = nav_accent(page);
+    // One stroke weight for every outlined element.
+    let sw = 1.5 * s;
+    let stroke = Stroke::new(sw, color);
     match page {
         Page::Dashboard => {
-            // 2x2 grid of rounded squares; the leading tile is accented.
-            for (i, (dx, dy)) in [(0.0, 0.0), (9.0, 0.0), (0.0, 9.0), (9.0, 9.0)].iter().enumerate() {
+            // 2x2 grid of rounded squares.
+            for (dx, dy) in [(0.0, 0.0), (9.0, 0.0), (0.0, 9.0), (9.0, 9.0)] {
                 painter.rect_filled(
                     egui::Rect::from_min_size(egui::pos2(x + dx * s, y + dy * s), Vec2::splat(6.5 * s)),
                     1.8 * s,
-                    if i == 0 { accent } else { color },
+                    color,
                 );
             }
         }
         Page::Applications => {
-            // Three list rows: rounded-square bullet + line;
-            // the middle bullet is accented.
+            // Three list rows: rounded-square bullet + line.
             for i in 0..3 {
                 let cy = y + (2.5 + i as f32 * 5.5) * s;
                 painter.rect_filled(
                     egui::Rect::from_min_size(egui::pos2(x + 0.2 * s, cy - 1.8 * s), Vec2::splat(3.6 * s)),
                     1.2 * s,
-                    if i == 1 { accent } else { color },
+                    color,
                 );
                 painter.rect_filled(
                     egui::Rect::from_min_max(
@@ -209,8 +188,8 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: C
             }
         }
         Page::Flow => {
-            // Two stacked waves; the lower one is accented.
-            for (i, col) in [color, accent].into_iter().enumerate() {
+            // Two stacked waves, round caps/joints via end dots.
+            for i in 0..2 {
                 let cy = y + (5.0 + i as f32 * 6.0) * s;
                 let mut prev: Option<egui::Pos2> = None;
                 for k in 0..=12 {
@@ -220,37 +199,39 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: C
                         cy + (t * std::f32::consts::TAU).sin() * 2.0 * s,
                     );
                     if let Some(pp) = prev {
-                        painter.line_segment([pp, pt], Stroke::new(1.6_f32 * s, col));
+                        painter.line_segment([pp, pt], stroke);
                     }
+                    painter.circle_filled(pt, sw * 0.5, color);
                     prev = Some(pt);
                 }
             }
         }
         Page::Rules => {
-            // Two slider tracks; the knobs are accent rings.
+            // Two slider tracks ending at ring knobs.
             for (i, knob_x) in [(0, 10.5), (1, 5.0)] {
                 let cy = y + (4.5 + i as f32 * 7.0) * s;
-                painter.rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::pos2(x + 0.5 * s, cy - 1.0 * s),
-                        egui::pos2(x + 15.5 * s, cy + 1.0 * s),
-                    ),
-                    1.0 * s,
-                    color,
-                );
-                painter.circle_filled(egui::pos2(x + knob_x * s, cy), 2.7 * s, accent);
-                painter.circle_filled(egui::pos2(x + knob_x * s, cy), 1.2 * s, pal().bg);
+                for (a, b) in [(0.5, knob_x - 2.7), (knob_x + 2.7, 15.5)] {
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(
+                            egui::pos2(x + a * s, cy - 0.75 * s),
+                            egui::pos2(x + b * s, cy + 0.75 * s),
+                        ),
+                        0.75 * s,
+                        color,
+                    );
+                }
+                // Outer radius 2.7, same as before.
+                painter.circle_stroke(egui::pos2(x + knob_x * s, cy), 1.95 * s, stroke);
             }
         }
         Page::Monthly => {
-            // Calendar: outline, accent header strip, day dots,
-            // two binder dots.
+            // Calendar: outline, header strip, day dots, binder dots.
             let r = egui::Rect::from_min_max(egui::pos2(x + 1.0 * s, y + 2.0 * s), egui::pos2(x + 15.0 * s, y + 15.0 * s));
-            painter.rect_stroke(r, 2.0 * s, Stroke::new(1.4_f32 * s, color));
+            painter.rect_stroke(r, 2.0 * s, stroke);
             painter.rect_filled(
                 egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, r.min.y + 4.0 * s)),
                 1.0 * s,
-                accent,
+                color,
             );
             for (dx, dy) in [(4.0, 9.5), (8.0, 9.5), (12.0, 9.5), (4.0, 13.0), (8.0, 13.0)] {
                 painter.circle_filled(egui::pos2(x + dx * s, y + dy * s), 1.1 * s, color);
@@ -260,7 +241,7 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: C
             }
         }
         Page::Statistics => {
-            // Three ascending bars; the tallest is accented.
+            // Three ascending bars.
             for (i, h) in [5.0_f32, 9.0, 13.5].iter().enumerate() {
                 let bx = x + (1.0 + i as f32 * 5.2) * s;
                 painter.rect_filled(
@@ -269,24 +250,24 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: C
                         egui::pos2(bx + 3.6 * s, y + 15.0 * s),
                     ),
                     1.0 * s,
-                    if i == 2 { accent } else { color },
+                    color,
                 );
             }
         }
         Page::Profiles => {
-            // Layers: three stacked rounded sheets, each
-            // offset up-right; the top sheet is accented.
+            // Layers: three stacked rounded sheets, offset up-right;
+            // the top sheet is full strength, the lower two are tonal steps.
             for i in 0..3 {
                 let off = i as f32 * 3.4 * s;
                 let r = egui::Rect::from_min_max(
                     egui::pos2(x + (1.5 + off) * s, y + (9.5 - off) * s),
                     egui::pos2(x + (11.5 + off) * s, y + (15.5 - off) * s),
                 );
-                painter.rect_filled(r, 2.0 * s, if i == 2 { accent } else { color.gamma_multiply(0.55 + 0.2 * i as f32) });
+                painter.rect_filled(r, 2.0 * s, if i == 2 { color } else { color.gamma_multiply(0.55 + 0.2 * i as f32) });
             }
         }
         Page::Settings => {
-            // Gear: eight teeth around a ring with an accent hub.
+            // Gear: eight teeth around a ring hub.
             for i in 0..8 {
                 let a = i as f32 * std::f32::consts::FRAC_PI_4;
                 painter.circle_filled(
@@ -295,8 +276,8 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: C
                     color,
                 );
             }
-            painter.circle_filled(egui::pos2(x + 8.0 * s, y + 8.0 * s), 4.4 * s, color);
-            painter.circle_filled(egui::pos2(x + 8.0 * s, y + 8.0 * s), 2.0 * s, accent);
+            // Outer radius 4.4, same as the old hub disc.
+            painter.circle_stroke(egui::pos2(x + 8.0 * s, y + 8.0 * s), 3.65 * s, stroke);
         }
     }
 }
@@ -351,61 +332,55 @@ struct Palette {
     nav_text: Color32,
 }
 
-/// Dark palette: the ICON palette (the user's order,
-/// 2026-11-26, v0.6.1) — the new app icon's own colours
-/// carried through the whole UI. Tokens as given: cyan
-/// #22D3EE, mid-blue #5B8CF5, violet #8B5CF6, background
-/// gradient #0B1430 → #050814, panel #0F1A3A, text
-/// #E8ECFF, muted #9AA6D6. The surfaces between the given
-/// tokens are derived from the same hues: sidebar a step
-/// below panel, inner/tile steps around it, borders the
-/// icon's rim family (#17306E lifted). The window
-/// background paints the icon's gradient as a real mesh;
-/// cards take the panel token flat.
+/// Dark palette (restyle): one accent. Surfaces are layered by tone
+/// (page darkest, card one step lighter) and cards rely on tone, not
+/// on visible borders. Cyan is the only brand accent; colour is
+/// otherwise reserved for data (down = cyan, up = violet, warning =
+/// amber, danger = red, connected = green).
 const DARK_PALETTE: Palette = Palette {
-    bg: Color32::from_rgb(11, 20, 48),
-    sidebar: Color32::from_rgb(10, 18, 48),
-    card: Color32::from_rgb(15, 26, 58),
-    card_inner: Color32::from_rgb(26, 42, 85),
-    tile: Color32::from_rgb(13, 23, 52),
-    border: Color32::from_rgb(30, 53, 115),
-    bar_track: Color32::from_rgb(26, 42, 85),
-    tile_green: (Color32::from_rgb(7, 44, 56), Color32::from_rgb(18, 90, 110)),
-    tile_blue: (Color32::from_rgb(40, 27, 74), Color32::from_rgb(64, 44, 110)),
-    tile_purple: (Color32::from_rgb(20, 34, 74), Color32::from_rgb(36, 58, 110)),
-    row_line: Color32::from_rgb(24, 42, 80),
-    muted: Color32::from_rgb(154, 166, 214),
-    text: Color32::from_rgb(232, 236, 255),
-    amber_bg: Color32::from_rgb(45, 34, 14),
-    dd_fill: Color32::from_rgb(26, 42, 85),
-    dd_hover: Color32::from_rgb(33, 52, 102),
-    dd_stroke: Color32::from_rgb(30, 53, 115),
-    nav_sel: Color32::from_rgb(37, 84, 190),
-    nav_hov: Color32::from_rgb(16, 30, 66),
-    nav_text: Color32::from_rgb(169, 188, 245),
+    bg: Color32::from_rgb(10, 13, 20),
+    sidebar: Color32::from_rgb(13, 17, 25),
+    card: Color32::from_rgb(17, 21, 31),
+    card_inner: Color32::from_rgb(22, 27, 40),
+    tile: Color32::from_rgb(17, 21, 31),
+    border: Color32::from_rgb(31, 38, 54),
+    bar_track: Color32::from_rgb(26, 32, 48),
+    tile_green: (Color32::from_rgb(11, 42, 51), Color32::from_rgb(15, 59, 71)),
+    tile_blue: (Color32::from_rgb(28, 24, 56), Color32::from_rgb(42, 34, 82)),
+    tile_purple: (Color32::from_rgb(20, 27, 43), Color32::from_rgb(31, 42, 64)),
+    row_line: Color32::from_rgb(26, 32, 48),
+    muted: Color32::from_rgb(138, 147, 166),
+    text: Color32::from_rgb(230, 234, 242),
+    amber_bg: Color32::from_rgb(42, 33, 18),
+    dd_fill: Color32::from_rgb(26, 32, 48),
+    dd_hover: Color32::from_rgb(33, 42, 61),
+    dd_stroke: Color32::from_rgb(38, 47, 68),
+    nav_sel: Color32::from_rgb(16, 40, 51),
+    nav_hov: Color32::from_rgb(19, 26, 39),
+    nav_text: Color32::from_rgb(138, 147, 166),
 };
 
 const LIGHT_PALETTE: Palette = Palette {
-    bg: Color32::from_rgb(240, 244, 249),
-    sidebar: Color32::from_rgb(247, 250, 253),
+    bg: Color32::from_rgb(244, 246, 250),
+    sidebar: Color32::from_rgb(255, 255, 255),
     card: Color32::from_rgb(255, 255, 255),
-    card_inner: Color32::from_rgb(238, 243, 249),
-    tile: Color32::from_rgb(243, 247, 251),
-    border: Color32::from_rgb(214, 224, 236),
-    bar_track: Color32::from_rgb(225, 231, 239),
-    tile_green: (Color32::from_rgb(220, 245, 230), Color32::from_rgb(168, 219, 189)),
-    tile_blue: (Color32::from_rgb(222, 236, 252), Color32::from_rgb(173, 204, 240)),
-    tile_purple: (Color32::from_rgb(238, 230, 252), Color32::from_rgb(204, 189, 240)),
-    row_line: Color32::from_rgb(226, 233, 242),
-    muted: Color32::from_rgb(93, 113, 134),
-    text: Color32::from_rgb(13, 27, 42),
-    amber_bg: Color32::from_rgb(253, 246, 227),
+    card_inner: Color32::from_rgb(241, 244, 249),
+    tile: Color32::from_rgb(246, 248, 251),
+    border: Color32::from_rgb(227, 232, 240),
+    bar_track: Color32::from_rgb(230, 234, 241),
+    tile_green: (Color32::from_rgb(214, 242, 247), Color32::from_rgb(165, 225, 236)),
+    tile_blue: (Color32::from_rgb(231, 224, 251), Color32::from_rgb(205, 191, 245)),
+    tile_purple: (Color32::from_rgb(232, 237, 245), Color32::from_rgb(203, 213, 229)),
+    row_line: Color32::from_rgb(235, 239, 245),
+    muted: Color32::from_rgb(91, 101, 119),
+    text: Color32::from_rgb(18, 24, 38),
+    amber_bg: Color32::from_rgb(254, 243, 199),
     dd_fill: Color32::from_rgb(255, 255, 255),
-    dd_hover: Color32::from_rgb(233, 242, 252),
-    dd_stroke: Color32::from_rgb(203, 215, 228),
-    nav_sel: Color32::from_rgb(219, 234, 250),
-    nav_hov: Color32::from_rgb(233, 242, 252),
-    nav_text: Color32::from_rgb(71, 94, 116),
+    dd_hover: Color32::from_rgb(238, 242, 247),
+    dd_stroke: Color32::from_rgb(213, 220, 232),
+    nav_sel: Color32::from_rgb(217, 243, 248),
+    nav_hov: Color32::from_rgb(238, 242, 247),
+    nav_text: Color32::from_rgb(91, 101, 119),
 };
 
 static LIGHT_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -449,9 +424,9 @@ fn cap_stroke() -> Color32 {
     // Icon palette (2026-11-26): the line follows the
     // palette border #1E3573.
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(203, 215, 228)
+        Color32::from_rgb(213, 220, 232)
     } else {
-        Color32::from_rgb(30, 53, 115)
+        Color32::from_rgb(38, 47, 68)
     }
 }
 
@@ -478,9 +453,9 @@ fn cap_hover_row() -> Color32 {
 fn cap_stroke_row() -> Color32 {
     // Same line as cap_stroke: the palette border colour.
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(203, 215, 228)
+        Color32::from_rgb(213, 220, 232)
     } else {
-        Color32::from_rgb(30, 53, 115)
+        Color32::from_rgb(38, 47, 68)
     }
 }
 
@@ -1128,13 +1103,14 @@ fn query_net_info() -> Option<(String, bool)> {
 /// gradient fill; the window rect has no rounded corners to
 /// betray the square mesh.
 fn paint_bg_gradient(p: &egui::Painter, rect: egui::Rect) {
-    // The icon's background gradient (v0.6.1): #0B1430 at
-    // the top to #050814 at the bottom, with a derived
-    // mid stop where the old 55% stop sat.
+    // Window background (restyle): a very gentle neutral fall
+    // from the page colour (#0A0D14) at the top to a slightly
+    // darker step at the bottom, so cards sit on a neutral
+    // ground instead of navy.
     let stops = [
-        Color32::from_rgb(11, 20, 48),
-        Color32::from_rgb(8, 16, 38),
-        Color32::from_rgb(5, 8, 20),
+        Color32::from_rgb(10, 13, 20),
+        Color32::from_rgb(8, 11, 17),
+        Color32::from_rgb(6, 8, 13),
     ];
     let lerp = |a: u8, b: u8, u: f32| -> u8 { (a as f32 + (b as f32 - a as f32) * u).round() as u8 };
     let cols = 28usize;
@@ -6519,16 +6495,14 @@ impl eframe::App for FluxApp {
                     Vec2::new(target.width(), 37.0),
                 );
                 let painter = ui.painter();
-                // The active nav item carries the icon
-                // gradient (v0.6.1 — one of the four
-                // reserved gradient surfaces); its label,
-                // icon and badges paint in the dark ink
-                // tone, as on the approved mockup.
-                icon_gradient(painter, pill, 9.0, 255);
+                // The active nav item is a flat nav_sel pill
+                // (restyle); its icon paints in the data cyan
+                // and its label and badges in the text colour.
+                painter.rect_filled(pill, 9.0, pal().nav_sel);
                 for (i, (page, name)) in nav_items.iter().enumerate() {
                     let rect = nav_rects[i];
                     let selected = self.page == *page;
-                    let fg = if selected { GRAD_INK } else { pal().nav_text };
+                    let fg = if selected { pal().text } else { pal().nav_text };
                     let icon_rect = egui::Rect::from_min_size(
                         egui::pos2(rect.min.x + 12.0, rect.center().y - 8.0),
                         Vec2::splat(16.0),
@@ -6542,17 +6516,6 @@ impl eframe::App for FluxApp {
                     // request). 0.30 s, then it rests at 1.0.
                     let mut scale = 1.0;
                     if selected {
-                        // The icon's accent glow is a
-                        // rounded square, not a disc: the
-                        // user flagged fully-round shapes
-                        // in the sidebar (2026-11-21), and
-                        // the moderate-corner rule applies
-                        // here too.
-                        painter.rect_filled(
-                            egui::Rect::from_center_size(icon_rect.center(), Vec2::splat(22.0)),
-                            7.0,
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 36),
-                        );
                         if self.nav_pop_page == *page {
                             let t = ((now - self.nav_pop_start) / 0.30).clamp(0.0, 1.0) as f32;
                             if t < 1.0 {
@@ -6563,7 +6526,7 @@ impl eframe::App for FluxApp {
                             }
                         }
                     }
-                    draw_nav_icon(painter, icon_rect, *page, if selected { GRAD_INK } else { pal().muted }, scale);
+                    draw_nav_icon(painter, icon_rect, *page, if selected { down_col() } else { pal().nav_text }, scale);
                     painter.text(
                         egui::pos2(rect.min.x + 38.0, rect.center().y),
                         egui::Align2::LEFT_CENTER,
@@ -6575,7 +6538,7 @@ impl eframe::App for FluxApp {
                         let active_count = self.snap.apps.iter().filter(|a| a.connections > 0).count();
                         if active_count > 0 {
                             let count_str = format!("{active_count}");
-                            let badge_fg = if selected { GRAD_INK } else { pal().muted };
+                            let badge_fg = if selected { pal().text } else { pal().muted };
                             let badge_font = egui::FontId::proportional(11.0);
                             let bw = ctx.fonts(|f| {
                                 f.layout_no_wrap(count_str.clone(), badge_font.clone(), badge_fg)
@@ -6594,7 +6557,7 @@ impl eframe::App for FluxApp {
                         let rules_count = self.rules.len();
                         if rules_count > 0 {
                             let count_str = format!("{rules_count}");
-                            let badge_fg = if selected { GRAD_INK } else { pal().muted };
+                            let badge_fg = if selected { pal().text } else { pal().muted };
                             let badge_font = egui::FontId::proportional(11.0);
                             let bw = ctx.fonts(|f| {
                                 f.layout_no_wrap(count_str.clone(), badge_font.clone(), badge_fg)
