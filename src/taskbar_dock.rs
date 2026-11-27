@@ -43,7 +43,7 @@
 
 use crate::StripAction;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{HWND, RECT};
 
@@ -56,6 +56,10 @@ pub struct DockShared {
     pub use_bits: AtomicBool,
     /// The app's light mode; the hover balloon follows it.
     pub light: AtomicBool,
+    /// Limiter queue pressure for the 6 px dot: 0 = none,
+    /// 1 = packets are being held (amber), 2 = packets were
+    /// just dropped (pulsing red-amber).
+    pub pressure: AtomicU8,
     pub action: Arc<Mutex<Option<StripAction>>>,
 }
 
@@ -69,6 +73,7 @@ impl DockShared {
             active: AtomicBool::new(false),
             use_bits: AtomicBool::new(false),
             light: AtomicBool::new(false),
+            pressure: AtomicU8::new(0),
             action,
         }
     }
@@ -586,7 +591,11 @@ unsafe fn position(hwnd: HWND, force: bool) {
         .unwrap_or_default();
     let font_h = -((bar_h / 2) as f32 * 0.56) as i32;
     let text_w = measure_lines(&format!("\u{2193} {down_s}"), &format!("\u{2191} {up_s}"), font_h);
-    let width = (text_w + 12).clamp(56, 220);
+    // Room for the pressure dot when it is showing.
+    let dot_pad = shared_of(hwnd)
+        .map(|s| if s.pressure.load(Ordering::Relaxed) > 0 { 8 } else { 0 })
+        .unwrap_or(0);
+    let width = (text_w + 12 + dot_pad).clamp(56, 220);
 
     let (mode, is_popup, tasklist) = RT.with(|rt| {
         let rt = rt.borrow();
@@ -911,10 +920,30 @@ unsafe fn paint(hwnd: HWND) {
     let step = (fh as f32 * 1.22) as i32;
     let block_top = (height - step * 2) / 2;
     let ty = |slot: i32| block_top + slot * step + (step - fh) / 2;
+    // Pressure dot (6 px) at the left edge; the text shifts right.
+    let pressure = shared.pressure.load(Ordering::Relaxed);
+    let text_x: i32 = if pressure > 0 { 14 } else { 6 };
+    if pressure > 0 {
+        let pulse = (windows::Win32::System::SystemInformation::GetTickCount64() / 500) % 2 == 0;
+        let dot_col = if pressure >= 2 && pulse {
+            COLORREF(0x0071_71F8) // red-amber, BGR
+        } else {
+            COLORREF(0x000B_9EF5) // amber, BGR
+        };
+        let dot_brush = CreateSolidBrush(dot_col);
+        let dot_rect = RECT {
+            left: 4,
+            top: height / 2 - 3,
+            right: 10,
+            bottom: height / 2 + 3,
+        };
+        let _ = FillRect(hdc, &dot_rect, dot_brush);
+        let _ = DeleteObject(dot_brush);
+    }
     let line = |text: &str, y: i32| {
         let wtext = wide(text);
         let _ = SetTextColor(hdc, fg);
-        let _ = TextOutW(hdc, 6, y, &wtext[..wtext.len().saturating_sub(1)]);
+        let _ = TextOutW(hdc, text_x, y, &wtext[..wtext.len().saturating_sub(1)]);
     };
     line(&format!("\u{2193} {down}"), ty(1));
     line(&format!("\u{2191} {up}"), ty(0));
@@ -997,9 +1026,11 @@ unsafe fn render_layered(hwnd: HWND) {
     let step = (fh as f32 * 1.22) as i32;
     let block_top = (h - step * 2) / 2;
     let ty = |slot: i32| block_top + slot * step + (step - fh) / 2;
+    let pressure = shared.pressure.load(Ordering::Relaxed);
+    let text_x: i32 = if pressure > 0 { 14 } else { 6 };
     for (slot, text) in [(0, format!("\u{2193} {down}")), (1, format!("\u{2191} {up}"))] {
         let wtext = wide(&text);
-        let _ = TextOutW(mem, 6, ty(slot), &wtext[..wtext.len().saturating_sub(1)]);
+        let _ = TextOutW(mem, text_x, ty(slot), &wtext[..wtext.len().saturating_sub(1)]);
     }
     let _ = SelectObject(mem, old_font);
     let _ = DeleteObject(font);
@@ -1019,6 +1050,25 @@ unsafe fn render_layered(hwnd: HWND) {
             let g = (tg * a) / 255;
             let b = (tb * a) / 255;
             *p = (a << 24) | (r << 16) | (g << 8) | b;
+        }
+    }
+    // Pressure dot, drawn AFTER the alpha conversion above (that
+    // pass derives alpha from the glyph luminance and would erase it).
+    if pressure > 0 {
+        let pulse = (windows::Win32::System::SystemInformation::GetTickCount64() / 500) % 2 == 0;
+        let (dr, dg, db): (u32, u32, u32) = if pressure >= 2 && pulse {
+            (248, 113, 113)
+        } else {
+            (245, 158, 11)
+        };
+        let (cx, cy) = (7_i32, h / 2);
+        for yy in (cy - 3).max(0)..=(cy + 3).min(h - 1) {
+            for xx in (cx - 3).max(0)..=(cx + 3).min(w - 1) {
+                let (dx, dy) = (xx - cx, yy - cy);
+                if dx * dx + dy * dy <= 9 {
+                    px[(yy * w + xx) as usize] = (255u32 << 24) | (dr << 16) | (dg << 8) | db;
+                }
+            }
         }
     }
 

@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 mod engine_client;
+mod flow_ui;
 mod taskbar_dock;
 
 /// Decode base85 text (the project's sync channel carries text
@@ -93,6 +94,7 @@ enum SortCol {
 enum Page {
     Dashboard,
     Applications,
+    Flow,
     Rules,
     Profiles,
     Monthly,
@@ -107,11 +109,12 @@ impl Page {
         match self {
             Page::Dashboard => 0,
             Page::Applications => 1,
-            Page::Rules => 2,
-            Page::Profiles => 3,
-            Page::Monthly => 4,
-            Page::Statistics => 5,
-            Page::Settings => 6,
+            Page::Flow => 2,
+            Page::Rules => 3,
+            Page::Profiles => 4,
+            Page::Monthly => 5,
+            Page::Statistics => 6,
+            Page::Settings => 7,
         }
     }
 
@@ -119,6 +122,7 @@ impl Page {
         match self {
             Page::Dashboard => "Dashboard",
             Page::Applications => "Applications",
+            Page::Flow => "Flow",
             Page::Rules => "Rules",
             Page::Profiles => "Profiles",
             Page::Monthly => "Monthly Usage",
@@ -131,6 +135,7 @@ impl Page {
         match self {
             Page::Dashboard => "Overview of your network usage and active applications",
             Page::Applications => "Every application with active connections, and its rule",
+            Page::Flow => "Traffic as water - drag a gate on a stream to set its limit",
             Page::Rules => "Saved limits and blocks - one rule per executable",
             Page::Profiles => "Ready-made limit sets - one click switches every rule",
             Page::Monthly => "Day-by-day totals for the current month",
@@ -151,6 +156,7 @@ fn nav_accent(page: Page) -> Color32 {
     match page {
         Page::Dashboard => Color32::from_rgb(45, 170, 255),
         Page::Applications => GREEN,
+        Page::Flow => CYAN,
         Page::Rules => AMBER,
         Page::Profiles => PURPLE,
         Page::Monthly => Color32::from_rgb(159, 180, 255),
@@ -200,6 +206,24 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: C
                     1.0 * s,
                     color,
                 );
+            }
+        }
+        Page::Flow => {
+            // Two stacked waves; the lower one is accented.
+            for (i, col) in [color, accent].into_iter().enumerate() {
+                let cy = y + (5.0 + i as f32 * 6.0) * s;
+                let mut prev: Option<egui::Pos2> = None;
+                for k in 0..=12 {
+                    let t = k as f32 / 12.0;
+                    let pt = egui::pos2(
+                        x + (0.5 + 15.0 * t) * s,
+                        cy + (t * std::f32::consts::TAU).sin() * 2.0 * s,
+                    );
+                    if let Some(pp) = prev {
+                        painter.line_segment([pp, pt], Stroke::new(1.6_f32 * s, col));
+                    }
+                    prev = Some(pt);
+                }
             }
         }
         Page::Rules => {
@@ -917,6 +941,8 @@ struct FluxApp {
     engine_view: Arc<Mutex<engine_client::EngineView>>,
     engine_sent: engine_client::DesiredLimits,
     engine_sync_at: Instant,
+    /// The Flow page's state (springs, particles, drag).
+    flow: flow_ui::FlowState,
 }
 
 impl Default for FluxApp {
@@ -993,6 +1019,7 @@ impl Default for FluxApp {
             engine_view,
             engine_sent: engine_client::DesiredLimits::new(),
             engine_sync_at: Instant::now() - std::time::Duration::from_secs(2),
+            flow: flow_ui::FlowState::default(),
         }
     }
 }
@@ -1975,9 +2002,20 @@ impl FluxApp {
         if let Ok(mut s) = dock.up.lock() {
             *s = format_speed(self.snap.up_bps, self.use_bits);
         }
+        // Limiter queue: one extra balloon line and the pressure dot.
+        let gate = self.gate_pressure();
         if let Ok(mut s) = dock.hover.lock() {
-            *s = self.hover_text();
+            let mut text = self.hover_text();
+            if let Some(line) = gate.hover_line() {
+                text.push('\n');
+                text.push_str(&line);
+            }
+            *s = text;
         }
+        dock.pressure.store(
+            fluxlimiter::flow_view::dock_pressure_level(gate.active, gate.max_queued, gate.recent_drop),
+            Ordering::Relaxed,
+        );
         dock.visible.store(self.show_strip, Ordering::Relaxed);
         dock.use_bits.store(self.use_bits, Ordering::Relaxed);
         dock.light.store(self.light_mode, Ordering::Relaxed);
@@ -2517,6 +2555,8 @@ impl FluxApp {
             });
         }
         self.dashboard_top_cards(ui);
+        ui.add_space(10.0);
+        self.flow_strip(ui);
         ui.add_space(10.0);
         self.dashboard_apps_card(ui);
     }
@@ -6400,23 +6440,24 @@ impl eframe::App for FluxApp {
                 });
                 // Clean top spacing below logo
                 ui.add_space(20.0);
-                let nav_items: [(Page, &str); 7] = [
+                let nav_items: [(Page, &str); 8] = [
                     (Page::Dashboard, "Dashboard"),
                     (Page::Applications, "Applications"),
+                    (Page::Flow, "Flow"),
                     (Page::Rules, "Rules"),
                     (Page::Profiles, "Profiles"),
                     (Page::Monthly, "Monthly Usage"),
                     (Page::Statistics, "Statistics"),
                     (Page::Settings, "Settings"),
                 ];
-                let mut nav_rects: Vec<egui::Rect> = Vec::with_capacity(7);
-                let mut nav_resps: Vec<egui::Response> = Vec::with_capacity(7);
+                let mut nav_rects: Vec<egui::Rect> = Vec::with_capacity(8);
+                let mut nav_resps: Vec<egui::Response> = Vec::with_capacity(8);
                 for i in 0..nav_items.len() {
                     if i == 0 {
                         Self::card_label(ui, "Menu", pal().muted);
                         ui.add_space(8.0);
                     }
-                    if i == 6 {
+                    if i == 7 {
                         ui.add_space(16.0);
                         Self::card_label(ui, "System", pal().muted);
                         ui.add_space(8.0);
@@ -6743,6 +6784,7 @@ impl eframe::App for FluxApp {
             match self.page {
                 Page::Dashboard => self.dashboard_body(ui),
                 Page::Applications => self.applications_page(ui),
+                Page::Flow => self.flow_page(ui),
                 Page::Rules => self.rules_page(ui),
                 Page::Profiles => self.profiles_page(ui),
                 Page::Monthly => self.monthly_page(ui),
