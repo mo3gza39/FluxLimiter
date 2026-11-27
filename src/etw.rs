@@ -18,6 +18,7 @@
 //! service (step 5), which runs as SYSTEM.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::core::{GUID, PCWSTR, PWSTR};
@@ -56,6 +57,9 @@ struct State {
     status: Mutex<EtwStatus>,
     session: Mutex<u64>,
     trace: Mutex<u64>,
+    /// Bytes of IPv4 loopback traffic that were seen and
+    /// deliberately NOT counted (diagnostics).
+    loopback_skipped: AtomicU64,
 }
 
 pub struct EtwEngine {
@@ -89,6 +93,13 @@ unsafe fn read_prop(record: *mut EVENT_RECORD, name: &[u16]) -> Option<u64> {
     Some(value)
 }
 
+/// True when a raw IPv4 address property (as `read_prop`
+/// returns it: the four stored bytes read little-endian, so
+/// the FIRST octet is the low byte) is in 127.0.0.0/8.
+fn is_loopback_v4(raw: u64) -> bool {
+    raw <= u32::MAX as u64 && (raw & 0xFF) == 127
+}
+
 unsafe extern "system" fn on_event(record: *mut EVENT_RECORD) {
     if record.is_null() {
         return;
@@ -114,6 +125,22 @@ unsafe extern "system" fn on_event(record: *mut EVENT_RECORD) {
         Some(v) => v,
         None => return,
     };
+    // Loopback (127.x <-> 127.x) never touches the network
+    // card, so it must not count toward usage: the adapter
+    // totals exclude it and the per-app sum would otherwise
+    // exceed the daily total. IPv4 only - IPv6 addresses are
+    // 16 bytes, which `read_prop` does not read (those events
+    // stay counted, never guessed at).
+    static ADDRS: OnceLock<(Vec<u16>, Vec<u16>)> = OnceLock::new();
+    let (saddr_name, daddr_name) = ADDRS.get_or_init(|| (wide("saddr"), wide("daddr")));
+    if matches!(id, 10 | 11 | 42 | 43) {
+        if let (Some(sa), Some(da)) = (read_prop(record, saddr_name), read_prop(record, daddr_name)) {
+            if is_loopback_v4(sa) && is_loopback_v4(da) {
+                state.loopback_skipped.fetch_add(size, Ordering::Relaxed);
+                return;
+            }
+        }
+    }
     let mut totals = state.totals.lock().unwrap();
     let entry = totals.entry(pid).or_insert((0, 0));
     if down {
@@ -153,6 +180,7 @@ impl EtwEngine {
             status: Mutex::new(EtwStatus::Starting),
             session: Mutex::new(0),
             trace: Mutex::new(0),
+            loopback_skipped: AtomicU64::new(0),
         });
         let thread_state = state.clone();
         std::thread::spawn(move || run_session(thread_state));
@@ -170,6 +198,11 @@ impl EtwEngine {
     /// Cumulative per-PID (down, up) byte totals.
     pub fn totals(&self) -> HashMap<u32, (u64, u64)> {
         self.state.totals.lock().unwrap().clone()
+    }
+
+    /// Bytes of IPv4 loopback traffic skipped since start.
+    pub fn loopback_skipped(&self) -> u64 {
+        self.state.loopback_skipped.load(Ordering::Relaxed)
     }
 }
 
@@ -259,5 +292,20 @@ fn run_session(state: Arc<State>) {
         if *status == EtwStatus::Running {
             *status = EtwStatus::Failed(0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_loopback_v4;
+
+    #[test]
+    fn loopback_v4_detection() {
+        // 127.0.0.1 stored as bytes [127,0,0,1] read little-endian.
+        assert!(is_loopback_v4(u32::from_le_bytes([127, 0, 0, 1]) as u64));
+        assert!(is_loopback_v4(u32::from_le_bytes([127, 1, 2, 3]) as u64));
+        assert!(!is_loopback_v4(u32::from_le_bytes([192, 168, 1, 5]) as u64));
+        assert!(!is_loopback_v4(u32::from_le_bytes([10, 0, 0, 127]) as u64));
+        assert!(!is_loopback_v4(0x1_0000_007F));
     }
 }
