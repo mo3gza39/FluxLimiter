@@ -5699,7 +5699,7 @@ impl FluxApp {
     /// reconciles Windows Firewall with the new set's blocks.
     fn profiles_page(&mut self, ui: &mut egui::Ui) {
         ui.label(
-            RichText::new("Each profile keeps its own limits and blocks. Activating one applies its set everywhere - limits are saved, not enforced yet; blocking applies a Windows Firewall rule.")
+            RichText::new("Each profile keeps its own limits and blocks. Activating one applies its set everywhere - limits are enforced by the built-in engine (WinDivert) while FluxLimiter runs as administrator; blocking applies a Windows Firewall rule.")
                 .color(pal().muted)
                 .size(12.0),
         );
