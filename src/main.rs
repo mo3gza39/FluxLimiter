@@ -2556,8 +2556,6 @@ impl FluxApp {
         }
         self.dashboard_top_cards(ui);
         ui.add_space(10.0);
-        self.flow_strip(ui);
-        ui.add_space(10.0);
         self.dashboard_apps_card(ui);
     }
 
