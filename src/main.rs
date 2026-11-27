@@ -3128,7 +3128,7 @@ impl FluxApp {
             let lim_w = 130.0;
             let action_w = 74.0;
             let panel_reserve = if panel_app.is_some() { 232.0 } else { 0.0 };
-            let app_w = (full_w - 696.0 - panel_reserve).clamp(150.0, 200.0);
+            let app_w = (full_w - 696.0 - panel_reserve).clamp(150.0, 260.0);
             let row_w = app_w + status_w + down_w + up_w + total_w + 2.0 * lim_w + action_w;
             let x_status = app_w;
             let x_down = x_status + status_w;
