@@ -738,11 +738,15 @@ impl FluxApp {
                 // Water. Download: wide part left of the gate, shaped part right of it.
                 // Upload mirrors that.
                 if live_bps <= 1.0 && live_w < 0.5 && shaped_w < 0.5 {
-                    let idle = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 40);
-                    painter.line_segment(
-                        [Pos2::new(band_left, y_center), Pos2::new(x_right, y_center)],
-                        Stroke::new(1.0, idle),
-                    );
+                    // Idle lane: a faint line on the full page only. On the
+                    // dashboard strip ten of these read as a barcode.
+                    if interactive {
+                        let idle = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 40);
+                        painter.line_segment(
+                            [Pos2::new(band_left, y_center), Pos2::new(x_right, y_center)],
+                            Stroke::new(1.0, idle),
+                        );
+                    }
                 } else if !has_limit {
                     append_meander_strip(&mut verts, &mut indices, band_left, x_right, y_center, live_w, live_w, phase, band);
                 } else if is_down {
@@ -1074,7 +1078,7 @@ impl FluxApp {
             self.flow.pool.clear();
         }
 
-        if all_idle && interactive {
+        if all_idle {
             paint_pill_label(&painter, Pos2::new(rect.center().x, mid_y), "Still water", p.card, p.border, p.muted);
         }
         if interactive && any_limit && !engine_enforced {
