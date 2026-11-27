@@ -2649,18 +2649,19 @@ impl FluxApp {
                                         }
                                     }
                                     ui.allocate_ui_with_layout(
-                                        Vec2::new(136.0, 22.0),
+                                        Vec2::new(156.0, 22.0),
                                         egui::Layout::left_to_right(egui::Align::Center),
                                         |ui| {
-                                            // Pinned to 136 pt so short
+                                            // Pinned to 156 pt (Inter runs wider than
+                                            // Segoe UI) so short
                                             // names ("System",
                                             // "brave.exe") never shrink
                                             // the name column and every
                                             // bar starts on the same
                                             // vertical line (the user's
                                             // fix, 2026-11-24).
-                                            ui.set_min_width(136.0);
-                                            ui.set_max_width(136.0);
+                                            ui.set_min_width(156.0);
+                                            ui.set_max_width(156.0);
                                             ui.add(
                                                 egui::Label::new(
                                                     RichText::new(name).size(13.5).color(pal().text),
@@ -2692,11 +2693,10 @@ impl FluxApp {
                                     p.rect_filled(track, 3.0, pal().bar_track);
                                     let mut fill = track;
                                     fill.max.x = track.min.x + (bar_w * total as f32 / peak).max(4.0);
-                                    if i == 0 {
-                                        icon_gradient(&p, fill, 3.0, 255);
-                                    } else {
-                                        p.rect_filled(fill, 3.0, MID_BLUE);
-                                    }
+                                    // One data colour for every bar (the
+                                    // restyle: colour is for data, the
+                                    // gradient is not).
+                                    p.rect_filled(fill, 3.0, down_col());
                                     ui.allocate_ui_with_layout(
                                         Vec2::new(86.0, 22.0),
                                         egui::Layout::right_to_left(egui::Align::Center),
