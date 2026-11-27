@@ -730,6 +730,17 @@ fn setup_fonts(ctx: &egui::Context) {
             .or_default()
             .insert(0, "segoe".to_owned());
     }
+    // Inter (bundled, SIL OFL 1.1) leads the proportional family; Segoe UI
+    // stays right behind it as the fallback for glyphs Inter lacks.
+    fonts.font_data.insert(
+        "inter".to_owned(),
+        egui::FontData::from_static(include_bytes!("../assets/Inter-Regular.ttf")),
+    );
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, "inter".to_owned());
     if let Ok(bytes) = std::fs::read("C:\\Windows\\Fonts\\consola.ttf") {
         fonts
             .font_data
