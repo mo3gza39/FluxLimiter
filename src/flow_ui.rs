@@ -334,24 +334,6 @@ impl FluxApp {
         gp
     }
 
-    /// Dashboard strip: the same river, 96 px tall, top 5
-    /// lanes, no labels. Clicking it opens the Flow page.
-    pub(super) fn flow_strip(&mut self, ui: &mut egui::Ui) {
-        let engine_snap = self
-            .engine_view
-            .lock()
-            .map(|v| v.clone())
-            .unwrap_or_default();
-        let w = ui.available_width().max(200.0);
-        let resp = self.render_river_canvas(ui, Vec2::new(w, 96.0), 5, false, &engine_snap);
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if resp.clicked() {
-            self.page = Page::Flow;
-        }
-    }
-
     pub(super) fn flow_page(&mut self, ui: &mut egui::Ui) {
         let p = pal();
         let engine_snap = self
