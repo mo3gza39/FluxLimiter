@@ -338,49 +338,49 @@ struct Palette {
 /// otherwise reserved for data (down = cyan, up = violet, warning =
 /// amber, danger = red, connected = green).
 const DARK_PALETTE: Palette = Palette {
-    bg: Color32::from_rgb(10, 13, 20),
-    sidebar: Color32::from_rgb(13, 17, 25),
-    card: Color32::from_rgb(17, 21, 31),
-    card_inner: Color32::from_rgb(22, 27, 40),
-    tile: Color32::from_rgb(17, 21, 31),
-    border: Color32::from_rgb(31, 38, 54),
-    bar_track: Color32::from_rgb(26, 32, 48),
-    tile_green: (Color32::from_rgb(11, 42, 51), Color32::from_rgb(15, 59, 71)),
-    tile_blue: (Color32::from_rgb(28, 24, 56), Color32::from_rgb(42, 34, 82)),
-    tile_purple: (Color32::from_rgb(20, 27, 43), Color32::from_rgb(31, 42, 64)),
-    row_line: Color32::from_rgb(26, 32, 48),
-    muted: Color32::from_rgb(138, 147, 166),
-    text: Color32::from_rgb(230, 234, 242),
-    amber_bg: Color32::from_rgb(42, 33, 18),
-    dd_fill: Color32::from_rgb(26, 32, 48),
-    dd_hover: Color32::from_rgb(33, 42, 61),
-    dd_stroke: Color32::from_rgb(38, 47, 68),
-    nav_sel: Color32::from_rgb(16, 40, 51),
-    nav_hov: Color32::from_rgb(19, 26, 39),
-    nav_text: Color32::from_rgb(138, 147, 166),
+    bg: Color32::from_rgb(14, 15, 18),
+    sidebar: Color32::from_rgb(19, 20, 24),
+    card: Color32::from_rgb(26, 28, 33),
+    card_inner: Color32::from_rgb(32, 35, 41),
+    tile: Color32::from_rgb(38, 42, 49),
+    border: Color32::from_rgb(44, 48, 56),
+    bar_track: Color32::from_rgb(42, 46, 54),
+    tile_green: (Color32::from_rgb(27, 58, 47), Color32::from_rgb(35, 80, 63)),
+    tile_blue: (Color32::from_rgb(23, 54, 70), Color32::from_rgb(30, 74, 96)),
+    tile_purple: (Color32::from_rgb(46, 42, 82), Color32::from_rgb(59, 53, 112)),
+    row_line: Color32::from_rgb(35, 38, 45),
+    muted: Color32::from_rgb(154, 160, 172),
+    text: Color32::from_rgb(241, 242, 244),
+    amber_bg: Color32::from_rgb(46, 36, 18),
+    dd_fill: Color32::from_rgb(20, 22, 26),
+    dd_hover: Color32::from_rgb(42, 46, 54),
+    dd_stroke: Color32::from_rgb(58, 63, 73),
+    nav_sel: Color32::from_rgb(41, 45, 53),
+    nav_hov: Color32::from_rgb(30, 33, 39),
+    nav_text: Color32::from_rgb(154, 160, 172),
 };
 
 const LIGHT_PALETTE: Palette = Palette {
-    bg: Color32::from_rgb(244, 246, 250),
-    sidebar: Color32::from_rgb(255, 255, 255),
+    bg: Color32::from_rgb(241, 241, 239),
+    sidebar: Color32::from_rgb(235, 235, 232),
     card: Color32::from_rgb(255, 255, 255),
-    card_inner: Color32::from_rgb(241, 244, 249),
-    tile: Color32::from_rgb(246, 248, 251),
-    border: Color32::from_rgb(227, 232, 240),
-    bar_track: Color32::from_rgb(230, 234, 241),
-    tile_green: (Color32::from_rgb(214, 242, 247), Color32::from_rgb(165, 225, 236)),
-    tile_blue: (Color32::from_rgb(231, 224, 251), Color32::from_rgb(205, 191, 245)),
-    tile_purple: (Color32::from_rgb(232, 237, 245), Color32::from_rgb(203, 213, 229)),
-    row_line: Color32::from_rgb(235, 239, 245),
-    muted: Color32::from_rgb(91, 101, 119),
-    text: Color32::from_rgb(18, 24, 38),
-    amber_bg: Color32::from_rgb(254, 243, 199),
+    card_inner: Color32::from_rgb(246, 246, 244),
+    tile: Color32::from_rgb(237, 237, 234),
+    border: Color32::from_rgb(225, 225, 221),
+    bar_track: Color32::from_rgb(228, 228, 224),
+    tile_green: (Color32::from_rgb(221, 243, 230), Color32::from_rgb(198, 233, 213)),
+    tile_blue: (Color32::from_rgb(218, 238, 247), Color32::from_rgb(192, 225, 240)),
+    tile_purple: (Color32::from_rgb(232, 226, 251), Color32::from_rgb(215, 206, 247)),
+    row_line: Color32::from_rgb(236, 236, 233),
+    muted: Color32::from_rgb(92, 96, 104),
+    text: Color32::from_rgb(22, 24, 29),
+    amber_bg: Color32::from_rgb(251, 240, 213),
     dd_fill: Color32::from_rgb(255, 255, 255),
-    dd_hover: Color32::from_rgb(238, 242, 247),
-    dd_stroke: Color32::from_rgb(213, 220, 232),
-    nav_sel: Color32::from_rgb(217, 243, 248),
-    nav_hov: Color32::from_rgb(238, 242, 247),
-    nav_text: Color32::from_rgb(91, 101, 119),
+    dd_hover: Color32::from_rgb(240, 240, 237),
+    dd_stroke: Color32::from_rgb(207, 207, 202),
+    nav_sel: Color32::from_rgb(255, 255, 255),
+    nav_hov: Color32::from_rgb(226, 226, 222),
+    nav_text: Color32::from_rgb(92, 96, 104),
 };
 
 static LIGHT_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -424,9 +424,9 @@ fn cap_stroke() -> Color32 {
     // Icon palette (2026-11-26): the line follows the
     // palette border #1E3573.
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(213, 220, 232)
+        Color32::from_rgb(225, 225, 221)
     } else {
-        Color32::from_rgb(38, 47, 68)
+        Color32::from_rgb(44, 48, 56)
     }
 }
 
@@ -453,9 +453,9 @@ fn cap_hover_row() -> Color32 {
 fn cap_stroke_row() -> Color32 {
     // Same line as cap_stroke: the palette border colour.
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(213, 220, 232)
+        Color32::from_rgb(225, 225, 221)
     } else {
-        Color32::from_rgb(38, 47, 68)
+        Color32::from_rgb(44, 48, 56)
     }
 }
 
@@ -496,9 +496,9 @@ fn green_text() -> Color32 {
 /// near-white surfaces.
 fn down_col() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(14, 116, 144)
+        Color32::from_rgb(11, 108, 143)
     } else {
-        CYAN
+        Color32::from_rgb(56, 204, 242)
     }
 }
 
@@ -507,9 +507,9 @@ fn down_col() -> Color32 {
 /// uses a deepened violet step for readability.
 fn up_text() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(109, 40, 217)
+        Color32::from_rgb(106, 69, 209)
     } else {
-        PURPLE
+        Color32::from_rgb(177, 151, 252)
     }
 }
 
@@ -1115,13 +1115,13 @@ fn query_net_info() -> Option<(String, bool)> {
 /// betray the square mesh.
 fn paint_bg_gradient(p: &egui::Painter, rect: egui::Rect) {
     // Window background (restyle): a very gentle neutral fall
-    // from the page colour (#0A0D14) at the top to a slightly
+    // from the page colour (#0E0F12) at the top to a slightly
     // darker step at the bottom, so cards sit on a neutral
     // ground instead of navy.
     let stops = [
-        Color32::from_rgb(10, 13, 20),
-        Color32::from_rgb(8, 11, 17),
-        Color32::from_rgb(6, 8, 13),
+        Color32::from_rgb(14, 15, 18),
+        Color32::from_rgb(12, 13, 16),
+        Color32::from_rgb(9, 10, 13),
     ];
     let lerp = |a: u8, b: u8, u: f32| -> u8 { (a as f32 + (b as f32 - a as f32) * u).round() as u8 };
     let cols = 28usize;
@@ -6506,12 +6506,12 @@ impl eframe::App for FluxApp {
                 let painter = ui.painter();
                 // The active nav item is a flat nav_sel pill
                 // (restyle); its icon paints in the data cyan
-                // and its label and badges in the text colour.
+                // its label too, and the badges in the text colour.
                 painter.rect_filled(pill, 9.0, pal().nav_sel);
                 for (i, (page, name)) in nav_items.iter().enumerate() {
                     let rect = nav_rects[i];
                     let selected = self.page == *page;
-                    let fg = if selected { pal().text } else { pal().nav_text };
+                    let fg = if selected { down_col() } else { pal().nav_text };
                     let icon_rect = egui::Rect::from_min_size(
                         egui::pos2(rect.min.x + 12.0, rect.center().y - 8.0),
                         Vec2::splat(16.0),
