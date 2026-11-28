@@ -16,8 +16,14 @@
 //!   never invented numbers.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use sysinfo::Networks;
+
+/// How often the adapter list itself is re-read (new adapters:
+/// VPN, Wi-Fi reconnect, Hyper-V...). `Networks::refresh()` only
+/// updates adapters it already knows, so without this a VPN
+/// connected after startup was never counted in the card.
+const LIST_REFRESH_EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Default)]
 pub struct AppTraffic {
@@ -60,6 +66,14 @@ pub struct Snapshot {
 
 pub struct NetworkMonitor {
     networks: Networks,
+    /// Per-adapter (received, transmitted) counters at the
+    /// previous poll. Deltas are taken per adapter, so an
+    /// adapter that appears mid-session starts from its own
+    /// current counters (delta 0) instead of dumping its whole
+    /// history into one poll, and one that disappears simply
+    /// stops contributing.
+    prev_if: HashMap<String, (u64, u64)>,
+    last_list_refresh: Instant,
     /// Today's per-app totals as loaded from the persistent
     /// store at startup (keyed like `prev_path_totals`, the
     /// System row under ""). Displayed totals are seed +
@@ -67,8 +81,6 @@ pub struct NetworkMonitor {
     /// accumulating only the session's deltas, so nothing is
     /// ever counted twice.
     seed: HashMap<String, (u64, u64)>,
-    last_recv: u64,
-    last_sent: u64,
     last_time: Instant,
     pub down_history: Vec<f64>,
     pub up_history: Vec<f64>,
@@ -165,12 +177,12 @@ impl NetworkMonitor {
 
     pub fn new() -> Self {
         let networks = Networks::new_with_refreshed_list();
-        let (r, s) = totals(&networks);
+        let prev_if = interface_counters(&networks);
         Self {
             networks,
+            prev_if,
+            last_list_refresh: Instant::now(),
             seed: HashMap::new(),
-            last_recv: r,
-            last_sent: s,
             last_time: Instant::now(),
             down_history: Vec::new(),
             up_history: Vec::new(),
@@ -187,13 +199,16 @@ impl NetworkMonitor {
     }
 
     pub fn poll(&mut self) -> Snapshot {
-        self.networks.refresh();
-        let (recv, sent) = totals(&self.networks);
+        if self.last_list_refresh.elapsed() >= LIST_REFRESH_EVERY {
+            self.networks.refresh_list();
+            self.last_list_refresh = Instant::now();
+        } else {
+            self.networks.refresh();
+        }
+        let now_if = interface_counters(&self.networks);
         let dt = self.last_time.elapsed().as_secs_f64().max(0.001);
-        let d_recv = recv.saturating_sub(self.last_recv);
-        let d_sent = sent.saturating_sub(self.last_sent);
-        self.last_recv = recv;
-        self.last_sent = sent;
+        let (d_recv, d_sent) = interface_deltas(&self.prev_if, &now_if);
+        self.prev_if = now_if;
         self.last_time = Instant::now();
 
         // Midnight rollover: the seed holds the OLD day's
@@ -444,10 +459,54 @@ impl NetworkMonitor {
     }
 }
 
-fn totals(networks: &Networks) -> (u64, u64) {
+fn interface_counters(networks: &Networks) -> HashMap<String, (u64, u64)> {
     networks
-        .values()
-        .fold((0u64, 0u64), |(r, s), n| (r + n.total_received(), s + n.total_transmitted()))
+        .iter()
+        .map(|(name, n)| (name.clone(), (n.total_received(), n.total_transmitted())))
+        .collect()
+}
+
+/// Sum of per-adapter counter growth between two polls. An
+/// adapter absent from `prev` (just appeared) contributes 0 this
+/// poll; a counter that went down (adapter reset) saturates to 0.
+fn interface_deltas(
+    prev: &HashMap<String, (u64, u64)>,
+    now: &HashMap<String, (u64, u64)>,
+) -> (u64, u64) {
+    now.iter().fold((0, 0), |(dr, ds), (name, &(r, s))| match prev.get(name) {
+        Some(&(pr, ps)) => (dr + r.saturating_sub(pr), ds + s.saturating_sub(ps)),
+        None => (dr, ds),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(v: &[(&str, u64, u64)]) -> HashMap<String, (u64, u64)> {
+        v.iter().map(|(n, r, s)| (n.to_string(), (*r, *s))).collect()
+    }
+
+    #[test]
+    fn new_adapter_does_not_dump_its_history() {
+        let prev = m(&[("eth0", 100, 10)]);
+        let now = m(&[("eth0", 150, 12), ("vpn", 9_000_000, 5_000_000)]);
+        assert_eq!(interface_deltas(&prev, &now), (50, 2));
+    }
+
+    #[test]
+    fn counter_reset_saturates_and_removed_adapter_ignored() {
+        let prev = m(&[("eth0", 100, 10), ("vpn", 500, 500)]);
+        let now = m(&[("eth0", 40, 30)]);
+        assert_eq!(interface_deltas(&prev, &now), (0, 20));
+    }
+
+    #[test]
+    fn all_adapters_are_summed() {
+        let prev = m(&[("a", 10, 1), ("b", 20, 2)]);
+        let now = m(&[("a", 15, 4), ("b", 30, 2)]);
+        assert_eq!(interface_deltas(&prev, &now), (15, 3));
+    }
 }
 
 /// Processes with active network connections.
