@@ -1151,7 +1151,7 @@ dependencies = [
 
 [[package]]
 name = "fluxlimiter"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "eframe",
  "egui_plot",

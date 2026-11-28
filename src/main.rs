@@ -2232,13 +2232,28 @@ impl FluxApp {
             let tex = self.app_icon(ui.ctx(), &app.exe_path);
             ui.horizontal(|ui| {
                 Self::icon_slot(ui, &tex);
-                // Left-aligned in a fixed 128 px slot (add_sized
-                // centred the text, so names sat ragged beside
-                // their icons).
+                // Fixed columns, mirroring the Dashboard's
+                // Top Applications rows (v1.0.1): the name
+                // slot and the value column are reserved
+                // first and the bar takes what is left, so
+                // every row's bar starts and ends on the
+                // same vertical lines and the values form
+                // one column — the old layout let the bar
+                // zone and the value wander with each
+                // name's length. The slot is wider than the
+                // old 128: Inter runs wide, and a name like
+                // "nectarlink-desktop.exe" overflowed 128
+                // and spilled over the bar.
                 let name_slot = ui.allocate_ui_with_layout(
-                    Vec2::new(128.0, 18.0),
+                    Vec2::new(176.0, 18.0),
                     egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| ui.add(egui::Label::new(&app.name).sense(egui::Sense::click())),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(&app.name)
+                                .truncate(true)
+                                .sense(egui::Sense::click()),
+                        )
+                    },
                 );
                 name_resp = Some(
                     name_slot
@@ -2249,13 +2264,23 @@ impl FluxApp {
                         format_bytes(*up)
                     )),
                 );
-                let w = 150.0 * total as f32 / peak as f32;
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(160.0, 9.0), egui::Sense::hover());
+                let bar_w = (ui.available_width() - 12.0 - 86.0).max(40.0).min(220.0);
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 9.0), egui::Sense::hover());
                 ui.painter().rect_filled(rect, 4.0, pal().card_inner);
                 let mut fill = rect;
-                fill.max.x = rect.min.x + w.max(6.0);
+                // The fill scales to the bar's own width
+                // (the old code scaled to 150 inside a
+                // fixed 160 slot, so even the top entry
+                // never reached the end of its track).
+                fill.max.x = rect.min.x + (bar_w * total as f32 / peak as f32).max(6.0);
                 ui.painter().rect_filled(fill, 4.0, down_col());
-                ui.label(RichText::new(format_bytes(total)).color(pal().muted).size(12.0));
+                ui.allocate_ui_with_layout(
+                    Vec2::new(86.0, 18.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        ui.label(RichText::new(format_bytes(total)).color(pal().muted).size(12.0));
+                    },
+                );
             });
             if let Some(resp) = &name_resp {
                 app_context_menu(resp, &app, &mut self.rules, &self.fw_result, &self.fw_states, &mut self.quick_limit);
