@@ -1786,6 +1786,24 @@ impl FluxApp {
     }
 
     /// Small muted card label, the design's section voice.
+    /// The line under a limit / block: what will actually
+    /// happen to it right now. `true` = warning styling
+    /// (the engine could not start, so nothing is enforced).
+    fn limit_notice(&self, has_limit: bool) -> (&'static str, bool) {
+        let engine_err = self
+            .engine_view
+            .lock()
+            .map(|v| v.error.is_some() && !v.running)
+            .unwrap_or(false);
+        if has_limit && engine_err {
+            ("Limit saved, but not enforced: run FluxLimiter as administrator.", true)
+        } else if has_limit {
+            ("Limits are enforced by the engine while FluxLimiter runs as administrator.", false)
+        } else {
+            ("Blocked by a Windows Firewall rule.", false)
+        }
+    }
+
     fn card_label(ui: &mut egui::Ui, text: &str, color: Color32) {
         ui.label(RichText::new(text.to_uppercase()).color(color).size(11.0).strong());
     }
@@ -4112,20 +4130,19 @@ impl FluxApp {
                     || rule.blocked
                 {
                     ui.add_space(10.0);
+                    let (note, note_warn) = self.limit_notice(rule.limit_down_kbps.is_some() || rule.limit_up_kbps.is_some());
                     egui::Frame::none()
-                        .fill(warn_bg())
-                        .stroke(Stroke::new(1.0_f32, warn_line()))
+                        .fill(if note_warn { warn_bg() } else { pal().card_inner })
+                        .stroke(Stroke::new(1.0_f32, if note_warn { warn_line() } else { pal().border }))
                         .rounding(9.0)
                         .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                         .show(ui, |ui| {
                             ui.set_width((inner_w - 20.0).max(140.0));
                             ui.vertical_centered(|ui| {
                                 ui.label(
-                                    RichText::new(
-                                        "Saved rule \u{2014} saved only, not enforced yet.",
-                                    )
+                                    RichText::new(note)
                                     .size(12.0)
-                                    .color(warn_text()),
+                                    .color(if note_warn { warn_text() } else { pal().muted }),
                                 );
                             });
                         });
@@ -5529,16 +5546,17 @@ impl FluxApp {
                     ui.add_space(8.0);
 
                     // Saved-only notice banner
+                    let (note, note_warn) = self.limit_notice(true);
                     egui::Frame::none()
-                        .fill(warn_bg())
-                        .stroke(Stroke::new(1.0_f32, warn_line()))
+                        .fill(if note_warn { warn_bg() } else { pal().card_inner })
+                        .stroke(Stroke::new(1.0_f32, if note_warn { warn_line() } else { pal().border }))
                         .rounding(6.0)
                         .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
-                                RichText::new("Limits are saved only \u{2014} not enforced yet.")
-                                    .color(warn_text())
+                                RichText::new(note)
+                                    .color(if note_warn { warn_text() } else { pal().muted })
                                     .size(12.0),
                             );
                         });
