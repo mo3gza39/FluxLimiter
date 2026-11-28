@@ -75,7 +75,7 @@ pub struct NetworkMonitor {
     prev_if: HashMap<String, (u64, u64)>,
     last_list_refresh: Instant,
     /// Today's per-app totals as loaded from the persistent
-    /// store at startup (keyed like `prev_path_totals`, the
+    /// store at startup (keyed like `path_totals`, the
     /// System row under ""). Displayed totals are seed +
     /// this session's engine totals; the store itself keeps
     /// accumulating only the session's deltas, so nothing is
@@ -109,7 +109,14 @@ pub struct NetworkMonitor {
     day_baseline: HashMap<String, (u64, u64)>,
     /// lowercased exe path -> cumulative (down, up) at the
     /// previous poll, for per-app rate computation.
-    prev_path_totals: HashMap<String, (u64, u64)>,
+    ///
+    /// Session totals per path, accumulated from per-PID
+    /// deltas (monotonic: a path's total never goes down, no
+    /// matter how its PIDs' attribution changes between polls).
+    path_totals: HashMap<String, (u64, u64)>,
+    /// pid -> offset-adjusted engine cumulative at the previous
+    /// poll; deltas are taken PER PID, never per path.
+    pid_prev: HashMap<u32, (u64, u64)>,
     /// Every application seen this session, in first-seen
     /// order. An app that used the network stays listed after
     /// it disconnects or exits (connections and rates fall to
@@ -192,7 +199,8 @@ impl NetworkMonitor {
             pid_offsets: HashMap::new(),
             current_day: crate::stats::today_string(),
             day_baseline: HashMap::new(),
-            prev_path_totals: HashMap::new(),
+            path_totals: HashMap::new(),
+            pid_prev: HashMap::new(),
             seen_apps: Vec::new(),
             seen_index: HashMap::new(),
         }
@@ -220,7 +228,7 @@ impl NetworkMonitor {
         let today = crate::stats::today_string();
         if today != self.current_day {
             self.current_day = today;
-            self.day_baseline = self.prev_path_totals.clone();
+            self.day_baseline = self.path_totals.clone();
             self.seed.clear();
             for row in &mut self.seen_apps {
                 row.down_bytes = 0;
@@ -283,10 +291,10 @@ impl NetworkMonitor {
             }
             return;
         }
-        // Aggregate per exe path (lowercased key). PIDs 0/4
-        // and unresolvable PIDs land on the empty path, which
-        // is the System row's key.
-        let mut per_path: HashMap<String, (u64, u64)> = HashMap::new();
+        // Resolve each PID to its exe path (lowercased key; PIDs
+        // 0/4 and unresolvable PIDs land on the empty path, the
+        // System row's key) and collect offset-adjusted samples.
+        let mut samples: Vec<(u32, String, u64, u64)> = Vec::new();
         for (pid, (down, up)) in etw.totals() {
             let path = if pid <= 4 {
                 String::new()
@@ -314,10 +322,7 @@ impl NetworkMonitor {
                     let p = crate::win_tables::pid_path(pid);
                     if p.is_empty() {
                         // Never cache a failure: the process
-                        // may only be briefly unqueryable,
-                        // and a cached "" would merge its
-                        // bytes into System for the whole
-                        // session.
+                        // may only be briefly unqueryable.
                         self.pid_paths.remove(&pid);
                     } else {
                         self.pid_paths.insert(pid, (p.clone(), created));
@@ -326,10 +331,15 @@ impl NetworkMonitor {
                 }
             };
             let (od, ou) = self.pid_offsets.get(&pid).copied().unwrap_or((0, 0));
-            let entry = per_path.entry(path.to_ascii_lowercase()).or_insert((0, 0));
-            entry.0 += down.saturating_sub(od);
-            entry.1 += up.saturating_sub(ou);
+            samples.push((
+                pid,
+                path.to_ascii_lowercase(),
+                down.saturating_sub(od),
+                up.saturating_sub(ou),
+            ));
         }
+        let deltas = apply_pid_deltas(&mut self.pid_prev, &mut self.path_totals, &samples);
+
         for app in &mut snap.apps {
             let key = app.exe_path.to_ascii_lowercase();
             // A path-less row that is not the System row has
@@ -340,32 +350,26 @@ impl NetworkMonitor {
                 continue;
             }
             // Displayed totals are the whole day's: the
-            // stored seed plus this session's engine total
-            // since the day baseline (or the seed alone for
-            // an app that has a stored total but no traffic
-            // yet this session).
+            // stored seed plus this session's total since the
+            // day baseline (or the seed alone for an app that
+            // has a stored total but no traffic yet this
+            // session).
             let (sd, su) = self.seed.get(&key).copied().unwrap_or((0, 0));
             let (bd, bu) = self.day_baseline.get(&key).copied().unwrap_or((0, 0));
-            if let Some(&(down, up)) = per_path.get(&key) {
+            if let Some(&(down, up)) = self.path_totals.get(&key) {
                 app.down_bytes = sd + down.saturating_sub(bd);
                 app.up_bytes = su + up.saturating_sub(bu);
-                if let Some(&(prev_down, prev_up)) = self.prev_path_totals.get(&key) {
-                    app.down_rate = (down.saturating_sub(prev_down) as f64 / dt).max(0.0);
-                    app.up_rate = (up.saturating_sub(prev_up) as f64 / dt).max(0.0);
-                }
+                let (dd, du) = deltas.get(&key).copied().unwrap_or((0, 0));
+                app.down_rate = dd as f64 / dt;
+                app.up_rate = du as f64 / dt;
             } else if sd > 0 || su > 0 {
                 app.down_bytes = sd;
                 app.up_bytes = su;
             }
         }
         // Session rows for apps with no connections at this
-        // poll (between connections, or already exited) are
-        // not in `snap.apps`, so the loop above never reaches
-        // them — refresh their stored totals from the same
-        // per-path figures, or an app's final bytes would
-        // never render in the table even though the engine
-        // measured them (they do reach the persistent store
-        // via `app_deltas` below either way).
+        // poll are not in `snap.apps`; refresh their totals
+        // from the same per-path figures.
         for row in &mut self.seen_apps {
             let key = if row.exe_path.is_empty() {
                 if row.name != "System" {
@@ -375,41 +379,22 @@ impl NetworkMonitor {
             } else {
                 row.exe_path.to_ascii_lowercase()
             };
-            if let Some(&(down, up)) = per_path.get(&key) {
+            if let Some(&(down, up)) = self.path_totals.get(&key) {
                 let (sd, su) = self.seed.get(&key).copied().unwrap_or((0, 0));
                 let (bd, bu) = self.day_baseline.get(&key).copied().unwrap_or((0, 0));
                 row.down_bytes = sd + down.saturating_sub(bd);
                 row.up_bytes = su + up.saturating_sub(bu);
             }
         }
-        // The deltas this poll adds, for the persistent
-        // per-app store. A path with no previous total is
-        // counted from zero, so its first delta carries
-        // everything the engine has seen from it; a total
-        // that went DOWN (engine restarted) saturates to 0
-        // and counting resumes from the new baseline.
-        snap.app_deltas = per_path
-            .iter()
-            .filter_map(|(path, &(down, up))| {
-                let (pd, pu) = self
-                    .prev_path_totals
-                    .get(path)
-                    .copied()
-                    .unwrap_or((0, 0));
-                let (dd, du) = (down.saturating_sub(pd), up.saturating_sub(pu));
-                if dd == 0 && du == 0 {
-                    None
-                } else {
-                    let key = if path.is_empty() {
-                        "System".to_string()
-                    } else {
-                        path.clone()
-                    };
-                    Some((key, dd, du))
-                }
+        // This poll's deltas for the persistent per-app store.
+        snap.app_deltas = deltas
+            .into_iter()
+            .filter(|(_, (dd, du))| *dd != 0 || *du != 0)
+            .map(|(path, (dd, du))| {
+                let key = if path.is_empty() { "System".to_string() } else { path };
+                (key, dd, du)
             })
             .collect();
-        self.prev_path_totals = per_path;
     }
 
     /// Fold this poll's applications into the session list:
@@ -459,6 +444,38 @@ impl NetworkMonitor {
     }
 }
 
+/// Fold one poll's per-PID cumulative samples into per-path
+/// session totals and return this poll's per-path deltas.
+///
+/// Deltas are taken per PID (whose engine cumulative only ever
+/// grows) and only then attributed to the path the PID resolves
+/// to NOW. Taking them per path instead re-counted a PID's whole
+/// cumulative every time its attribution flipped (resolution
+/// failing once -> System, resolving again -> its exe), which
+/// inflated per-app totals far past the adapter's (8.7 GB of apps
+/// against a 3.3 GB card on 2026-11-27). A PID's first sample
+/// counts from zero (the engine's whole total for it is today's
+/// traffic in this session).
+fn apply_pid_deltas(
+    pid_prev: &mut HashMap<u32, (u64, u64)>,
+    path_totals: &mut HashMap<String, (u64, u64)>,
+    samples: &[(u32, String, u64, u64)],
+) -> HashMap<String, (u64, u64)> {
+    let mut deltas: HashMap<String, (u64, u64)> = HashMap::new();
+    for (pid, path, down, up) in samples {
+        let (pd, pu) = pid_prev.get(pid).copied().unwrap_or((0, 0));
+        let (dd, du) = (down.saturating_sub(pd), up.saturating_sub(pu));
+        pid_prev.insert(*pid, (*down, *up));
+        let t = path_totals.entry(path.clone()).or_insert((0, 0));
+        t.0 += dd;
+        t.1 += du;
+        let d = deltas.entry(path.clone()).or_insert((0, 0));
+        d.0 += dd;
+        d.1 += du;
+    }
+    deltas
+}
+
 fn interface_counters(networks: &Networks) -> HashMap<String, (u64, u64)> {
     networks
         .iter()
@@ -499,6 +516,42 @@ mod tests {
         let prev = m(&[("eth0", 100, 10), ("vpn", 500, 500)]);
         let now = m(&[("eth0", 40, 30)]);
         assert_eq!(interface_deltas(&prev, &now), (0, 20));
+    }
+
+    #[test]
+    fn attribution_flip_does_not_recount_a_pids_bytes() {
+        let mut prev = HashMap::new();
+        let mut totals = HashMap::new();
+        let pid = 100u32;
+        // Poll 1: resolved to the exe, 1000 bytes so far.
+        let d1 = apply_pid_deltas(&mut prev, &mut totals, &[(pid, "setup.exe".into(), 1000, 0)]);
+        assert_eq!(d1["setup.exe"].0, 1000);
+        // Poll 2: resolution failed -> System, 1500 so far.
+        let d2 = apply_pid_deltas(&mut prev, &mut totals, &[(pid, "".into(), 1500, 0)]);
+        assert_eq!(d2[""].0, 500);
+        // Poll 3: resolved again, 1600 so far.
+        let d3 = apply_pid_deltas(&mut prev, &mut totals, &[(pid, "setup.exe".into(), 1600, 0)]);
+        assert_eq!(d3["setup.exe"].0, 100);
+        let sum: u64 = totals.values().map(|t| t.0).sum();
+        assert_eq!(sum, 1600, "bytes must be counted exactly once");
+    }
+
+    #[test]
+    fn pids_sharing_a_path_are_summed_and_pid_start_counts_from_zero() {
+        let mut prev = HashMap::new();
+        let mut totals = HashMap::new();
+        let d = apply_pid_deltas(
+            &mut prev,
+            &mut totals,
+            &[(1, "a.exe".into(), 10, 1), (2, "a.exe".into(), 5, 2)],
+        );
+        assert_eq!(d["a.exe"], (15, 3));
+        let d = apply_pid_deltas(
+            &mut prev,
+            &mut totals,
+            &[(1, "a.exe".into(), 12, 1), (2, "a.exe".into(), 5, 2)],
+        );
+        assert_eq!(d["a.exe"], (2, 0));
     }
 
     #[test]
