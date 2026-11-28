@@ -2250,7 +2250,7 @@ impl FluxApp {
                     |ui| {
                         ui.add(
                             egui::Label::new(&app.name)
-                                .truncate(true)
+                                .truncate()
                                 .sense(egui::Sense::click()),
                         )
                     },
