@@ -89,6 +89,56 @@ enum SortCol {
 /// clicked; the arrow marks the active sort column and its
 /// direction.
 
+/// The SONNET icon set (2026-11-28) as 32x32 white-on-alpha
+/// masks packed in `assets/ui_icons.b85` (20 icons in this
+/// order: 8 sidebar outlines, the same 8 filled "active"
+/// variants, then download, upload, block, shield). They are
+/// tinted at paint time, so one texture serves every colour
+/// state. If the asset ever fails to decode, the callers fall
+/// back to the previous hand-painted glyphs.
+const UI_ICON_PX: usize = 32;
+const UI_ICON_COUNT: usize = 20;
+const UI_ICON_ACTIVE_BASE: usize = 8;
+const UI_ICON_DOWNLOAD: usize = 16;
+const UI_ICON_UPLOAD: usize = 17;
+const UI_ICON_BLOCK: usize = 18;
+const UI_ICON_SHIELD: usize = 19;
+
+fn ui_icon_textures(ctx: &egui::Context) -> Option<&'static Vec<egui::TextureHandle>> {
+    static TEX: std::sync::OnceLock<Option<Vec<egui::TextureHandle>>> = std::sync::OnceLock::new();
+    TEX.get_or_init(|| {
+        let raw = b85_decode(include_str!("../assets/ui_icons.b85"));
+        let n = UI_ICON_PX * UI_ICON_PX * 4;
+        if raw.len() != n * UI_ICON_COUNT {
+            return None;
+        }
+        let mut v = Vec::with_capacity(UI_ICON_COUNT);
+        for i in 0..UI_ICON_COUNT {
+            let img = egui::ColorImage::from_rgba_unmultiplied(
+                [UI_ICON_PX, UI_ICON_PX],
+                &raw[i * n..(i + 1) * n],
+            );
+            v.push(ctx.load_texture(format!("ui-icon-{i}"), img, egui::TextureOptions::LINEAR));
+        }
+        Some(v)
+    })
+    .as_ref()
+}
+
+/// Paint icon `idx` of the set, centred in `rect`, tinted
+/// `tint`. Returns false when the set is unavailable so the
+/// caller can paint its fallback glyph.
+fn paint_ui_icon(p: &egui::Painter, idx: usize, rect: egui::Rect, tint: Color32) -> bool {
+    match ui_icon_textures(p.ctx()) {
+        Some(texs) if idx < texs.len() => {
+            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            p.image(texs[idx].id(), rect, uv, tint);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// The sidebar's main pages.
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -151,6 +201,17 @@ impl Page {
 /// idle, cyan when selected). `scale` grows the icon around its
 /// center for the navigation "pop" animation (1.0 at rest).
 fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: Color32, scale: f32) {
+    {
+        // Sidebar icons from the SONNET set: the filled variant
+        // for the selected page, the outline otherwise. The
+        // 24-unit art has ~3 units of padding, so the box is a
+        // little larger than the 16 px slot to match its size.
+        let base = if color == down_col() { UI_ICON_ACTIVE_BASE } else { 0 };
+        let r = egui::Rect::from_center_size(rect.center(), Vec2::splat(21.0 * scale));
+        if paint_ui_icon(painter, base + page.index(), r, color) {
+            return;
+        }
+    }
     let s = scale;
     let c = rect.center();
     let (x, y) = (c.x - 8.0 * s, c.y - 8.0 * s);
@@ -1320,6 +1381,10 @@ fn paint_wifi(p: &egui::Painter, c: egui::Pos2, color: Color32) {
 /// instead of the Segoe UI arrow characters: a shaft with
 /// a two-line head, flipped for upload.
 fn paint_arrow(p: &egui::Painter, c: egui::Pos2, color: Color32, down: bool) {
+    let idx = if down { UI_ICON_DOWNLOAD } else { UI_ICON_UPLOAD };
+    if paint_ui_icon(p, idx, egui::Rect::from_center_size(c, Vec2::splat(26.0)), color) {
+        return;
+    }
     let dir = if down { 1.0_f32 } else { -1.0 };
     let top = egui::pos2(c.x, c.y - 8.5 * dir);
     let tip = egui::pos2(c.x, c.y + 8.5 * dir);
@@ -1357,6 +1422,10 @@ fn paint_database(p: &egui::Painter, c: egui::Pos2, color: Color32) {
 
 /// The calendar glyph for the Monthly Usage tile.
 fn paint_calendar(p: &egui::Painter, c: egui::Pos2, color: Color32) {
+    // Monthly Usage glyph from the SONNET set (sidebar index 5).
+    if paint_ui_icon(p, Page::Monthly.index(), egui::Rect::from_center_size(c, Vec2::splat(26.0)), color) {
+        return;
+    }
     let s = Stroke::new(1.9_f32, color);
     let rect = egui::Rect::from_center_size(c + egui::vec2(0.0, 1.0), Vec2::new(18.0, 16.0));
     p.rect_stroke(rect, 3.0, s);
@@ -1422,6 +1491,21 @@ fn fade_right_edge(p: &egui::Painter, zone: egui::Rect, bg: Color32) {
 }
 
 fn paint_shield(p: &egui::Painter, rect: egui::Rect, blocked: bool, hovered: bool) {
+    {
+        // SONNET set: the block glyph while the app is blocked,
+        // the shield otherwise (same colour states as before).
+        let tint = if blocked {
+            danger_text()
+        } else if hovered {
+            pal().text
+        } else {
+            pal().muted
+        };
+        let idx = if blocked { UI_ICON_BLOCK } else { UI_ICON_SHIELD };
+        if paint_ui_icon(p, idx, egui::Rect::from_center_size(rect.center(), Vec2::splat(22.0)), tint) {
+            return;
+        }
+    }
     let c = rect.center();
     // The user's reference shield (sent 2026-11-26,
     // replacing the concept trace): a centre peak on
@@ -2148,11 +2232,17 @@ impl FluxApp {
             let tex = self.app_icon(ui.ctx(), &app.exe_path);
             ui.horizontal(|ui| {
                 Self::icon_slot(ui, &tex);
+                // Left-aligned in a fixed 128 px slot (add_sized
+                // centred the text, so names sat ragged beside
+                // their icons).
+                let name_slot = ui.allocate_ui_with_layout(
+                    Vec2::new(128.0, 18.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| ui.add(egui::Label::new(&app.name).sense(egui::Sense::click())),
+                );
                 name_resp = Some(
-                    ui.add_sized(
-                        [128.0, 18.0],
-                        egui::Label::new(&app.name).sense(egui::Sense::click()),
-                    )
+                    name_slot
+                    .inner
                     .on_hover_text(format!(
                         "Download {} · Upload {}",
                         format_bytes(*down),
