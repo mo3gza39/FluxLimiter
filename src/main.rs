@@ -5947,8 +5947,25 @@ impl FluxApp {
                 [egui::pos2(side.max.x, side.min.y), egui::pos2(side.max.x, side.max.y)],
                 Stroke::new(1.0_f32, pal().border),
             );
+            // Brand row: the app logo and a name bar, as in the sidebar.
+            if let Some(logo) = &self.logo {
+                p.image(
+                    logo.id(),
+                    egui::Rect::from_min_size(egui::pos2(side.min.x + 10.0, side.min.y + 9.0), Vec2::splat(14.0)),
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            p.rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(side.min.x + 29.0, side.min.y + 14.0),
+                    Vec2::new((side.width() - 40.0).max(8.0), 4.0),
+                ),
+                2.0,
+                pal().text,
+            );
             for i in 0..5 {
-                let y = side.min.y + 22.0 + i as f32 * 16.0;
+                let y = side.min.y + 36.0 + i as f32 * 16.0;
                 let len = side.width() * if i == 0 { 0.62 } else { 0.48 };
                 let col = if i == 0 { pal().text } else { pal().muted.gamma_multiply(0.6) };
                 p.rect_filled(
@@ -5958,7 +5975,7 @@ impl FluxApp {
                 );
             }
             p.rect_filled(
-                egui::Rect::from_min_size(egui::pos2(side.min.x + 4.0, side.min.y + 19.0), Vec2::new(2.0, 10.0)),
+                egui::Rect::from_min_size(egui::pos2(side.min.x + 4.0, side.min.y + 33.0), Vec2::new(2.0, 10.0)),
                 1.0,
                 accent(),
             );
@@ -6109,6 +6126,27 @@ impl FluxApp {
         p.rect_stroke(area, 8.0, Stroke::new(1.0_f32, pal().border));
         let bar = egui::Rect::from_min_max(egui::pos2(area.min.x, area.max.y - bar_h), area.max);
         p.rect_filled(bar, egui::Rounding { nw: 0.0, ne: 0.0, sw: 8.0, se: 8.0 }, tb_bg);
+        // The app pinned on the taskbar: its logo with the running
+        // indicator under it.
+        if let Some(logo) = &self.logo {
+            let ic = egui::pos2(bar.min.x + 30.0, bar.center().y - 1.0);
+            p.rect_filled(
+                egui::Rect::from_center_size(ic, Vec2::splat(36.0)),
+                5.0,
+                tb_fg.gamma_multiply(0.08),
+            );
+            p.image(
+                logo.id(),
+                egui::Rect::from_center_size(ic, Vec2::splat(22.0)),
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            p.rect_filled(
+                egui::Rect::from_center_size(egui::pos2(ic.x, bar.max.y - 5.0), Vec2::new(14.0, 3.0)),
+                1.5,
+                accent(),
+            );
+        }
         // Clock.
         let clock_font = egui::FontId::proportional(12.0);
         let clock_x = bar.max.x - 14.0;
