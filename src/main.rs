@@ -959,6 +959,9 @@ struct FluxApp {
     /// The real app icon as a GPU texture for the sidebar logo,
     /// loaded once from the same RGBA bytes as the window icon.
     logo: Option<egui::TextureHandle>,
+    /// The author's signature mark for Settings > About (128x128
+    /// RGBA in base85), loaded on first use.
+    signature: Option<egui::TextureHandle>,
     /// Per-executable icon textures (Explorer's icon for each
     /// app), loaded lazily and cached; `None` = no icon found.
     icon_cache: std::collections::HashMap<String, Option<egui::TextureHandle>>,
@@ -1077,6 +1080,7 @@ impl Default for FluxApp {
             fw_note: None,
             page: Page::Dashboard,
             logo: None,
+            signature: None,
             icon_cache: std::collections::HashMap::new(),
             version_cache: std::collections::HashMap::new(),
             selected_app: None,
@@ -5887,19 +5891,41 @@ impl FluxApp {
 
         // --- About
         Self::settings_heading(ui, "About");
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new(format!("FluxLimiter v{}", env!("CARGO_PKG_VERSION")))
-                .font(semibold(13.5))
-                .color(pal().text),
-        );
-        ui.add_space(2.0);
-        ui.label(
-            RichText::new("A traffic monitor and limiter for Windows, written in Rust. Limits are enforced by the built-in engine (WinDivert) while FluxLimiter runs as administrator; blocking applies a Windows Firewall rule.")
-                .color(pal().muted)
-                .size(12.0),
-        );
-        ui.add_space(8.0);
+        ui.add_space(10.0);
+        if self.signature.is_none() {
+            let rgba = b85_decode(include_str!("../assets/signature_rgba.b85"));
+            if rgba.len() == 128 * 128 * 4 {
+                self.signature = Some(ui.ctx().load_texture(
+                    "fluxlimiter-signature",
+                    egui::ColorImage::from_rgba_unmultiplied([128, 128], &rgba),
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+        }
+        let signature = self.signature.clone();
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            if let Some(sig) = &signature {
+                ui.add(
+                    egui::Image::new((sig.id(), Vec2::splat(56.0)))
+                        .rounding(10.0),
+                );
+            }
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(format!("FluxLimiter v{}", env!("CARGO_PKG_VERSION")))
+                        .font(semibold(13.5))
+                        .color(pal().text),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("A traffic monitor and limiter for Windows, written in Rust. Limits are enforced by the built-in engine (WinDivert) while FluxLimiter runs as administrator; blocking applies a Windows Firewall rule.")
+                        .color(pal().muted)
+                        .size(12.0),
+                );
+            });
+        });
+        ui.add_space(10.0);
         if ui
             .add_sized([150.0, 26.0], egui::Button::new("GitHub repository"))
             .clicked()
