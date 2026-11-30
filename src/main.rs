@@ -98,7 +98,6 @@ enum SortCol {
 /// back to the previous hand-painted glyphs.
 const UI_ICON_PX: usize = 32;
 const UI_ICON_COUNT: usize = 20;
-const UI_ICON_ACTIVE_BASE: usize = 8;
 const UI_ICON_BLOCK: usize = 18;
 const UI_ICON_SHIELD: usize = 19;
 
@@ -193,150 +192,80 @@ impl Page {
     }
 }
 
-/// Hand-drawn navigation icons (16px box), one per page, drawn with
-/// the painter so they render identically everywhere. Monochrome:
-/// every icon is drawn with the caller's `color` only (muted when
-/// idle, cyan when selected). `scale` grows the icon around its
-/// center for the navigation "pop" animation (1.0 at rest).
+/// Sidebar icons: thin monochrome line art on a 24-unit grid (the
+/// approved mockup's set), drawn in the item's text colour. `scale`
+/// drives the small "pop" on the selected item.
 fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: Color32, scale: f32) {
-    {
-        // Sidebar icons from the SONNET set: the filled variant
-        // for the selected page, the outline otherwise. The
-        // 24-unit art has ~3 units of padding, so the box is a
-        // little larger than the 16 px slot to match its size.
-        let base = if color == down_col() { UI_ICON_ACTIVE_BASE } else { 0 };
-        let r = egui::Rect::from_center_size(rect.center(), Vec2::splat(21.0 * scale));
-        if paint_ui_icon(painter, base + page.index(), r, color) {
-            return;
-        }
-    }
-    let s = scale;
     let c = rect.center();
-    let (x, y) = (c.x - 8.0 * s, c.y - 8.0 * s);
-    // One stroke weight for every outlined element.
-    let sw = 1.5 * s;
-    let stroke = Stroke::new(sw, color);
+    let k = 0.72 * scale;
+    let p = |u: f32, v: f32| egui::pos2(c.x + (u - 12.0) * k, c.y + (v - 12.0) * k);
+    let st = Stroke::new(1.4 * scale.max(1.0), color);
+    let line = |a: (f32, f32), b: (f32, f32)| {
+        painter.line_segment([p(a.0, a.1), p(b.0, b.1)], st);
+    };
     match page {
         Page::Dashboard => {
-            // 2x2 grid of rounded squares.
-            for (dx, dy) in [(0.0, 0.0), (9.0, 0.0), (0.0, 9.0), (9.0, 9.0)] {
-                painter.rect_filled(
-                    egui::Rect::from_min_size(egui::pos2(x + dx * s, y + dy * s), Vec2::splat(6.5 * s)),
-                    1.8 * s,
-                    color,
+            for (x, y) in [(3.0, 3.0), (14.0, 3.0), (3.0, 14.0), (14.0, 14.0)] {
+                painter.rect_stroke(
+                    egui::Rect::from_min_max(p(x, y), p(x + 7.0, y + 7.0)),
+                    1.5 * k,
+                    st,
                 );
             }
         }
         Page::Applications => {
-            // Three list rows: rounded-square bullet + line.
-            for i in 0..3 {
-                let cy = y + (2.5 + i as f32 * 5.5) * s;
-                painter.rect_filled(
-                    egui::Rect::from_min_size(egui::pos2(x + 0.2 * s, cy - 1.8 * s), Vec2::splat(3.6 * s)),
-                    1.2 * s,
-                    color,
-                );
-                painter.rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::pos2(x + 6.0 * s, cy - 1.1 * s),
-                        egui::pos2(x + 15.5 * s, cy + 1.1 * s),
-                    ),
-                    1.0 * s,
-                    color,
-                );
+            for y in [6.0, 12.0, 18.0] {
+                line((8.0, y), (21.0, y));
+                painter.circle_filled(p(3.5, y), 1.3 * k, color);
             }
         }
         Page::Flow => {
-            // Two stacked waves, round caps/joints via end dots.
-            for i in 0..2 {
-                let cy = y + (5.0 + i as f32 * 6.0) * s;
-                let mut prev: Option<egui::Pos2> = None;
-                for k in 0..=12 {
-                    let t = k as f32 / 12.0;
-                    let pt = egui::pos2(
-                        x + (0.5 + 15.0 * t) * s,
-                        cy + (t * std::f32::consts::TAU).sin() * 2.0 * s,
-                    );
-                    if let Some(pp) = prev {
-                        painter.line_segment([pp, pt], stroke);
-                    }
-                    painter.circle_filled(pt, sw * 0.5, color);
-                    prev = Some(pt);
-                }
+            for base in [8.0_f32, 16.0] {
+                let pts: Vec<egui::Pos2> = (0..=24)
+                    .map(|i| {
+                        let u = 3.0 + 18.0 * i as f32 / 24.0;
+                        let v = base - 1.6 * ((u - 3.0) / 9.0 * std::f32::consts::TAU).sin();
+                        p(u, v)
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(pts, st));
             }
         }
         Page::Rules => {
-            // Two slider tracks ending at ring knobs.
-            for (i, knob_x) in [(0, 10.5), (1, 5.0)] {
-                let cy = y + (4.5 + i as f32 * 7.0) * s;
-                for (a, b) in [(0.5, knob_x - 2.7), (knob_x + 2.7, 15.5)] {
-                    painter.rect_filled(
-                        egui::Rect::from_min_max(
-                            egui::pos2(x + a * s, cy - 0.75 * s),
-                            egui::pos2(x + b * s, cy + 0.75 * s),
-                        ),
-                        0.75 * s,
-                        color,
-                    );
-                }
-                // Outer radius 2.7, same as before.
-                painter.circle_stroke(egui::pos2(x + knob_x * s, cy), 1.95 * s, stroke);
-            }
-        }
-        Page::Monthly => {
-            // Calendar: outline, header strip, day dots, binder dots.
-            let r = egui::Rect::from_min_max(egui::pos2(x + 1.0 * s, y + 2.0 * s), egui::pos2(x + 15.0 * s, y + 15.0 * s));
-            painter.rect_stroke(r, 2.0 * s, stroke);
-            painter.rect_filled(
-                egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, r.min.y + 4.0 * s)),
-                1.0 * s,
-                color,
-            );
-            for (dx, dy) in [(4.0, 9.5), (8.0, 9.5), (12.0, 9.5), (4.0, 13.0), (8.0, 13.0)] {
-                painter.circle_filled(egui::pos2(x + dx * s, y + dy * s), 1.1 * s, color);
-            }
-            for dx in [3.5, 12.5] {
-                painter.circle_filled(egui::pos2(x + dx * s, y + 1.8 * s), 1.3 * s, color);
-            }
-        }
-        Page::Statistics => {
-            // Three ascending bars.
-            for (i, h) in [5.0_f32, 9.0, 13.5].iter().enumerate() {
-                let bx = x + (1.0 + i as f32 * 5.2) * s;
-                painter.rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::pos2(bx, y + (15.0 - h) * s),
-                        egui::pos2(bx + 3.6 * s, y + 15.0 * s),
-                    ),
-                    1.0 * s,
-                    color,
-                );
-            }
+            line((7.0, 4.0), (7.0, 20.0));
+            line((7.0, 4.0), (4.0, 7.0));
+            line((7.0, 4.0), (10.0, 7.0));
+            line((17.0, 20.0), (17.0, 4.0));
+            line((17.0, 20.0), (14.0, 17.0));
+            line((17.0, 20.0), (20.0, 17.0));
         }
         Page::Profiles => {
-            // Layers: three stacked rounded sheets, offset up-right;
-            // the top sheet is full strength, the lower two are tonal steps.
-            for i in 0..3 {
-                let off = i as f32 * 3.4 * s;
-                let r = egui::Rect::from_min_max(
-                    egui::pos2(x + (1.5 + off) * s, y + (9.5 - off) * s),
-                    egui::pos2(x + (11.5 + off) * s, y + (15.5 - off) * s),
-                );
-                painter.rect_filled(r, 2.0 * s, if i == 2 { color } else { color.gamma_multiply(0.55 + 0.2 * i as f32) });
-            }
+            painter.add(egui::Shape::closed_line(
+                vec![p(12.0, 3.0), p(21.0, 12.0), p(12.0, 21.0), p(3.0, 12.0)],
+                st,
+            ));
+        }
+        Page::Monthly => {
+            painter.rect_stroke(egui::Rect::from_min_max(p(3.0, 5.0), p(21.0, 21.0)), 2.0 * k, st);
+            line((3.0, 10.0), (21.0, 10.0));
+            line((8.0, 3.0), (8.0, 7.0));
+            line((16.0, 3.0), (16.0, 7.0));
+        }
+        Page::Statistics => {
+            line((5.0, 20.0), (5.0, 10.0));
+            line((12.0, 20.0), (12.0, 4.0));
+            line((19.0, 20.0), (19.0, 13.0));
         }
         Page::Settings => {
-            // Gear: eight teeth around a ring hub.
-            for i in 0..8 {
-                let a = i as f32 * std::f32::consts::FRAC_PI_4;
-                painter.circle_filled(
-                    egui::pos2(x + (8.0 + 6.1 * a.cos()) * s, y + (8.0 + 6.1 * a.sin()) * s),
-                    1.7 * s,
-                    color,
-                );
-            }
-            // Outer radius 4.4, same as the old hub disc.
-            painter.circle_stroke(egui::pos2(x + 8.0 * s, y + 8.0 * s), 3.65 * s, stroke);
+            painter.circle_stroke(p(12.0, 12.0), 3.0 * k, st);
+            line((12.0, 2.0), (12.0, 5.0));
+            line((12.0, 19.0), (12.0, 22.0));
+            line((2.0, 12.0), (5.0, 12.0));
+            line((19.0, 12.0), (22.0, 12.0));
+            line((4.9, 4.9), (7.0, 7.0));
+            line((17.0, 17.0), (19.1, 19.1));
+            line((4.9, 19.1), (7.0, 17.0));
+            line((17.0, 7.0), (19.1, 4.9));
         }
     }
 }
@@ -6926,11 +6855,21 @@ impl eframe::App for FluxApp {
                 Page::Dashboard => self.dashboard_body(ui),
                 Page::Applications => self.applications_page(ui),
                 Page::Flow => self.flow_page(ui),
-                Page::Rules => self.rules_page(ui),
-                Page::Profiles => self.profiles_page(ui),
                 Page::Monthly => self.monthly_page(ui),
-                Page::Statistics => self.statistics_page(ui),
-                Page::Settings => self.settings_page(ui),
+                // Pages that grow with their content scroll as a
+                // whole, so nothing below the window edge is lost.
+                Page::Rules | Page::Profiles | Page::Statistics | Page::Settings => {
+                    let page = self.page;
+                    egui::ScrollArea::vertical()
+                        .id_salt(("page-scroll", page.index()))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| match page {
+                            Page::Rules => self.rules_page(ui),
+                            Page::Profiles => self.profiles_page(ui),
+                            Page::Statistics => self.statistics_page(ui),
+                            _ => self.settings_page(ui),
+                        });
+                }
             }
         });
     }
