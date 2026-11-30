@@ -56,6 +56,12 @@ pub struct DockShared {
     pub use_bits: AtomicBool,
     /// The app's light mode; the hover balloon follows it.
     pub light: AtomicBool,
+    /// Strip text style (Settings): size 0 = small, 1 = medium,
+    /// 2 = large; bold and italic flags. No colour options: the
+    /// text stays black/white to match the taskbar theme.
+    pub font_size: AtomicU8,
+    pub font_bold: AtomicBool,
+    pub font_italic: AtomicBool,
     /// Limiter queue pressure for the 6 px dot: 0 = none,
     /// 1 = packets are being held (amber), 2 = packets were
     /// just dropped (pulsing red-amber).
@@ -73,6 +79,9 @@ impl DockShared {
             active: AtomicBool::new(false),
             use_bits: AtomicBool::new(false),
             light: AtomicBool::new(false),
+            font_size: AtomicU8::new(1),
+            font_bold: AtomicBool::new(true),
+            font_italic: AtomicBool::new(false),
             pressure: AtomicU8::new(0),
             action,
         }
@@ -138,6 +147,13 @@ struct DockRt {
     /// GetTickCount64 when the mouse entered; 0 = not hovering.
     hover_since: u64,
     hover_shown: bool,
+    /// Widest text width seen recently and when it was set: the
+    /// dock grows at once but only shrinks after a few quiet
+    /// seconds, so it does not jitter as the digits change.
+    sticky_w: i32,
+    sticky_at: u64,
+    /// Font parameters the sticky width was measured with.
+    sticky_key: i32,
 }
 
 impl DockRt {
@@ -156,6 +172,9 @@ impl DockRt {
             logged_waiting: false,
             hover_since: 0,
             hover_shown: false,
+            sticky_w: 0,
+            sticky_at: 0,
+            sticky_key: 0,
         }
     }
 }
@@ -392,13 +411,29 @@ unsafe fn find_tray() -> Option<HWND> {
         .filter(|h| !h.0.is_null())
 }
 
+/// Strip font parameters for a bar of `bar_h` pixels from the
+/// Settings: (negative pixel height, GDI weight, italic flag).
+/// Size steps are 0.85x / 1x / 1.15x of the base height; the
+/// largest still fits two lines (0.28 * 1.15 * 1.22 * 2 < 0.8).
+fn strip_font_params(bar_h: i32, shared: &DockShared) -> (i32, i32, u32) {
+    let k = match shared.font_size.load(Ordering::Relaxed) {
+        0 => 0.85f32,
+        2 => 1.15,
+        _ => 1.0,
+    };
+    let h = -(((bar_h / 2) as f32 * 0.56 * k) as i32).max(8);
+    let weight = if shared.font_bold.load(Ordering::Relaxed) { 700 } else { 400 };
+    let italic = u32::from(shared.font_italic.load(Ordering::Relaxed));
+    (h, weight, italic)
+}
+
 /// Pixel width of the widest of two text lines in the dock's
 /// font (Segoe UI bold at the given height), measured with
 /// GDI so the dock reserves exactly the room its text needs.
-unsafe fn measure_lines(a: &str, b: &str, font_h: i32) -> i32 {
+unsafe fn measure_lines(a: &str, b: &str, font_h: i32, weight: i32, italic: u32) -> i32 {
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::{
-        CreateFontW, DeleteObject, GetDC, GetTextExtentPoint32W, ReleaseDC, SelectObject, FW_BOLD,
+        CreateFontW, DeleteObject, GetDC, GetTextExtentPoint32W, ReleaseDC, SelectObject,
     };
     let dc = GetDC(None);
     if dc.is_invalid() {
@@ -406,7 +441,7 @@ unsafe fn measure_lines(a: &str, b: &str, font_h: i32) -> i32 {
     }
     let face = wide("Segoe UI");
     let font = CreateFontW(
-        font_h, 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0, 0, 0, 0, 0, 0,
+        font_h, 0, 0, 0, weight, italic, 0, 0, 0, 0, 0, 0, 0,
         windows::core::PCWSTR(face.as_ptr()),
     );
     let old = SelectObject(dc, font);
@@ -589,8 +624,33 @@ unsafe fn position(hwnd: HWND, force: bool) {
             )
         })
         .unwrap_or_default();
-    let font_h = -((bar_h / 2) as f32 * 0.56) as i32;
-    let text_w = measure_lines(&format!("\u{2193} {down_s}"), &format!("\u{2191} {up_s}"), font_h);
+    let (font_h, weight, italic) = match shared_of(hwnd) {
+        Some(s) => strip_font_params(bar_h, s),
+        None => (-((bar_h / 2) as f32 * 0.56) as i32, 700, 0),
+    };
+    let measured = measure_lines(
+        &format!("\u{2193} {down_s}"),
+        &format!("\u{2191} {up_s}"),
+        font_h,
+        weight,
+        italic,
+    );
+    let text_w = {
+        let now = windows::Win32::System::SystemInformation::GetTickCount64();
+        RT.with(|rt| {
+            let mut rt = rt.borrow_mut();
+            let key = font_h * 8 + weight / 100 + italic as i32;
+            if key != rt.sticky_key
+                || measured >= rt.sticky_w
+                || now.saturating_sub(rt.sticky_at) > 6000
+            {
+                rt.sticky_key = key;
+                rt.sticky_w = measured;
+                rt.sticky_at = now;
+            }
+            rt.sticky_w
+        })
+    };
     // Room for the pressure dot when it is showing.
     let dot_pad = shared_of(hwnd)
         .map(|s| if s.pressure.load(Ordering::Relaxed) > 0 { 8 } else { 0 })
@@ -871,7 +931,7 @@ unsafe fn paint(hwnd: HWND) {
     use windows::Win32::Foundation::COLORREF;
     use windows::Win32::Graphics::Gdi::{
         BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FillRect, SelectObject,
-        SetBkMode, SetTextColor, TextOutW, FW_BOLD, PAINTSTRUCT, TRANSPARENT,
+        SetBkMode, SetTextColor, TextOutW, PAINTSTRUCT, TRANSPARENT,
     };
     use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
     let Some(shared) = shared_of(hwnd) else { return };
@@ -905,10 +965,10 @@ unsafe fn paint(hwnd: HWND) {
 
     let down = shared.down.lock().map(|s| s.clone()).unwrap_or_default();
     let up = shared.up.lock().map(|s| s.clone()).unwrap_or_default();
-    let font_h = -((height / 2) as f32 * 0.56) as i32;
+    let (font_h, weight, italic) = strip_font_params(height, shared);
     let face = wide("Segoe UI");
     let font = CreateFontW(
-        font_h, 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0, 0, 0, 0, 0, 0,
+        font_h, 0, 0, 0, weight, italic, 0, 0, 0, 0, 0, 0, 0,
         windows::core::PCWSTR(face.as_ptr()),
     );
     let old_font = SelectObject(hdc, font);
@@ -962,7 +1022,7 @@ unsafe fn render_layered(hwnd: HWND) {
     use windows::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, GetDC,
         ReleaseDC, SelectObject, SetBkMode, SetTextColor, TextOutW, BITMAPINFO, BITMAPINFOHEADER,
-        BI_RGB, BLENDFUNCTION, AC_SRC_ALPHA, AC_SRC_OVER, DIB_RGB_COLORS, FW_BOLD, TRANSPARENT,
+        BI_RGB, BLENDFUNCTION, AC_SRC_ALPHA, AC_SRC_OVER, DIB_RGB_COLORS, TRANSPARENT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
     let Some(shared) = shared_of(hwnd) else { return };
@@ -1013,10 +1073,10 @@ unsafe fn render_layered(hwnd: HWND) {
     px.fill(0);
     let old_bmp = SelectObject(mem, dib);
 
-    let font_h = -((h / 2) as f32 * 0.56) as i32;
+    let (font_h, weight, italic) = strip_font_params(h, shared);
     let face = wide("Segoe UI");
     let font = CreateFontW(
-        font_h, 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0, 0, 0, 0, 0, 0,
+        font_h, 0, 0, 0, weight, italic, 0, 0, 0, 0, 0, 0, 0,
         windows::core::PCWSTR(face.as_ptr()),
     );
     let old_font = SelectObject(mem, font);
@@ -1109,7 +1169,7 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, GetDC,
         GetTextExtentPoint32W, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TextOutW,
         BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, AC_SRC_ALPHA, AC_SRC_OVER,
-        DIB_RGB_COLORS, FW_BOLD, TRANSPARENT,
+        DIB_RGB_COLORS, TRANSPARENT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         ShowWindow, UpdateLayeredWindow, SW_SHOWNOACTIVATE, ULW_ALPHA,
@@ -1138,14 +1198,25 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         return;
     }
     let face = wide("Segoe UI");
-    let mk_font = |hgt: i32, wgt: i32| {
+    // Scale with the display (bar height) and the strip's size
+    // setting, so the balloon matches the strip's text.
+    let dpi_k = (((tray_rect.bottom - tray_rect.top) as f32) / 48.0).clamp(1.0, 3.0);
+    let size_k = match shared.font_size.load(Ordering::Relaxed) {
+        0 => 0.9f32,
+        2 => 1.12,
+        _ => 1.0,
+    };
+    let k = dpi_k * size_k;
+    let sc = |v: i32| ((v as f32) * k).round() as i32;
+    let italic = u32::from(shared.font_italic.load(Ordering::Relaxed));
+    let mk_font = |hgt: i32, wgt: i32, it: u32| {
         CreateFontW(
-            hgt, 0, 0, 0, wgt, 0, 0, 0, 0, 0, 0, 0, 0,
+            hgt, 0, 0, 0, wgt, it, 0, 0, 0, 0, 0, 0, 0,
             windows::core::PCWSTR(face.as_ptr()),
         )
     };
-    let title_font = mk_font(-17, FW_BOLD.0 as i32);
-    let body_font = mk_font(-15, 400);
+    let title_font = mk_font(-sc(17), 600, 0);
+    let body_font = mk_font(-sc(15), 400, italic);
     let measure = |font: windows::Win32::Graphics::Gdi::HFONT, s: &str| -> i32 {
         let old = SelectObject(mem, font);
         let wtext = wide(s);
@@ -1158,7 +1229,8 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
     for l in &lines {
         content_w = content_w.max(measure(body_font, l));
     }
-    let (w, h) = (content_w + 26, 12 + 21 + lines.len() as i32 * 20 + 10);
+    let (pad_x, title_y, body_y, line_step) = (sc(13), sc(9), sc(9 + 23), sc(20));
+    let (w, h) = (content_w + pad_x * 2, sc(12 + 21 + 10) + lines.len() as i32 * line_step);
 
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -1195,9 +1267,9 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
     // The balloon follows the app's own theme toggle.
     let light = shared.light.load(Ordering::Relaxed);
     let (bg, fg): ([u8; 3], COLORREF) = if light {
-        ([242, 242, 242], COLORREF(0x00141414))
+        ([255, 255, 255], COLORREF(0x0019_1B1C))
     } else {
-        ([34, 34, 34], COLORREF(0x00FFFFFF))
+        ([22, 28, 36], COLORREF(0x00F0_EAE6))
     };
     // DIB pixels are BGRA; the fill is opaque (alpha 255).
     for chunk in px.chunks_exact_mut(4) {
@@ -1211,11 +1283,11 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
     let _ = SetTextColor(mem, fg);
     let old_font = SelectObject(mem, title_font);
     let wt = wide(title);
-    let _ = TextOutW(mem, 13, 9, &wt[..wt.len().saturating_sub(1)]);
+    let _ = TextOutW(mem, pad_x, title_y, &wt[..wt.len().saturating_sub(1)]);
     let _ = SelectObject(mem, body_font);
     for (i, l) in lines.iter().enumerate() {
         let wl = wide(l);
-        let _ = TextOutW(mem, 13, 9 + 23 + i as i32 * 20, &wl[..wl.len().saturating_sub(1)]);
+        let _ = TextOutW(mem, pad_x, body_y + i as i32 * line_step, &wl[..wl.len().saturating_sub(1)]);
     }
     let _ = SelectObject(mem, old_font);
     // Rounded-corner cut: fade the alpha across the corner

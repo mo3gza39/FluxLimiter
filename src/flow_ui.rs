@@ -209,7 +209,7 @@ fn paint_gate_post(painter: &egui::Painter, post: Rect, bar: Rect) {
         return;
     }
     let at = |y: f32| {
-        CYAN.lerp_to_gamma(PURPLE, ((y - bar.top()) / bar.height().max(1.0)).clamp(0.0, 1.0))
+        down_col().lerp_to_gamma(up_text(), ((y - bar.top()) / bar.height().max(1.0)).clamp(0.0, 1.0))
     };
     let (ct, cb) = (at(post.top()), at(post.bottom()));
     let uv = egui::epaint::WHITE_UV;
@@ -467,7 +467,7 @@ impl FluxApp {
                 Pos2::new(rect.left() + 5.0, rect.bottom() - 8.0),
             ),
             Rounding::same(1.5),
-            CYAN.gamma_multiply(0.55),
+            down_col().gamma_multiply(0.55),
         );
         painter.rect_filled(
             Rect::from_min_max(
@@ -475,7 +475,7 @@ impl FluxApp {
                 Pos2::new(rect.right() - 2.0, rect.bottom() - 8.0),
             ),
             Rounding::same(1.5),
-            PURPLE.gamma_multiply(0.55),
+            up_text().gamma_multiply(0.55),
         );
 
         if self.snap.apps.is_empty() {
@@ -798,7 +798,7 @@ impl FluxApp {
                         if let Some(k) = limit {
                             // Knob on the opening's lip, then the tag.
                             let knob = Pos2::new(gate_x, y_center - open_half);
-                            painter.circle_filled(knob, 4.0, GRAD_INK);
+                            painter.circle_filled(knob, 4.0, accent_ink());
                             painter.circle_stroke(knob, 4.0, Stroke::new(1.2, base));
                             let q = live.map(|l| l.queued).unwrap_or(0);
                             let speed = format_speed(k as f64 * 1024.0, use_bits);
