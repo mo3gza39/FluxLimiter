@@ -655,7 +655,9 @@ unsafe fn position(hwnd: HWND, force: bool) {
     let dot_pad = shared_of(hwnd)
         .map(|s| if s.pressure.load(Ordering::Relaxed) > 0 { 8 } else { 0 })
         .unwrap_or(0);
-    let width = (text_w + 12 + dot_pad).clamp(56, 220);
+    // Italic glyphs lean past their advance width; give them room.
+    let italic_pad = if italic != 0 { font_h.abs() / 4 } else { 0 };
+    let width = (text_w + 12 + dot_pad + italic_pad).clamp(56, 220);
 
     let (mode, is_popup, tasklist) = RT.with(|rt| {
         let rt = rt.borrow();

@@ -681,6 +681,36 @@ fn windows_apps_light_theme() -> bool {
     false
 }
 
+/// Whether the Windows taskbar uses the light theme ("Choose your
+/// Windows mode"); the real strip's text colour follows it.
+#[cfg(windows)]
+fn windows_taskbar_light_theme() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let subkey = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    let value = wide("SystemUsesLightTheme");
+    let mut data: u32 = 0;
+    let mut size = 4u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut data as *mut u32 as *mut std::ffi::c_void),
+            Some(&mut size),
+        )
+    };
+    status.0 == 0 && data != 0
+}
+
+#[cfg(not(windows))]
+fn windows_taskbar_light_theme() -> bool {
+    false
+}
+
 /// Semibold face for titles and hero numbers (Segoe UI Semibold
 /// when installed, the regular face otherwise).
 fn semibold(size: f32) -> egui::FontId {
@@ -735,9 +765,21 @@ fn setup_fonts(ctx: &egui::Context) {
             .cloned()
             .unwrap_or_default();
     }
+    // Bold family (Segoe UI Bold) for the taskbar-strip preview,
+    // which mirrors the strip's real GDI bold face.
+    let mut bold_chain = semibold_chain.clone();
+    if let Ok(bytes) = std::fs::read("C:\\Windows\\Fonts\\segoeuib.ttf") {
+        fonts
+            .font_data
+            .insert("segoe-bold".to_owned(), egui::FontData::from_owned(bytes));
+        bold_chain.insert(0, "segoe-bold".to_owned());
+    }
     fonts
         .families
         .insert(egui::FontFamily::Name("semibold".into()), semibold_chain);
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("bold".into()), bold_chain);
     if let Ok(bytes) = std::fs::read("C:\\Windows\\Fonts\\consola.ttf") {
         fonts
             .font_data
@@ -5733,22 +5775,46 @@ impl FluxApp {
         }
     }
 
-    /// Settings page: one narrow column, no cards. Each section is a
-    /// small muted heading over rows separated by hairlines; the label
-    /// and its description sit on the left, the control on the right.
+    /// Settings page: the controls in one column on the left; on a
+    /// wide window the live preview of everything above "Data" (theme,
+    /// taskbar strip, hover balloon, units) fills the space on the
+    /// right, otherwise it sits under the controls it previews.
     fn settings_page(&mut self, ui: &mut egui::Ui) {
-        ui.set_max_width(680.0);
+        const LEFT_W: f32 = 620.0;
+        const GAP: f32 = 40.0;
+        const PREVIEW_MIN: f32 = 340.0;
+        let avail = ui.available_width();
+        if avail >= LEFT_W + GAP + PREVIEW_MIN {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.vertical(|ui| {
+                    ui.set_width(LEFT_W);
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    self.settings_controls(ui, false);
+                });
+                ui.add_space(GAP);
+                ui.vertical(|ui| {
+                    ui.set_width((avail - LEFT_W - GAP - 8.0).min(460.0));
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    self.settings_preview(ui);
+                });
+            });
+        } else {
+            ui.set_max_width(LEFT_W.min(avail));
+            self.settings_controls(ui, true);
+        }
+    }
 
+    /// The Settings controls. `inline_preview` puts the preview right
+    /// after the Units section (narrow windows).
+    fn settings_controls(&mut self, ui: &mut egui::Ui, inline_preview: bool) {
         // --- Appearance
         Self::settings_heading(ui, "Appearance");
         let mut mode = self.theme_mode as usize;
-        let changed = {
-            let mut c = false;
-            Self::setting_row(ui, "Theme", "System follows the Windows app theme.", |ui| {
-                c = Self::segmented_idx(ui, &mut mode, &["Dark", "Light", "System"]);
-            });
-            c
-        };
+        let mut changed = false;
+        Self::setting_row(ui, "Theme", "System follows the Windows app theme.", |ui| {
+            changed = Self::segmented_idx(ui, &mut mode, &["Dark", "Light", "System"]);
+        });
         if changed {
             self.theme_mode = mode.min(2) as u8;
             match self.theme_mode {
@@ -5778,73 +5844,10 @@ impl FluxApp {
         Self::divider(ui);
         Self::setting_row(ui, "Text style", "", |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            Self::style_chip(ui, "I", &mut self.strip_italic, true);
-            Self::style_chip(ui, "B", &mut self.strip_bold, false);
-        });
-        ui.add_space(14.0);
-        // Live preview of the strip and its hover balloon.
-        let scale = match self.strip_size {
-            0 => 11.5,
-            2 => 15.5,
-            _ => 13.5,
-        };
-        let mk = |t: String| {
-            let mut r = RichText::new(t).color(pal().text);
-            r = if self.strip_bold {
-                r.font(egui::FontId::new(scale, egui::FontFamily::Name("semibold".into())))
-            } else {
-                r.size(scale)
-            };
-            if self.strip_italic {
-                r = r.italics();
-            }
-            r
-        };
-        let (d, u) = (
-            format_speed(156_250.0, self.use_bits),
-            format_speed(310_000.0, self.use_bits),
-        );
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 24.0;
-            ui.vertical(|ui| {
-                Self::card_label(ui, "Strip", pal().muted);
-                ui.add_space(4.0);
-                egui::Frame::none()
-                    .fill(pal().bg)
-                    .stroke(Stroke::new(1.0_f32, pal().border))
-                    .rounding(6.0)
-                    .inner_margin(egui::Margin::symmetric(14.0, 8.0))
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(mk(format!("\u{2193} {d}")));
-                        ui.label(mk(format!("\u{2191} {u}")));
-                    });
-            });
-            ui.vertical(|ui| {
-                Self::card_label(ui, "On hover", pal().muted);
-                ui.add_space(4.0);
-                egui::Frame::none()
-                    .fill(pal().card)
-                    .stroke(Stroke::new(1.0_f32, pal().border))
-                    .rounding(9.0)
-                    .shadow(card_shadow())
-                    .inner_margin(egui::Margin::symmetric(14.0, 10.0))
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(
-                            RichText::new("FluxLimiter")
-                                .font(semibold(scale + 1.0))
-                                .color(pal().text),
-                        );
-                        let body = |t: &str| {
-                            let r = RichText::new(t).size(scale + 0.5).color(pal().text);
-                            if self.strip_italic { r.italics() } else { r }
-                        };
-                        ui.label(body("Today: 3.34 GB"));
-                        ui.label(body("\u{2193} 3.03 GB   \u{2191} 313.9 MB"));
-                        ui.label(body("This month: 11.0 GB"));
-                    });
-            });
+            // Right-to-left parent: Italic is added first so Bold
+            // ends up on the left.
+            Self::style_chip(ui, "Italic", &mut self.strip_italic, true);
+            Self::style_chip(ui, "Bold", &mut self.strip_bold, false);
         });
         ui.add_space(26.0);
 
@@ -5858,9 +5861,13 @@ impl FluxApp {
         );
         ui.add_space(26.0);
 
+        if inline_preview {
+            self.settings_preview(ui);
+            ui.add_space(26.0);
+        }
+
         // --- Data
         Self::settings_heading(ui, "Data");
-        let dir_text = self.data_dir.display().to_string();
         let mut open = false;
         Self::setting_row(ui, "Storage folder", "", |ui| {
             if ui.add_sized([110.0, 26.0], egui::Button::new("Open folder")).clicked() {
@@ -5868,7 +5875,7 @@ impl FluxApp {
             }
         });
         ui.label(
-            RichText::new(dir_text)
+            RichText::new(self.data_dir.display().to_string())
                 .family(egui::FontFamily::Monospace)
                 .size(12.0)
                 .color(pal().muted),
@@ -5902,6 +5909,264 @@ impl FluxApp {
             ));
         }
         ui.add_space(20.0);
+    }
+
+    /// Live preview of the Appearance, Taskbar strip and Units settings:
+    /// a thumbnail of the app in the current theme, and a mock Windows
+    /// taskbar corner with the speed strip beside the clock and its
+    /// hover balloon above it, at the real strip's sizes and styles.
+    fn settings_preview(&self, ui: &mut egui::Ui) {
+        Self::settings_heading(ui, "Preview");
+        ui.add_space(10.0);
+
+        // --- App thumbnail in the active palette
+        let theme_name = match (self.theme_mode, self.light_mode) {
+            (2, true) => "Light (from Windows)",
+            (2, false) => "Dark (from Windows)",
+            (_, true) => "Light",
+            _ => "Dark",
+        };
+        ui.label(RichText::new(format!("App \u{00B7} {theme_name}")).size(12.0).color(pal().muted));
+        ui.add_space(4.0);
+        let w = ui.available_width();
+        let (thumb, _) = ui.allocate_exact_size(Vec2::new(w, 132.0), egui::Sense::hover());
+        {
+            let p = ui.painter();
+            p.rect_filled(thumb, 8.0, pal().bg);
+            p.rect_stroke(thumb, 8.0, Stroke::new(1.0_f32, pal().border));
+            let side = egui::Rect::from_min_max(
+                thumb.min,
+                egui::pos2(thumb.min.x + w * 0.24, thumb.max.y),
+            );
+            p.rect_filled(
+                side,
+                egui::Rounding { nw: 8.0, sw: 8.0, ne: 0.0, se: 0.0 },
+                pal().sidebar,
+            );
+            p.line_segment(
+                [egui::pos2(side.max.x, side.min.y), egui::pos2(side.max.x, side.max.y)],
+                Stroke::new(1.0_f32, pal().border),
+            );
+            for i in 0..5 {
+                let y = side.min.y + 22.0 + i as f32 * 16.0;
+                let len = side.width() * if i == 0 { 0.62 } else { 0.48 };
+                let col = if i == 0 { pal().text } else { pal().muted.gamma_multiply(0.6) };
+                p.rect_filled(
+                    egui::Rect::from_min_size(egui::pos2(side.min.x + 14.0, y), Vec2::new(len, 4.0)),
+                    2.0,
+                    col,
+                );
+            }
+            p.rect_filled(
+                egui::Rect::from_min_size(egui::pos2(side.min.x + 4.0, side.min.y + 19.0), Vec2::new(2.0, 10.0)),
+                1.0,
+                accent(),
+            );
+            let main = egui::Rect::from_min_max(
+                egui::pos2(side.max.x + 12.0, thumb.min.y + 14.0),
+                egui::pos2(thumb.max.x - 12.0, thumb.max.y - 12.0),
+            );
+            p.rect_filled(
+                egui::Rect::from_min_size(main.min, Vec2::new(main.width() * 0.4, 6.0)),
+                3.0,
+                pal().text,
+            );
+            let kpi = egui::Rect::from_min_size(
+                egui::pos2(main.min.x, main.min.y + 16.0),
+                Vec2::new(main.width(), 30.0),
+            );
+            p.rect_filled(kpi, 4.0, pal().card);
+            p.rect_stroke(kpi, 4.0, Stroke::new(1.0_f32, pal().border));
+            for i in 1..4 {
+                let x = kpi.min.x + kpi.width() * i as f32 / 4.0;
+                p.line_segment(
+                    [egui::pos2(x, kpi.min.y + 5.0), egui::pos2(x, kpi.max.y - 5.0)],
+                    Stroke::new(1.0_f32, pal().border),
+                );
+            }
+            for i in 0..4 {
+                let x = kpi.min.x + 8.0 + kpi.width() * i as f32 / 4.0;
+                p.rect_filled(
+                    egui::Rect::from_min_size(egui::pos2(x, kpi.min.y + 12.0), Vec2::new(kpi.width() / 4.0 - 24.0, 6.0)),
+                    3.0,
+                    pal().text.gamma_multiply(0.85),
+                );
+            }
+            for i in 0..3 {
+                let y = kpi.max.y + 12.0 + i as f32 * 14.0;
+                if y > main.max.y {
+                    break;
+                }
+                p.rect_filled(
+                    egui::Rect::from_min_size(egui::pos2(main.min.x, y), Vec2::new(main.width() * 0.3, 4.0)),
+                    2.0,
+                    pal().muted.gamma_multiply(0.6),
+                );
+                p.rect_filled(
+                    egui::Rect::from_min_size(egui::pos2(main.min.x + main.width() * 0.62, y), Vec2::new(main.width() * 0.14, 4.0)),
+                    2.0,
+                    if i == 1 { accent() } else { pal().muted.gamma_multiply(0.6) },
+                );
+                p.line_segment(
+                    [egui::pos2(main.min.x, y + 9.0), egui::pos2(main.max.x, y + 9.0)],
+                    Stroke::new(1.0_f32, pal().row_line),
+                );
+            }
+        }
+        ui.add_space(18.0);
+
+        // --- Taskbar corner with the strip and its hover balloon
+        ui.label(RichText::new("Taskbar strip \u{00B7} on hover").size(12.0).color(pal().muted));
+        ui.add_space(4.0);
+        let taskbar_light = windows_taskbar_light_theme();
+        let (tb_bg, tb_fg) = if taskbar_light {
+            (Color32::from_rgb(238, 238, 238), Color32::from_rgb(20, 20, 20))
+        } else {
+            (Color32::from_rgb(32, 32, 32), Color32::WHITE)
+        };
+        // The real strip: Segoe UI at 0.28 x bar height (48 px bar),
+        // scaled 0.85 / 1 / 1.15; the balloon at 17 / 15 px, scaled
+        // 0.9 / 1 / 1.12.
+        let (strip_k, balloon_k) = match self.strip_size {
+            0 => (0.85, 0.9),
+            2 => (1.15, 1.12),
+            _ => (1.0, 1.0),
+        };
+        let strip_px = 13.44 * strip_k;
+        let strip_family = if self.strip_bold {
+            egui::FontFamily::Name("bold".into())
+        } else {
+            egui::FontFamily::Proportional
+        };
+        let fmt = |size: f32, family: egui::FontFamily, color: Color32, italics: bool| egui::TextFormat {
+            font_id: egui::FontId::new(size, family),
+            color,
+            italics,
+            ..Default::default()
+        };
+        let mk = |text: String, f: egui::TextFormat| {
+            let mut job = egui::text::LayoutJob::default();
+            job.append(&text, 0.0, f);
+            ui.fonts(|fo| fo.layout_job(job))
+        };
+        let (down_s, up_s) = if self.snap.down_bps > 0.0 || self.snap.up_bps > 0.0 {
+            (
+                format_speed(self.snap.down_bps, self.use_bits),
+                format_speed(self.snap.up_bps, self.use_bits),
+            )
+        } else {
+            (format_speed(156_250.0, self.use_bits), format_speed(38_750.0, self.use_bits))
+        };
+        let g_down = mk(
+            format!("\u{2193} {down_s}"),
+            fmt(strip_px, strip_family.clone(), tb_fg, self.strip_italic),
+        );
+        let g_up = mk(
+            format!("\u{2191} {up_s}"),
+            fmt(strip_px, strip_family, tb_fg, self.strip_italic),
+        );
+        let (t_down, t_up) = self.stats.today();
+        let (m_down, m_up) = self.stats.current_month();
+        let (b_bg, b_fg) = if self.light_mode {
+            (Color32::WHITE, Color32::from_rgb(28, 27, 25))
+        } else {
+            (Color32::from_rgb(22, 28, 36), Color32::from_rgb(230, 234, 240))
+        };
+        let g_title = mk(
+            "FluxLimiter".to_string(),
+            fmt(17.0 * balloon_k, egui::FontFamily::Name("semibold".into()), b_fg, false),
+        );
+        let body_lines = [
+            format!("Today: {}", format_bytes(t_down.saturating_add(t_up))),
+            format!("\u{2193} {}   \u{2191} {}", format_bytes(t_down), format_bytes(t_up)),
+            format!("This month: {}", format_bytes(m_down.saturating_add(m_up))),
+        ];
+        let g_body: Vec<_> = body_lines
+            .iter()
+            .map(|l| {
+                mk(
+                    l.clone(),
+                    fmt(15.0 * balloon_k, egui::FontFamily::Proportional, b_fg, self.strip_italic),
+                )
+            })
+            .collect();
+        let pad = 13.0 * balloon_k;
+        let line_step = 20.0 * balloon_k;
+        let content_w = g_body
+            .iter()
+            .map(|g| g.size().x)
+            .fold(g_title.size().x, f32::max);
+        let balloon_size = Vec2::new(
+            content_w + pad * 2.0,
+            (12.0 + 21.0 + 10.0) * balloon_k + line_step * g_body.len() as f32,
+        );
+        let bar_h = 48.0;
+        let area_h = balloon_size.y + 10.0 + bar_h;
+        let (area, _) = ui.allocate_exact_size(Vec2::new(w, area_h + 16.0), egui::Sense::hover());
+        let p = ui.painter();
+        // Desktop behind the taskbar.
+        p.rect_filled(area, 8.0, pal().card_inner);
+        p.rect_stroke(area, 8.0, Stroke::new(1.0_f32, pal().border));
+        let bar = egui::Rect::from_min_max(egui::pos2(area.min.x, area.max.y - bar_h), area.max);
+        p.rect_filled(bar, egui::Rounding { nw: 0.0, ne: 0.0, sw: 8.0, se: 8.0 }, tb_bg);
+        // Clock.
+        let clock_font = egui::FontId::proportional(12.0);
+        let clock_x = bar.max.x - 14.0;
+        p.text(egui::pos2(clock_x, bar.center().y - 8.0), egui::Align2::RIGHT_CENTER, "10:42 PM", clock_font.clone(), tb_fg);
+        p.text(egui::pos2(clock_x, bar.center().y + 8.0), egui::Align2::RIGHT_CENTER, "11/30/2026", clock_font, tb_fg);
+        // Tray chevron, left of the clock.
+        let cx = bar.max.x - 102.0;
+        let cy = bar.center().y;
+        let chs = Stroke::new(1.3_f32, tb_fg);
+        p.line_segment([egui::pos2(cx - 4.0, cy + 2.0), egui::pos2(cx, cy - 2.0)], chs);
+        p.line_segment([egui::pos2(cx, cy - 2.0), egui::pos2(cx + 4.0, cy + 2.0)], chs);
+        // The strip, ending just left of the tray.
+        let text_w = g_down.size().x.max(g_up.size().x);
+        let strip_right = cx - 16.0;
+        let strip_left = strip_right - text_w - 12.0;
+        if self.show_strip {
+            let step = strip_px * 1.22;
+            let top = bar.center().y - step;
+            p.galley(egui::pos2(strip_left + 6.0, top), g_up, tb_fg);
+            p.galley(egui::pos2(strip_left + 6.0, top + step), g_down, tb_fg);
+            // The balloon, right-aligned to the strip, above the bar.
+            let b = egui::Rect::from_min_size(
+                egui::pos2(
+                    (strip_right - balloon_size.x).max(area.min.x + 8.0),
+                    bar.min.y - 8.0 - balloon_size.y,
+                ),
+                balloon_size,
+            );
+            p.rect_filled(b.translate(Vec2::new(0.0, 2.0)), 9.0, Color32::from_black_alpha(40));
+            p.rect_filled(b, 9.0, b_bg);
+            p.rect_stroke(b, 9.0, Stroke::new(1.0_f32, pal().border));
+            p.galley(egui::pos2(b.min.x + pad, b.min.y + 9.0 * balloon_k), g_title, b_fg);
+            for (i, g) in g_body.into_iter().enumerate() {
+                p.galley(
+                    egui::pos2(b.min.x + pad, b.min.y + (9.0 + 23.0) * balloon_k + i as f32 * line_step),
+                    g,
+                    b_fg,
+                );
+            }
+        } else {
+            p.text(
+                egui::pos2(area.center().x, area.min.y + (area_h - bar_h) / 2.0 + 8.0),
+                egui::Align2::CENTER_CENTER,
+                "The strip is hidden",
+                egui::FontId::proportional(12.5),
+                pal().muted,
+            );
+        }
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(if self.use_bits {
+                "Speeds in bits (Kbps, Mbps)."
+            } else {
+                "Speeds in bytes (KB/s, MB/s)."
+            })
+            .size(12.0)
+            .color(pal().muted),
+        );
     }
 
     fn settings_heading(ui: &mut egui::Ui, text: &str) {
@@ -5958,7 +6223,7 @@ impl FluxApp {
         let btn = egui::Button::new(rt)
             .fill(if *on { pal().text } else { Color32::TRANSPARENT })
             .rounding(6.0)
-            .min_size(Vec2::new(36.0, 26.0));
+            .min_size(Vec2::new(64.0, 26.0));
         if ui.add(btn).clicked() {
             *on = !*on;
         }
