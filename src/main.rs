@@ -99,8 +99,6 @@ enum SortCol {
 const UI_ICON_PX: usize = 32;
 const UI_ICON_COUNT: usize = 20;
 const UI_ICON_ACTIVE_BASE: usize = 8;
-const UI_ICON_DOWNLOAD: usize = 16;
-const UI_ICON_UPLOAD: usize = 17;
 const UI_ICON_BLOCK: usize = 18;
 const UI_ICON_SHIELD: usize = 19;
 
@@ -378,14 +376,10 @@ struct Palette {
     tile: Color32,
     border: Color32,
     bar_track: Color32,
-    tile_green: (Color32, Color32),
-    tile_blue: (Color32, Color32),
-    tile_purple: (Color32, Color32),
     row_line: Color32,
     muted: Color32,
     text: Color32,
     amber_bg: Color32,
-    dd_fill: Color32,
     dd_hover: Color32,
     dd_stroke: Color32,
     nav_sel: Color32,
@@ -406,14 +400,10 @@ const DARK_PALETTE: Palette = Palette {
     tile: Color32::from_rgb(32, 41, 52),
     border: Color32::from_rgb(36, 48, 64),
     bar_track: Color32::from_rgb(36, 48, 64),
-    tile_green: (Color32::from_rgb(28, 36, 46), Color32::from_rgb(36, 48, 64)),
-    tile_blue: (Color32::from_rgb(28, 36, 46), Color32::from_rgb(36, 48, 64)),
-    tile_purple: (Color32::from_rgb(28, 36, 46), Color32::from_rgb(36, 48, 64)),
     row_line: Color32::from_rgb(30, 40, 52),
     muted: Color32::from_rgb(135, 148, 166),
     text: Color32::from_rgb(230, 234, 240),
     amber_bg: Color32::from_rgb(46, 36, 18),
-    dd_fill: Color32::from_rgb(15, 20, 25),
     dd_hover: Color32::from_rgb(36, 48, 64),
     dd_stroke: Color32::from_rgb(48, 62, 82),
     nav_sel: Color32::from_rgb(28, 36, 46),
@@ -431,14 +421,10 @@ const LIGHT_PALETTE: Palette = Palette {
     tile: Color32::from_rgb(240, 238, 233),
     border: Color32::from_rgb(228, 226, 220),
     bar_track: Color32::from_rgb(228, 226, 220),
-    tile_green: (Color32::from_rgb(249, 248, 245), Color32::from_rgb(240, 238, 233)),
-    tile_blue: (Color32::from_rgb(249, 248, 245), Color32::from_rgb(240, 238, 233)),
-    tile_purple: (Color32::from_rgb(249, 248, 245), Color32::from_rgb(240, 238, 233)),
     row_line: Color32::from_rgb(236, 234, 228),
     muted: Color32::from_rgb(118, 115, 108),
     text: Color32::from_rgb(28, 27, 25),
     amber_bg: Color32::from_rgb(251, 240, 213),
-    dd_fill: Color32::from_rgb(255, 255, 255),
     dd_hover: Color32::from_rgb(240, 238, 233),
     dd_stroke: Color32::from_rgb(214, 211, 203),
     nav_sel: Color32::from_rgb(255, 255, 255),
@@ -493,35 +479,6 @@ fn cap_stroke() -> Color32 {
     }
 }
 
-/// Row-tile variant of the capsule treatment (user, 2026-11-21): the
-/// row tiles are lighter than the sidebar and card surfaces, so at the
-/// standard degree a capsule on a tile read faint in its fill and sharp
-/// in its line. On-tile capsules get a fuller fill and a softer line.
-fn cap_fill_row() -> Color32 {
-    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgba_unmultiplied(13, 27, 42, 21)
-    } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 26)
-    }
-}
-
-fn cap_hover_row() -> Color32 {
-    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgba_unmultiplied(13, 27, 42, 28)
-    } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 36)
-    }
-}
-
-fn cap_stroke_row() -> Color32 {
-    // Same line as cap_stroke: the palette border colour.
-    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(228, 226, 220)
-    } else {
-        Color32::from_rgb(36, 48, 64)
-    }
-}
-
 /// State colours adopted from the external c7 token file (user,
 /// 2026-11-21: "take what's useful") — OK / WARN / DANGER trios
 /// (text, fill, line) for the per-app state markers: the SAVED
@@ -550,7 +507,6 @@ fn green_text() -> Color32 {
         Color32::from_rgb(76, 183, 130)
     }
 }
-
 
 /// Download accent: the icon CYAN #22D3EE (the user's
 /// order, 2026-11-26, v0.6.1 — it supersedes the spec
@@ -730,12 +686,8 @@ fn theme_visuals(light: bool) -> egui::Visuals {
 }
 
 const GREEN: Color32 = Color32::from_rgb(34, 197, 94); // Green-500 (success states only since v0.6.1)
-#[allow(dead_code)]
-const CYAN: Color32 = Color32::from_rgb(34, 211, 238); // Icon token #22D3EE — download + gradient start (v0.6.1)
 const AMBER: Color32 = Color32::from_rgb(245, 158, 11); // Amber-500
 const RED: Color32 = Color32::from_rgb(239, 68, 68);   // Danger #EF4444 (Premium Blue palette, 2026-11-25)
-#[allow(dead_code)]
-const PURPLE: Color32 = Color32::from_rgb(139, 92, 246); // Icon token #8B5CF6 violet — upload + gradient end (v0.6.1)
 /// "200 GB" / "1.5 TB" rendering of the monthly-limit setting.
 fn quota_label(gb: f64) -> String {
     if gb >= 1024.0 {
@@ -769,6 +721,36 @@ fn days_in_month(y: u32, m: u32) -> u32 {
     }
 }
 const HISTORY_LEN: usize = 40;
+
+/// Whether Windows' app theme is light (Settings > Personalization >
+/// Colors > "Choose your app mode"). Dark when it cannot be read.
+#[cfg(windows)]
+fn windows_apps_light_theme() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let subkey = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    let value = wide("AppsUseLightTheme");
+    let mut data: u32 = 0;
+    let mut size = 4u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut data as *mut u32 as *mut std::ffi::c_void),
+            Some(&mut size),
+        )
+    };
+    status.0 == 0 && data != 0
+}
+
+#[cfg(not(windows))]
+fn windows_apps_light_theme() -> bool {
+    false
+}
 
 /// Semibold face for titles and hero numbers (Segoe UI Semibold
 /// when installed, the regular face otherwise).
@@ -947,6 +929,11 @@ struct FluxApp {
     light_mode: bool,
     light_saved: bool,
     theme_dirty: bool,
+    /// 0 = dark, 1 = light, 2 = follow Windows (see Settings::theme).
+    theme_mode: u8,
+    theme_mode_saved: u8,
+    /// Last time the Windows app theme was read (System mode).
+    sys_theme_at: Option<Instant>,
     /// The (use_bits, light_mode, show_strip) tuple the
     /// taskbar dock was last synced with — the dock is only
     /// re-synced on a poll or when one of these changes,
@@ -1086,6 +1073,9 @@ impl Default for FluxApp {
             light_mode: settings.light_mode,
             light_saved: settings.light_mode,
             theme_dirty: true,
+            theme_mode: settings.theme.map(|t| t.min(2)).unwrap_or(u8::from(settings.light_mode)),
+            theme_mode_saved: settings.theme.map(|t| t.min(2)).unwrap_or(u8::from(settings.light_mode)),
+            sys_theme_at: None,
             dock_state: (
                 settings.use_bits,
                 settings.light_mode,
@@ -1429,87 +1419,6 @@ fn ellipse_points(c: egui::Pos2, rx: f32, ry: f32, a0: f32, a1: f32, n: usize) -
         .collect()
 }
 
-/// The Wi-Fi fan glyph (three arcs + the dot), painted —
-/// Segoe UI has no reliable Wi-Fi character.
-fn paint_wifi(p: &egui::Painter, c: egui::Pos2, color: Color32) {
-    use std::f32::consts::PI;
-    let cc = egui::pos2(c.x, c.y + 3.0);
-    for r in [8.0_f32, 15.0] {
-        let pts = ellipse_points(cc, r, r, PI * 1.183, PI * 1.817, 18);
-        p.add(egui::Shape::line(pts, Stroke::new(3.1_f32, color)));
-    }
-    p.circle_filled(cc, 2.6, color);
-}
-
-/// The Download / Upload arrow for the KPI tiles, painted
-/// (from the user's dashboard file, approved 2026-11-23)
-/// instead of the Segoe UI arrow characters: a shaft with
-/// a two-line head, flipped for upload.
-fn paint_arrow(p: &egui::Painter, c: egui::Pos2, color: Color32, down: bool) {
-    let idx = if down { UI_ICON_DOWNLOAD } else { UI_ICON_UPLOAD };
-    if paint_ui_icon(p, idx, egui::Rect::from_center_size(c, Vec2::splat(26.0)), color) {
-        return;
-    }
-    let dir = if down { 1.0_f32 } else { -1.0 };
-    let top = egui::pos2(c.x, c.y - 8.5 * dir);
-    let tip = egui::pos2(c.x, c.y + 8.5 * dir);
-    let wings = [
-        egui::pos2(c.x - 6.0, c.y + 2.5 * dir),
-        egui::pos2(c.x + 6.0, c.y + 2.5 * dir),
-    ];
-    // Soft ambient glow in dark mode
-    if !LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        let g = Stroke::new(6.0_f32, color.gamma_multiply(0.18));
-        p.line_segment([top, tip], g);
-        for w in wings {
-            p.line_segment([w, tip], g);
-        }
-    }
-    let s = Stroke::new(2.5_f32, color);
-    p.line_segment([top, tip], s);
-    for w in wings {
-        p.line_segment([w, tip], s);
-    }
-}
-
-/// The database glyph for the Daily Usage tile: a cylinder
-/// outline (top rim, sides, middle and bottom rims).
-fn paint_database(p: &egui::Painter, c: egui::Pos2, color: Color32) {
-    use std::f32::consts::PI;
-    let s = Stroke::new(1.9_f32, color);
-    let top = egui::pos2(c.x, c.y - 6.5);
-    p.add(egui::Shape::line(ellipse_points(top, 8.5, 3.2, 0.0, 2.0 * PI, 24), s));
-    p.line_segment([egui::pos2(c.x - 8.5, c.y - 6.5), egui::pos2(c.x - 8.5, c.y + 6.5)], s);
-    p.line_segment([egui::pos2(c.x + 8.5, c.y - 6.5), egui::pos2(c.x + 8.5, c.y + 6.5)], s);
-    p.add(egui::Shape::line(ellipse_points(egui::pos2(c.x, c.y), 8.5, 3.2, 0.0, PI, 16), s));
-    p.add(egui::Shape::line(ellipse_points(egui::pos2(c.x, c.y + 6.5), 8.5, 3.2, 0.0, PI, 16), s));
-}
-
-/// The calendar glyph for the Monthly Usage tile.
-fn paint_calendar(p: &egui::Painter, c: egui::Pos2, color: Color32) {
-    // Monthly Usage glyph from the SONNET set (sidebar index 5).
-    if paint_ui_icon(p, Page::Monthly.index(), egui::Rect::from_center_size(c, Vec2::splat(26.0)), color) {
-        return;
-    }
-    let s = Stroke::new(1.9_f32, color);
-    let rect = egui::Rect::from_center_size(c + egui::vec2(0.0, 1.0), Vec2::new(18.0, 16.0));
-    p.rect_stroke(rect, 3.0, s);
-    p.line_segment(
-        [egui::pos2(rect.min.x, rect.min.y + 5.0), egui::pos2(rect.max.x, rect.min.y + 5.0)],
-        s,
-    );
-    for dx in [-4.5_f32, 4.5] {
-        p.line_segment(
-            [egui::pos2(c.x + dx, rect.min.y - 2.5), egui::pos2(c.x + dx, rect.min.y + 1.5)],
-            s,
-        );
-    }
-    p.line_segment(
-        [egui::pos2(c.x - 3.5, rect.max.y - 4.0), egui::pos2(c.x + 3.5, rect.min.y + 8.5)],
-        Stroke::new(1.7_f32, color),
-    );
-}
-
 /// Composite a translucent colour over an opaque
 /// background (the stored channels are premultiplied,
 /// so the composite is fg + bg * (1 - a)).
@@ -1694,6 +1603,10 @@ fn set_titlebar_theme(dark: bool) -> bool {
 struct Settings {
     notice_dismissed: bool,
     light_mode: bool,
+    /// Theme choice: 0 = dark, 1 = light, 2 = follow Windows.
+    /// None in files written before the option existed; the
+    /// old `light_mode` flag decides then.
+    theme: Option<u8>,
     use_bits: bool,
     show_strip: bool,
     /// Taskbar strip text: 0 = small, 1 = medium, 2 = large.
@@ -1715,6 +1628,7 @@ impl Default for Settings {
         Self {
             notice_dismissed: false,
             light_mode: false,
+            theme: None,
             use_bits: true,
             show_strip: true,
             strip_size: 1,
@@ -1789,7 +1703,6 @@ fn app_category(app: &AppTraffic) -> &'static str {
     }
 }
 
-
 /// A row's identity key — the same key its rule lives under:
 /// the exe path, the literal "System" for the pid-4 row, or
 /// "name:{name}" for a pathless process. Selection and the
@@ -1855,6 +1768,7 @@ impl FluxApp {
         save_settings(&Settings {
             notice_dismissed: self.notice_dismissed,
             light_mode: self.light_mode,
+            theme: Some(self.theme_mode),
             use_bits: self.use_bits,
             show_strip: self.show_strip,
             strip_size: self.strip_size,
@@ -1984,84 +1898,6 @@ impl FluxApp {
         ui.label(RichText::new(text.to_uppercase()).color(color).size(11.0).strong());
     }
 
-    /// Card header with an accent circular icon/badge on the right.
-    fn card_header_with_badge(ui: &mut egui::Ui, text: &str, badge: &str, color: Color32) {
-        ui.horizontal(|ui| {
-            Self::card_label(ui, text, color);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(19.0), egui::Sense::hover());
-                let painter = ui.painter();
-                painter.circle_filled(rect.center(), 9.5, cap_fill());
-                painter.circle_stroke(
-                    rect.center(),
-                    9.5,
-                    Stroke::new(1.0_f32, cap_stroke()),
-                );
-                painter.text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    badge,
-                    egui::FontId::proportional(10.5),
-                    color,
-                );
-            });
-        });
-    }
-
-    /// Split a metric string like "0.6 KB/s" into large hero value and small muted unit.
-    fn metric_value(ui: &mut egui::Ui, text: &str) {
-        if let Some((val, unit)) = text.split_once(' ') {
-            // One label, two spans (the user's notes,
-            // 2026-11-24): the unit span is bottom-
-            // aligned inside the job, so it sits on the
-            // number's baseline, and the label takes only
-            // the text's natural height. The v0.3.19
-            // bottom-aligned ROW was the regression: a
-            // left_to_right(Align::Max) layout inside the
-            // card consumed the container's full
-            // remaining height (the horizontal_centered
-            // trap), dropped the value to the card's
-            // bottom and pushed the Daily/Monthly third
-            // line outside the card border.
-            let mut job = egui::text::LayoutJob::default();
-            job.append(
-                val,
-                0.0,
-                egui::TextFormat {
-                    font_id: egui::FontId::proportional(23.0),
-                    color: pal().text,
-                    ..Default::default()
-                },
-            );
-            job.append(
-                unit,
-                4.0,
-                egui::TextFormat {
-                    font_id: egui::FontId::proportional(12.0),
-                    color: pal().muted,
-                    valign: egui::Align::Max,
-                    ..Default::default()
-                },
-            );
-            ui.add(egui::Label::new(job).truncate());
-        } else {
-            ui.add(egui::Label::new(RichText::new(text).font(semibold(23.0)).color(pal().text)).truncate());
-        }
-    }
-
-    /// Thin rounded progress bar in the card style.
-    fn progress_bar(ui: &mut egui::Ui, frac: f32, color: Color32) {
-        let w = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 7.0), egui::Sense::hover());
-        ui.painter().rect_filled(rect, 3.5, pal().card_inner);
-        if frac > 0.0 {
-            let mut fill = rect;
-            fill.max.x = rect.min.x + w * frac.clamp(0.0, 1.0);
-            ui.painter().rect_filled(fill, 3.5, color);
-        }
-    }
-
-    /// Sparkline of one history component (0 = down, 1 = up).
     /// A modern on/off toggle switch: a pill track with a
     /// sliding knob (animated), used instead of checkboxes.
     fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
@@ -2111,45 +1947,6 @@ impl FluxApp {
                 Self::toggle_switch(ui, on);
             });
         });
-    }
-
-    fn sparkline(ui: &mut egui::Ui, history: &[(f32, f32)], idx: usize, color: Color32) {
-        let w = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 28.0), egui::Sense::hover());
-        ui.painter().rect_filled(rect, 6.0, pal().card_inner);
-        if history.len() < 2 {
-            return;
-        }
-        let peak = history
-            .iter()
-            .map(|s| if idx == 0 { s.0 } else { s.1 })
-            .fold(1.0_f32, f32::max);
-        let step = rect.width() / (HISTORY_LEN - 1) as f32;
-        let start_x = rect.min.x;
-        let points: Vec<egui::Pos2> = history
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                let v = if idx == 0 { s.0 } else { s.1 };
-                let y = rect.max.y - 4.0 - (v / peak) * (rect.height() - 8.0);
-                egui::pos2(start_x + step * i as f32, y)
-            })
-            .collect();
-        let wash = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 28);
-        for w in points.windows(2) {
-            let (a, b) = (w[0], w[1]);
-            let ab = egui::pos2(a.x, rect.max.y);
-            let bb = egui::pos2(b.x, rect.max.y);
-            ui.painter().add(egui::Shape::convex_polygon(vec![a, b, bb], wash, Stroke::NONE));
-            ui.painter().add(egui::Shape::convex_polygon(vec![a, bb, ab], wash, Stroke::NONE));
-        }
-        ui.painter().add(egui::Shape::line(points.clone(), Stroke::new(1.8_f32, color)));
-        // Glowing head dot at the latest point
-        if let Some(&last_pt) = points.last() {
-            ui.painter().circle_filled(last_pt, 4.5, color.gamma_multiply(0.35));
-            ui.painter().circle_filled(last_pt, 2.5, color);
-            ui.painter().circle_filled(last_pt, 1.0, Color32::WHITE);
-        }
     }
 
     /// Mirror the live numbers and toggles into the taskbar dock
@@ -2509,16 +2306,6 @@ impl FluxApp {
             });
         });
         ui.add_space(12.0);
-    }
-
-    /// The tile behind a KPI card's glyph (44 px): the
-    /// concept's own treatment (measured from his concept
-    /// image, 2026-11-23) — a DEEP tint of the accent with
-    /// a 1 px rim a step lighter, the glyph in the full
-    /// accent on top. Not the bright solid fill he
-    /// rejected in v0.3.6, and not flat neutral either.
-    fn kpi_tile(p: &egui::Painter, rect: egui::Rect, fill: Color32) {
-        p.rect_filled(rect, 8.0, fill);
     }
 
     fn dashboard_body(&mut self, ui: &mut egui::Ui) {
@@ -3633,13 +3420,17 @@ impl FluxApp {
                                 3.5,
                                 if active { GREEN } else { Color32::from_rgb(100, 116, 139) },
                             );
-                            p.text(
-                                egui::pos2(sx + 14.0, cy),
-                                egui::Align2::LEFT_CENTER,
-                                if active { "Active" } else { "Idle" },
-                                egui::FontId::proportional(12.5),
-                                if active { pal().text } else { pal().muted },
-                            );
+                            // Dot only; the word is on hover.
+                            let _ = ui
+                                .interact(
+                                    egui::Rect::from_center_size(
+                                        egui::pos2(sx + 4.0, cy),
+                                        Vec2::splat(14.0),
+                                    ),
+                                    ui.make_persistent_id(format!("dash-st-{key}")),
+                                    egui::Sense::hover(),
+                                )
+                                .on_hover_text(if active { "Active" } else { "Idle" });
                             // rates + total — while the
                             // measurement engine is off,
                             // a rate cell shows "—" rather
@@ -3709,32 +3500,44 @@ impl FluxApp {
                                     } else {
                                         pal().border
                                     };
-                                    let bg = if bresp.hovered() || is_open {
-                                        pal().dd_hover
+                                    // At rest the limit is plain text (a set
+                                    // limit in the accent, "Unlimited" muted);
+                                    // the dropdown capsule appears only while
+                                    // the row is hovered or its menu is open.
+                                    let row_hot = ui.rect_contains_pointer(rect) || is_open;
+                                    if row_hot {
+                                        let bg = if bresp.hovered() || is_open {
+                                            pal().dd_hover
+                                        } else {
+                                            pal().card_inner
+                                        };
+                                        p.rect_filled(crect, 6.0, bg);
+                                        p.rect_stroke(crect, 6.0, Stroke::new(1.0_f32, lim_stroke));
+                                        let chx = crect.max.x - 12.0;
+                                        let chy = crect.center().y;
+                                        let chs = Stroke::new(1.4_f32, pal().nav_text);
+                                        p.line_segment(
+                                            [egui::pos2(chx - 3.5, chy - 1.5), egui::pos2(chx, chy + 2.0)],
+                                            chs,
+                                        );
+                                        p.line_segment(
+                                            [egui::pos2(chx, chy + 2.0), egui::pos2(chx + 3.5, chy - 1.5)],
+                                            chs,
+                                        );
+                                    }
+                                    let (lim_font, lim_col) = if cur.is_some() {
+                                        (semibold(12.5), accent())
+                                    } else if row_hot {
+                                        (egui::FontId::proportional(12.5), pal().text)
                                     } else {
-                                        pal().card_inner
+                                        (egui::FontId::proportional(12.5), pal().muted)
                                     };
-                                    p.rect_filled(crect, 6.0, bg);
-                                    p.rect_stroke(crect, 6.0, Stroke::new(1.0_f32, lim_stroke));
                                     p.text(
                                         egui::pos2(crect.min.x + 10.0, crect.center().y),
                                         egui::Align2::LEFT_CENTER,
                                         &label,
-                                        egui::FontId::proportional(12.5),
-                                        pal().text,
-                                    );
-                                    // Crisp thin stroked chevron (matches reference column,
-                                    // never flips upside-down on lower rows).
-                                    let chx = crect.max.x - 12.0;
-                                    let chy = crect.center().y;
-                                    let chs = Stroke::new(1.4_f32, pal().nav_text);
-                                    p.line_segment(
-                                        [egui::pos2(chx - 3.5, chy - 1.5), egui::pos2(chx, chy + 2.0)],
-                                        chs,
-                                    );
-                                    p.line_segment(
-                                        [egui::pos2(chx, chy + 2.0), egui::pos2(chx + 3.5, chy - 1.5)],
-                                        chs,
+                                        lim_font,
+                                        lim_col,
                                     );
                                     if bresp.clicked() {
                                         ui.memory_mut(|m| m.toggle_popup(popup_id));
@@ -6009,13 +5812,23 @@ impl FluxApp {
 
         // --- Appearance
         Self::settings_heading(ui, "Appearance");
-        let mut light = self.light_mode;
-        Self::setting_row(ui, "Theme", "Dark is the default. Light uses a warm off-white palette.", |ui| {
-            if Self::segmented(ui, &mut light, &["Dark", "Light"]) {
-                self.theme_dirty = true;
+        let mut mode = self.theme_mode as usize;
+        let changed = {
+            let mut c = false;
+            Self::setting_row(ui, "Theme", "System follows the Windows app theme.", |ui| {
+                c = Self::segmented_idx(ui, &mut mode, &["Dark", "Light", "System"]);
+            });
+            c
+        };
+        if changed {
+            self.theme_mode = mode.min(2) as u8;
+            match self.theme_mode {
+                0 => self.light_mode = false,
+                1 => self.light_mode = true,
+                _ => self.sys_theme_at = None,
             }
-        });
-        self.light_mode = light;
+            self.theme_dirty = true;
+        }
         ui.add_space(26.0);
 
         // --- Taskbar strip
@@ -6182,15 +5995,6 @@ impl FluxApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
         });
         ui.add_space(8.0);
-    }
-
-    /// Two-way segmented control over a bool: first label = false,
-    /// second = true. Returns true when the value changed.
-    fn segmented(ui: &mut egui::Ui, value: &mut bool, labels: &[&str; 2]) -> bool {
-        let mut idx = usize::from(*value);
-        let changed = Self::segmented_idx(ui, &mut idx, labels);
-        *value = idx == 1;
-        changed
     }
 
     /// Segmented control over an index. Right-to-left parents place
@@ -6567,7 +6371,6 @@ fn app_context_menu(
     });
 }
 
-
 impl eframe::App for FluxApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Apply a theme change (or the saved theme at
@@ -6576,6 +6379,25 @@ impl eframe::App for FluxApp {
         // persisting — the watchers below save only real
         // changes, so a plain launch no longer rewrites
         // settings.json.
+        // System theme: follow Windows' app theme, re-read every
+        // two seconds so a change in Windows settings shows up live.
+        if self.theme_mode == 2
+            && self
+                .sys_theme_at
+                .map(|t| t.elapsed() > Duration::from_secs(2))
+                .unwrap_or(true)
+        {
+            self.sys_theme_at = Some(Instant::now());
+            let light = windows_apps_light_theme();
+            if light != self.light_mode {
+                self.light_mode = light;
+                self.theme_dirty = true;
+            }
+        }
+        if self.theme_mode != self.theme_mode_saved {
+            self.theme_mode_saved = self.theme_mode;
+            self.persist_settings();
+        }
         if self.theme_dirty {
             LIGHT_MODE.store(
                 self.light_mode,
