@@ -435,11 +435,8 @@ fn green_text() -> Color32 {
 }
 
 
-/// Download accent: the icon CYAN #22D3EE (the user's
-/// order, 2026-11-26, v0.6.1 — it supersedes the spec
-/// file's green #22C55E at his word). Light mode uses a
-/// deepened cyan step so the text stays readable on
-/// near-white surfaces.
+/// Download accent: the concept's chart blue (#4c9dff dark,
+/// #1f6fd1 light).
 fn down_col() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         Color32::from_rgb(31, 111, 209)
@@ -448,9 +445,8 @@ fn down_col() -> Color32 {
     }
 }
 
-/// Upload accent: the icon VIOLET #8B5CF6 (v0.6.1, same
-/// order — upload was blue #3B82F6 before). Light mode
-/// uses a deepened violet step for readability.
+/// Upload accent: the concept's orange (#f0a14a dark,
+/// #b8650f light), a CVD-safe pair with the download blue.
 fn up_text() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         Color32::from_rgb(184, 101, 15)
@@ -593,13 +589,13 @@ fn theme_visuals(light: bool) -> egui::Visuals {
     v
 }
 
-const GREEN: Color32 = Color32::from_rgb(63, 185, 107); // Green-500 (success states only since v0.6.1)
-const CYAN: Color32 = Color32::from_rgb(76, 157, 255); // Icon token #22D3EE — download + gradient start (v0.6.1)
-const GRAD_INK: Color32 = Color32::WHITE; // Ink on the icon gradient (nav pill, primary buttons)
-const MID_BLUE: Color32 = Color32::from_rgb(47, 111, 208); // Icon token #5B8CF5 — flat primary / gradient mid (v0.6.1)
-const AMBER: Color32 = Color32::from_rgb(240, 161, 74); // Amber-500
-const RED: Color32 = Color32::from_rgb(239, 91, 91);   // Danger #EF4444 (Premium Blue palette, 2026-11-25)
-const PURPLE: Color32 = Color32::from_rgb(177, 140, 255); // Icon token #8B5CF6 violet — upload + gradient end (v0.6.1)
+const GREEN: Color32 = Color32::from_rgb(63, 185, 107); // concept --green #3fb96b (success states)
+const CYAN: Color32 = Color32::from_rgb(76, 157, 255); // concept --blue #4c9dff (live / download)
+const GRAD_INK: Color32 = Color32::WHITE; // ink on the primary surface (concept: #fff on --prim)
+const MID_BLUE: Color32 = Color32::from_rgb(47, 111, 208); // concept --prim #2f6fd0
+const AMBER: Color32 = Color32::from_rgb(240, 161, 74); // concept --orange #f0a14a
+const RED: Color32 = Color32::from_rgb(239, 91, 91); // concept --red #ef5b5b
+const PURPLE: Color32 = Color32::from_rgb(177, 140, 255); // concept --purple #b18cff
 /// "200 GB" / "1.5 TB" rendering of the monthly-limit setting.
 fn quota_label(gb: f64) -> String {
     if gb >= 1024.0 {
@@ -1086,10 +1082,12 @@ fn icon_gradient(p: &egui::Painter, rect: egui::Rect, radius: f32, alpha: u8) {
 /// the same hue, with a coloured glow under the tile.
 fn profile_accent(id: ProfileId) -> (Color32, Color32) {
     match id {
-        ProfileId::Gaming => (Color32::from_rgb(124, 58, 237), Color32::from_rgb(76, 29, 149)),
-        ProfileId::Work => (Color32::from_rgb(59, 130, 246), Color32::from_rgb(30, 58, 138)),
-        ProfileId::Balanced => (Color32::from_rgb(245, 158, 11), Color32::from_rgb(146, 64, 14)),
-        ProfileId::Unrestricted => (Color32::from_rgb(16, 185, 129), Color32::from_rgb(6, 95, 70)),
+        // Concept tones (purple, blue, orange, green) over a
+        // deeper step of the same hue.
+        ProfileId::Gaming => (Color32::from_rgb(122, 82, 224), Color32::from_rgb(78, 52, 150)),
+        ProfileId::Work => (Color32::from_rgb(47, 111, 208), Color32::from_rgb(29, 70, 135)),
+        ProfileId::Balanced => (Color32::from_rgb(214, 135, 50), Color32::from_rgb(140, 82, 20)),
+        ProfileId::Unrestricted => (Color32::from_rgb(46, 160, 95), Color32::from_rgb(25, 100, 58)),
     }
 }
 
@@ -1683,9 +1681,9 @@ impl FluxApp {
         let track = if *on {
             MID_BLUE
         } else if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-            Color32::from_rgb(203, 213, 225)
+            Color32::from_rgb(196, 200, 206) // concept --off
         } else {
-            Color32::from_rgb(38, 60, 79)
+            Color32::from_rgb(58, 62, 69) // concept --off
         };
         let painter = ui.painter();
         painter.rect_filled(rect, 10.5, track);
@@ -1851,7 +1849,7 @@ impl FluxApp {
             builder,
             move |vctx, _| {
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::none().fill(Color32::from_rgb(11, 21, 32)))
+                    .frame(egui::Frame::none().fill(Color32::from_rgb(13, 14, 16)))
                     .show(vctx, |ui| {
                         let rect = ui.max_rect();
                         let resp = ui.interact(rect, egui::Id::new("strip_area"), egui::Sense::click());
@@ -2195,7 +2193,7 @@ impl FluxApp {
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 Self::kpi_row(ui, |ui| {
                     let (tile, _) = ui.allocate_exact_size(Vec2::splat(TILE_SZ), egui::Sense::hover());
-                    Self::kpi_tile(ui.painter(), tile, pal().tile_green.0);
+                    Self::kpi_tile(ui.painter(), tile, pal().tile_blue.0);
                     paint_arrow(ui.painter(), tile.center(), g_col, true);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
@@ -2217,7 +2215,7 @@ impl FluxApp {
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 Self::kpi_row(ui, |ui| {
                     let (tile, _) = ui.allocate_exact_size(Vec2::splat(TILE_SZ), egui::Sense::hover());
-                    Self::kpi_tile(ui.painter(), tile, pal().tile_blue.0);
+                    Self::kpi_tile(ui.painter(), tile, pal().amber_bg);
                     paint_arrow(ui.painter(), tile.center(), b_col, false);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
@@ -2243,7 +2241,7 @@ impl FluxApp {
                     let db_col = if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
                         PURPLE
                     } else {
-                        Color32::from_rgb(236, 232, 255)
+                        tone("purple")
                     };
                     paint_database(ui.painter(), tile.center(), db_col);
                     ui.vertical(|ui| {
@@ -2274,8 +2272,8 @@ impl FluxApp {
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 0.0), egui::Sense::hover());
                 let row = Self::kpi_row(ui, |ui| {
                     let (tile, _) = ui.allocate_exact_size(Vec2::splat(TILE_SZ), egui::Sense::hover());
-                    Self::kpi_tile(ui.painter(), tile, if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) { Color32::from_rgb(209, 233, 229) } else { Color32::from_rgb(20, 36, 60) });
-                    paint_calendar(ui.painter(), tile.center(), if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) { pal().text } else { Color32::from_rgb(159, 180, 255) });
+                    Self::kpi_tile(ui.painter(), tile, pal().tile_blue.0);
+                    paint_calendar(ui.painter(), tile.center(), tone("yellow"));
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.label(RichText::new("Monthly Usage").size(12.5).color(pal().muted));
@@ -3132,7 +3130,7 @@ impl FluxApp {
                                 p.rect_filled(
                                     rect,
                                     0.0,
-                                    Color32::from_rgba_unmultiplied(244, 63, 94, 20),
+                                    Color32::from_rgba_unmultiplied(239, 91, 91, 20),
                                 );
                             } else if self.dash_panel.as_deref() == Some(key.as_str()) {
                                 p.rect_filled(rect, 0.0, pal().dd_hover);
@@ -3223,7 +3221,7 @@ impl FluxApp {
                             if rect.min.x + 28.0 + name_w > name_clip.max.x {
                                 let row_bg = if rule.blocked {
                                     blend_over(
-                                        Color32::from_rgba_unmultiplied(244, 63, 94, 20),
+                                        Color32::from_rgba_unmultiplied(239, 91, 91, 20),
                                         pal().card,
                                     )
                                 } else if self.dash_panel.as_deref() == Some(key.as_str()) {
@@ -3262,7 +3260,7 @@ impl FluxApp {
                             p.circle_filled(
                                 egui::pos2(sx + 4.0, cy),
                                 3.5,
-                                if active { GREEN } else { Color32::from_rgb(100, 116, 139) },
+                                if active { GREEN } else { tone("muted") },
                             );
                             p.text(
                                 egui::pos2(sx + 14.0, cy),
@@ -4249,7 +4247,7 @@ impl FluxApp {
                     tile_rect_out = Some(tile);
                     let tile_hovered = ui.rect_contains_pointer(tile);
                     let tile_fill = if rule.blocked {
-                        Color32::from_rgba_unmultiplied(244, 63, 94, 20)
+                        Color32::from_rgba_unmultiplied(239, 91, 91, 20)
                     } else if is_selected {
                         pal().nav_sel
                     } else if tile_hovered {
@@ -4326,7 +4324,7 @@ impl FluxApp {
                     if name_w > name_clip_w {
                         let row_bg = if rule.blocked {
                             blend_over(
-                                Color32::from_rgba_unmultiplied(244, 63, 94, 20),
+                                Color32::from_rgba_unmultiplied(239, 91, 91, 20),
                                 pal().card,
                             )
                         } else {
@@ -4378,13 +4376,9 @@ impl FluxApp {
                         )
                     } else {
                         (
-                            Color32::from_rgba_unmultiplied(16, 185, 129, 46),
-                            Color32::from_rgba_unmultiplied(16, 185, 129, 56),
-                            if light {
-                                Color32::from_rgb(4, 120, 87)
-                            } else {
-                                Color32::from_rgb(52, 211, 153)
-                            },
+                            Color32::from_rgba_unmultiplied(63, 185, 107, 46),
+                            Color32::from_rgba_unmultiplied(63, 185, 107, 56),
+                            ok_text(),
                         )
                     };
                     let badge_font = egui::FontId::proportional(11.0);
@@ -4615,8 +4609,8 @@ impl FluxApp {
                         );
                         let btn = if rule.blocked {
                             egui::Button::new(RichText::new("Unblock").color(danger_text()).size(12.5))
-                                .fill(Color32::from_rgba_unmultiplied(244, 63, 94, 41))
-                                .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(244, 63, 94, 61)))
+                                .fill(Color32::from_rgba_unmultiplied(239, 91, 91, 41))
+                                .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(239, 91, 91, 61)))
                         } else {
                             egui::Button::new(RichText::new("Block").color(pal().text).size(12.5))
                                 .fill(pal().card_inner)
@@ -4683,8 +4677,8 @@ impl FluxApp {
                             );
                             let btn = if rule.blocked {
                                 egui::Button::new(RichText::new("Unblock").color(danger_text()).size(12.5))
-                                    .fill(Color32::from_rgba_unmultiplied(244, 63, 94, 41))
-                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(244, 63, 94, 61)))
+                                    .fill(Color32::from_rgba_unmultiplied(239, 91, 91, 41))
+                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(239, 91, 91, 61)))
                             } else {
                                 egui::Button::new(RichText::new("Block").color(pal().text).size(12.5))
                                     .fill(pal().card_inner)
@@ -5004,8 +4998,8 @@ impl FluxApp {
                                             .size(12.5)
                                             .color(danger_text()),
                                     )
-                                    .fill(Color32::from_rgba_unmultiplied(244, 63, 94, 31))
-                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(244, 63, 94, 84)))
+                                    .fill(Color32::from_rgba_unmultiplied(239, 91, 91, 31))
+                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(239, 91, 91, 84)))
                                 } else {
                                     egui::Button::new(
                                         RichText::new("Block").size(13.5).color(pal().text),
@@ -6573,7 +6567,7 @@ impl eframe::App for FluxApp {
                         None => {
                             let (rect, _) =
                                 ui.allocate_exact_size(Vec2::new(34.0, 34.0), egui::Sense::hover());
-                            ui.painter().rect_filled(rect, 8.0, Color32::from_rgb(2, 124, 240));
+                            ui.painter().rect_filled(rect, 8.0, Color32::from_rgb(19, 35, 63));
                             let base = rect.max.y - 7.0;
                             for (i, h) in [8.0_f32, 13.0, 18.0].iter().enumerate() {
                                 let bx = rect.min.x + 7.0 + i as f32 * 8.0;

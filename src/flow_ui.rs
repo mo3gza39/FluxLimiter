@@ -209,7 +209,7 @@ fn paint_gate_post(painter: &egui::Painter, post: Rect, bar: Rect) {
         return;
     }
     let at = |y: f32| {
-        CYAN.lerp_to_gamma(PURPLE, ((y - bar.top()) / bar.height().max(1.0)).clamp(0.0, 1.0))
+        CYAN.lerp_to_gamma(AMBER, ((y - bar.top()) / bar.height().max(1.0)).clamp(0.0, 1.0))
     };
     let (ct, cb) = (at(post.top()), at(post.bottom()));
     let uv = egui::epaint::WHITE_UV;
@@ -475,7 +475,7 @@ impl FluxApp {
                 Pos2::new(rect.right() - 2.0, rect.bottom() - 8.0),
             ),
             Rounding::same(1.5),
-            PURPLE.gamma_multiply(0.55),
+            AMBER.gamma_multiply(0.55),
         );
 
         if self.snap.apps.is_empty() {
