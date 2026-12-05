@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 mod engine_client;
+mod icons;
 mod flow_ui;
 mod taskbar_dock;
 
@@ -399,49 +400,49 @@ struct Palette {
 /// otherwise reserved for data (down = cyan, up = violet, warning =
 /// amber, danger = red, connected = green).
 const DARK_PALETTE: Palette = Palette {
-    bg: Color32::from_rgb(14, 15, 18),
-    sidebar: Color32::from_rgb(19, 20, 24),
-    card: Color32::from_rgb(26, 28, 33),
-    card_inner: Color32::from_rgb(32, 35, 41),
-    tile: Color32::from_rgb(38, 42, 49),
-    border: Color32::from_rgb(44, 48, 56),
-    bar_track: Color32::from_rgb(42, 46, 54),
-    tile_green: (Color32::from_rgb(27, 58, 47), Color32::from_rgb(35, 80, 63)),
-    tile_blue: (Color32::from_rgb(23, 54, 70), Color32::from_rgb(30, 74, 96)),
-    tile_purple: (Color32::from_rgb(46, 42, 82), Color32::from_rgb(59, 53, 112)),
-    row_line: Color32::from_rgb(35, 38, 45),
-    muted: Color32::from_rgb(154, 160, 172),
-    text: Color32::from_rgb(241, 242, 244),
-    amber_bg: Color32::from_rgb(46, 36, 18),
-    dd_fill: Color32::from_rgb(20, 22, 26),
-    dd_hover: Color32::from_rgb(42, 46, 54),
-    dd_stroke: Color32::from_rgb(58, 63, 73),
-    nav_sel: Color32::from_rgb(41, 45, 53),
-    nav_hov: Color32::from_rgb(30, 33, 39),
-    nav_text: Color32::from_rgb(154, 160, 172),
+    bg: Color32::from_rgb(13, 14, 16),
+    sidebar: Color32::from_rgb(18, 20, 23),
+    card: Color32::from_rgb(21, 23, 26),
+    card_inner: Color32::from_rgb(26, 29, 33),
+    tile: Color32::from_rgb(29, 32, 37),
+    border: Color32::from_rgb(34, 37, 42),
+    bar_track: Color32::from_rgb(35, 38, 43),
+    tile_green: (Color32::from_rgb(22, 48, 31), Color32::from_rgb(29, 61, 40)),
+    tile_blue: (Color32::from_rgb(27, 42, 64), Color32::from_rgb(34, 53, 83)),
+    tile_purple: (Color32::from_rgb(38, 31, 61), Color32::from_rgb(48, 39, 77)),
+    row_line: Color32::from_rgb(27, 30, 34),
+    muted: Color32::from_rgb(154, 160, 166),
+    text: Color32::from_rgb(230, 232, 235),
+    amber_bg: Color32::from_rgb(58, 42, 20),
+    dd_fill: Color32::from_rgb(26, 29, 33),
+    dd_hover: Color32::from_rgb(35, 39, 45),
+    dd_stroke: Color32::from_rgb(42, 46, 52),
+    nav_sel: Color32::from_rgb(27, 42, 64),
+    nav_hov: Color32::from_rgb(26, 29, 34),
+    nav_text: Color32::from_rgb(201, 205, 211),
 };
 
 const LIGHT_PALETTE: Palette = Palette {
-    bg: Color32::from_rgb(241, 241, 239),
-    sidebar: Color32::from_rgb(235, 235, 232),
+    bg: Color32::from_rgb(243, 244, 246),
+    sidebar: Color32::from_rgb(247, 248, 250),
     card: Color32::from_rgb(255, 255, 255),
-    card_inner: Color32::from_rgb(246, 246, 244),
-    tile: Color32::from_rgb(237, 237, 234),
-    border: Color32::from_rgb(225, 225, 221),
-    bar_track: Color32::from_rgb(228, 228, 224),
-    tile_green: (Color32::from_rgb(221, 243, 230), Color32::from_rgb(198, 233, 213)),
-    tile_blue: (Color32::from_rgb(218, 238, 247), Color32::from_rgb(192, 225, 240)),
-    tile_purple: (Color32::from_rgb(232, 226, 251), Color32::from_rgb(215, 206, 247)),
-    row_line: Color32::from_rgb(236, 236, 233),
-    muted: Color32::from_rgb(92, 96, 104),
-    text: Color32::from_rgb(22, 24, 29),
-    amber_bg: Color32::from_rgb(251, 240, 213),
+    card_inner: Color32::from_rgb(243, 244, 246),
+    tile: Color32::from_rgb(238, 240, 243),
+    border: Color32::from_rgb(225, 228, 232),
+    bar_track: Color32::from_rgb(232, 234, 237),
+    tile_green: (Color32::from_rgb(222, 243, 229), Color32::from_rgb(203, 234, 214)),
+    tile_blue: (Color32::from_rgb(227, 238, 252), Color32::from_rgb(207, 226, 250)),
+    tile_purple: (Color32::from_rgb(236, 230, 252), Color32::from_rgb(221, 211, 250)),
+    row_line: Color32::from_rgb(238, 240, 242),
+    muted: Color32::from_rgb(95, 102, 112),
+    text: Color32::from_rgb(29, 32, 37),
+    amber_bg: Color32::from_rgb(251, 236, 214),
     dd_fill: Color32::from_rgb(255, 255, 255),
-    dd_hover: Color32::from_rgb(240, 240, 237),
-    dd_stroke: Color32::from_rgb(207, 207, 202),
-    nav_sel: Color32::from_rgb(255, 255, 255),
-    nav_hov: Color32::from_rgb(226, 226, 222),
-    nav_text: Color32::from_rgb(92, 96, 104),
+    dd_hover: Color32::from_rgb(236, 238, 241),
+    dd_stroke: Color32::from_rgb(208, 212, 218),
+    nav_sel: Color32::from_rgb(227, 238, 252),
+    nav_hov: Color32::from_rgb(236, 238, 241),
+    nav_text: Color32::from_rgb(61, 67, 75),
 };
 
 static LIGHT_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -485,9 +486,9 @@ fn cap_stroke() -> Color32 {
     // Icon palette (2026-11-26): the line follows the
     // palette border #1E3573.
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(225, 225, 221)
+        Color32::from_rgb(225, 228, 232)
     } else {
-        Color32::from_rgb(44, 48, 56)
+        Color32::from_rgb(42, 46, 52)
     }
 }
 
@@ -514,9 +515,9 @@ fn cap_hover_row() -> Color32 {
 fn cap_stroke_row() -> Color32 {
     // Same line as cap_stroke: the palette border colour.
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(225, 225, 221)
+        Color32::from_rgb(225, 228, 232)
     } else {
-        Color32::from_rgb(44, 48, 56)
+        Color32::from_rgb(42, 46, 52)
     }
 }
 
@@ -530,9 +531,9 @@ fn cap_stroke_row() -> Color32 {
 /// dark only).
 fn ok_text() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(4, 120, 87)
+        Color32::from_rgb(26, 122, 66)
     } else {
-        Color32::from_rgb(74, 222, 157)
+        Color32::from_rgb(95, 209, 138)
     }
 }
 
@@ -543,7 +544,7 @@ fn green_text() -> Color32 {
     // those hues uses these darker steps on light
     // surfaces. Dark mode keeps the accent consts.
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(21, 128, 61)
+        Color32::from_rgb(31, 138, 76)
     } else {
         GREEN
     }
@@ -557,9 +558,9 @@ fn green_text() -> Color32 {
 /// near-white surfaces.
 fn down_col() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(11, 108, 143)
+        Color32::from_rgb(31, 111, 209)
     } else {
-        Color32::from_rgb(56, 204, 242)
+        Color32::from_rgb(76, 157, 255)
     }
 }
 
@@ -568,15 +569,15 @@ fn down_col() -> Color32 {
 /// uses a deepened violet step for readability.
 fn up_text() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(106, 69, 209)
+        Color32::from_rgb(184, 101, 15)
     } else {
-        Color32::from_rgb(177, 151, 252)
+        Color32::from_rgb(240, 161, 74)
     }
 }
 
 fn amber_text() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(180, 83, 9)
+        Color32::from_rgb(184, 101, 15)
     } else {
         AMBER
     }
@@ -584,49 +585,49 @@ fn amber_text() -> Color32 {
 
 fn warn_text() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(146, 102, 8)
+        Color32::from_rgb(154, 90, 11)
     } else {
-        Color32::from_rgb(245, 181, 74)
+        Color32::from_rgb(245, 185, 113)
     }
 }
 
 fn warn_bg() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(254, 243, 199)
+        Color32::from_rgb(251, 236, 214)
     } else {
-        Color32::from_rgb(51, 39, 15)
+        Color32::from_rgb(58, 42, 20)
     }
 }
 
 fn warn_line() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(217, 119, 6)
+        Color32::from_rgb(224, 168, 104)
     } else {
-        Color32::from_rgb(107, 83, 28)
+        Color32::from_rgb(90, 66, 32)
     }
 }
 
 fn danger_text() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(190, 24, 60)
+        Color32::from_rgb(180, 35, 35)
     } else {
-        Color32::from_rgb(248, 113, 113)
+        Color32::from_rgb(255, 138, 138)
     }
 }
 
 fn danger_bg() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(253, 231, 235)
+        Color32::from_rgb(251, 225, 225)
     } else {
-        Color32::from_rgb(52, 20, 24)
+        Color32::from_rgb(58, 26, 26)
     }
 }
 
 fn danger_line() -> Color32 {
     if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        Color32::from_rgb(246, 165, 185)
+        Color32::from_rgb(240, 180, 180)
     } else {
-        Color32::from_rgb(120, 40, 44)
+        Color32::from_rgb(90, 42, 42)
     }
 }
 
@@ -708,13 +709,13 @@ fn theme_visuals(light: bool) -> egui::Visuals {
     v
 }
 
-const GREEN: Color32 = Color32::from_rgb(34, 197, 94); // Green-500 (success states only since v0.6.1)
-const CYAN: Color32 = Color32::from_rgb(34, 211, 238); // Icon token #22D3EE — download + gradient start (v0.6.1)
-const GRAD_INK: Color32 = Color32::from_rgb(6, 18, 46); // Ink on the icon gradient (nav pill, primary buttons)
-const MID_BLUE: Color32 = Color32::from_rgb(91, 140, 245); // Icon token #5B8CF5 — flat primary / gradient mid (v0.6.1)
-const AMBER: Color32 = Color32::from_rgb(245, 158, 11); // Amber-500
-const RED: Color32 = Color32::from_rgb(239, 68, 68);   // Danger #EF4444 (Premium Blue palette, 2026-11-25)
-const PURPLE: Color32 = Color32::from_rgb(139, 92, 246); // Icon token #8B5CF6 violet — upload + gradient end (v0.6.1)
+const GREEN: Color32 = Color32::from_rgb(63, 185, 107); // Green-500 (success states only since v0.6.1)
+const CYAN: Color32 = Color32::from_rgb(76, 157, 255); // Icon token #22D3EE — download + gradient start (v0.6.1)
+const GRAD_INK: Color32 = Color32::WHITE; // Ink on the icon gradient (nav pill, primary buttons)
+const MID_BLUE: Color32 = Color32::from_rgb(47, 111, 208); // Icon token #5B8CF5 — flat primary / gradient mid (v0.6.1)
+const AMBER: Color32 = Color32::from_rgb(240, 161, 74); // Amber-500
+const RED: Color32 = Color32::from_rgb(239, 91, 91);   // Danger #EF4444 (Premium Blue palette, 2026-11-25)
+const PURPLE: Color32 = Color32::from_rgb(177, 140, 255); // Icon token #8B5CF6 violet — upload + gradient end (v0.6.1)
 /// "200 GB" / "1.5 TB" rendering of the monthly-limit setting.
 fn quota_label(gb: f64) -> String {
     if gb >= 1024.0 {
@@ -1165,108 +1166,21 @@ fn query_net_info() -> Option<(String, bool)> {
     None
 }
 
-/// Points along an ellipse arc (angles in radians, screen
-/// coordinates — y down), for the hand-painted card glyphs.
-/// The Premium Blue window background (the user's gradient
-/// token, 2026-11-25): linear-gradient(110deg, #040C1C,
-/// #091428 55%, #030A17) — painted as a vertex-coloured mesh
-/// behind the page content, with a slight vertical falloff
-/// standing in for the 110deg tilt. Mesh because egui has no
-/// gradient fill; the window rect has no rounded corners to
-/// betray the square mesh.
+/// The window background behind the page content.
 fn paint_bg_gradient(p: &egui::Painter, rect: egui::Rect) {
-    // Window background (restyle): a very gentle neutral fall
-    // from the page colour (#0E0F12) at the top to a slightly
-    // darker step at the bottom, so cards sit on a neutral
-    // ground instead of navy.
-    let stops = [
-        Color32::from_rgb(14, 15, 18),
-        Color32::from_rgb(12, 13, 16),
-        Color32::from_rgb(9, 10, 13),
-    ];
-    let lerp = |a: u8, b: u8, u: f32| -> u8 { (a as f32 + (b as f32 - a as f32) * u).round() as u8 };
-    let cols = 28usize;
-    let mut mesh = egui::Mesh::default();
-    for i in 0..=cols {
-        let t = i as f32 / cols as f32;
-        let (a, b, u) = if t < 0.55 {
-            (stops[0], stops[1], t / 0.55)
-        } else {
-            (stops[1], stops[2], (t - 0.55) / 0.45)
-        };
-        let base = Color32::from_rgb(lerp(a.r(), b.r(), u), lerp(a.g(), b.g(), u), lerp(a.b(), b.b(), u));
-        let x = rect.min.x + rect.width() * t;
-        for v in [0.0f32, 1.0] {
-            let y = rect.min.y + rect.height() * v;
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: egui::pos2(x, y),
-                uv: egui::Pos2::ZERO,
-                color: base.gamma_multiply(1.0 - 0.18 * v),
-            });
-        }
-    }
-    for i in 0..cols {
-        let k = (i * 2) as u32;
-        mesh.indices.extend_from_slice(&[k, k + 1, k + 2, k + 1, k + 3, k + 2]);
-    }
-    p.add(egui::Shape::mesh(mesh));
+    // Concept redesign: the window ground is one flat tone
+    // (the design's --bg); depth comes from the card tones.
+    p.rect_filled(rect, 0.0, pal().bg);
 }
 
-/// The icon arc gradient (v0.6.1): cyan #22D3EE → mid-blue
-/// #5B8CF5 → violet #8B5CF6, painted as a vertex-coloured
-/// mesh whose columns are inset to follow the rounded
-/// corners. By the user's spec this gradient is RESERVED
-/// for the active nav item, the primary buttons, the Top
-/// Applications leader bar and the LIMITED badge accent —
-/// everything else paints flat token colours.
+/// The reserved accent surface (active nav item, primary
+/// buttons, leader bar, LIMITED badge accent).
 fn icon_gradient(p: &egui::Painter, rect: egui::Rect, radius: f32, alpha: u8) {
-    let stops = [
-        Color32::from_rgba_unmultiplied(34, 211, 238, alpha),
-        Color32::from_rgba_unmultiplied(91, 140, 245, alpha),
-        Color32::from_rgba_unmultiplied(139, 92, 246, alpha),
-    ];
-    let color_at = |t: f32| -> Color32 {
-        let (a, b, u) = if t < 0.5 {
-            (stops[0], stops[1], t / 0.5)
-        } else {
-            (stops[1], stops[2], (t - 0.5) / 0.5)
-        };
-        let l = |x: u8, y: u8| -> u8 { (x as f32 + (y as f32 - x as f32) * u).round() as u8 };
-        Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), alpha)
-    };
+    // Concept redesign: the reserved accent surface is the
+    // flat primary blue (#2f6fd0), no multi-hue gradient.
+    let c = Color32::from_rgba_unmultiplied(47, 111, 208, alpha);
     let r = radius.min(rect.height() / 2.0).min(rect.width() / 2.0);
-    // One column per pixel of width: with the old fixed 24
-    // columns a small corner radius fell entirely between two
-    // columns and the corner rendered as a long pointed taper
-    // (the user's catch on the Top Applications bar,
-    // 2026-11-26). Dense columns trace the true arc.
-    let cols = (rect.width().ceil() as usize).clamp(24, 512);
-    let mut mesh = egui::Mesh::default();
-    for i in 0..=cols {
-        let t = i as f32 / cols as f32;
-        let x = rect.min.x + rect.width() * t;
-        let inset = if x < rect.min.x + r {
-            let d = (rect.min.x + r) - x;
-            r - (r * r - d * d).max(0.0).sqrt()
-        } else if x > rect.max.x - r {
-            let d = x - (rect.max.x - r);
-            r - (r * r - d * d).max(0.0).sqrt()
-        } else {
-            0.0
-        };
-        for y in [rect.min.y + inset, rect.max.y - inset] {
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: egui::pos2(x, y),
-                uv: egui::Pos2::ZERO,
-                color: color_at(t),
-            });
-        }
-    }
-    for i in 0..cols {
-        let k = (i * 2) as u32;
-        mesh.indices.extend_from_slice(&[k, k + 1, k + 2, k + 1, k + 3, k + 2]);
-    }
-    p.add(egui::Shape::mesh(mesh));
+    p.rect_filled(rect, r, c);
 }
 
 /// (bright, deep) gradient pair per profile — the Profiles
