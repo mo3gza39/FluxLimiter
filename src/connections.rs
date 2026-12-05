@@ -66,7 +66,7 @@ pub fn process_info(pids: &[u32]) -> std::collections::HashMap<u32, (String, Str
         if out.contains_key(&pid) {
             continue;
         }
-        let (name, mut exe) = sys
+        let (name, exe) = sys
             .process(Pid::from_u32(pid))
             .map(|p| {
                 (
@@ -76,9 +76,7 @@ pub fn process_info(pids: &[u32]) -> std::collections::HashMap<u32, (String, Str
             })
             .unwrap_or_else(|| (format!("PID {pid}"), String::new()));
         #[cfg(windows)]
-        if exe.is_empty() {
-            exe = crate::win_tables::canonical_path(&name);
-        }
+        let exe = if exe.is_empty() { crate::win_tables::canonical_path(&name) } else { exe };
         out.insert(pid, (name, exe));
     }
     out

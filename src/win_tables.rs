@@ -18,34 +18,29 @@ fn table_bytes(kind_tcp: bool) -> Option<Vec<u8>> {
 }
 
 fn table_bytes_af(kind_tcp: bool, af: u32) -> Option<Vec<u8>> {
+    // The table can grow between the size query and the fill
+    // (sockets open all the time): retry with the new size and
+    // some headroom instead of returning nothing for this poll.
     let mut size: u32 = 0;
-    // First call asks for the required buffer size.
-    let rc = unsafe {
-        if kind_tcp {
-            GetExtendedTcpTable(None, &mut size, false, af,
-                                TCP_TABLE_OWNER_PID_ALL, 0)
-        } else {
-            GetExtendedUdpTable(None, &mut size, false, af,
-                                UDP_TABLE_OWNER_PID, 0)
+    for _ in 0..4 {
+        let mut buf = vec![0u8; size as usize];
+        let ptr = if buf.is_empty() { None } else { Some(buf.as_mut_ptr() as *mut _) };
+        let rc = unsafe {
+            if kind_tcp {
+                GetExtendedTcpTable(ptr, &mut size, false, af, TCP_TABLE_OWNER_PID_ALL, 0)
+            } else {
+                GetExtendedUdpTable(ptr, &mut size, false, af, UDP_TABLE_OWNER_PID, 0)
+            }
+        };
+        if rc == 0 && !buf.is_empty() {
+            return Some(buf);
         }
-    };
-    if rc != ERROR_INSUFFICIENT_BUFFER.0 && size == 0 {
-        return None;
-    }
-    let mut buf = vec![0u8; size as usize];
-    let rc = unsafe {
-        if kind_tcp {
-            GetExtendedTcpTable(Some(buf.as_mut_ptr() as *mut _), &mut size, false,
-                                af, TCP_TABLE_OWNER_PID_ALL, 0)
-        } else {
-            GetExtendedUdpTable(Some(buf.as_mut_ptr() as *mut _), &mut size, false,
-                                af, UDP_TABLE_OWNER_PID, 0)
+        if rc != ERROR_INSUFFICIENT_BUFFER.0 || size == 0 {
+            return None;
         }
-    };
-    if rc != 0 {
-        return None;
+        size += size / 8 + 1024;
     }
-    Some(buf)
+    None
 }
 
 fn count_connections() -> HashMap<u32, u32> {

@@ -864,6 +864,11 @@ struct FluxApp {
     /// table read (refreshed about once a second).
     conn_search: String,
     conn_cache: Option<(Instant, Vec<ConnView>)>,
+    /// Background read of the socket tables: the result slot
+    /// and a busy flag (the read includes a process scan, too
+    /// slow for the UI thread).
+    conn_job: Arc<Mutex<Option<Vec<ConnView>>>>,
+    conn_busy: Arc<std::sync::atomic::AtomicBool>,
     /// Dashboard table header sorting (the user's word,
     /// 2026-11-24): 0 = automatic busiest-first, 1 =
     /// Download, 2 = Upload, 3 = Total; highest first
@@ -960,6 +965,8 @@ impl Default for FluxApp {
             app_status: 0,
             conn_search: String::new(),
             conn_cache: None,
+            conn_job: Arc::new(Mutex::new(None)),
+            conn_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             dash_sort: 0,
             dash_sort_desc: true,
             dash_panel: None,
@@ -5485,10 +5492,29 @@ impl FluxApp {
             .as_ref()
             .map(|(t, _)| t.elapsed() >= Duration::from_millis(1500))
             .unwrap_or(true);
-        if stale {
-            self.conn_cache = Some((Instant::now(), read_connections()));
+        use std::sync::atomic::Ordering;
+        // Collect a finished background read.
+        if let Some(fresh) = self.conn_job.lock().ok().and_then(|mut j| j.take()) {
+            self.conn_cache = Some((Instant::now(), fresh));
+        }
+        if stale && !self.conn_busy.swap(true, Ordering::AcqRel) {
+            let job = self.conn_job.clone();
+            let busy = self.conn_busy.clone();
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let rows = read_connections();
+                if let Ok(mut j) = job.lock() {
+                    *j = Some(rows);
+                }
+                busy.store(false, Ordering::Release);
+                ctx.request_repaint();
+            });
         }
         ui.ctx().request_repaint_after(Duration::from_millis(1500));
+        if self.conn_cache.is_none() {
+            ui.label(RichText::new("Reading the connection table...").color(pal().muted));
+            return;
+        }
         // Borrow the table out of the cache for this frame (the
         // row loop needs `&mut self` for icons) and put it back
         // at the end instead of cloning it every frame.
@@ -5953,11 +5979,12 @@ impl FluxApp {
                 self.app_status = st;
                 self.app_cat = 0;
             }
-            NavTarget::Profile(id) => {
-                if id != self.rules.active_profile() {
-                    self.activate_profile(id);
-                }
-                return;
+            // Profile rows open the Profiles page, where the
+            // switch is an explicit Activate button: a stray click
+            // in the sidebar must not rewrite every rule and the
+            // firewall.
+            NavTarget::Profile(_) => {
+                self.page = Page::Profiles;
             }
         }
         if self.nav_pop_target != target {
@@ -6758,8 +6785,10 @@ impl eframe::App for FluxApp {
                                     if id == active_profile {
                                         resp.on_hover_text("The active profile")
                                     } else {
-                                        resp.on_hover_text("Click to switch every rule to this profile")
+                                        resp.on_hover_text("Open Profiles to activate this profile")
                                     }
+                                } else if r.target == NavTarget::Status(2) {
+                                    resp.on_hover_text("Running apps that are blocked. Every block, running or not, is on the Firewall page.")
                                 } else {
                                     resp
                                 };
