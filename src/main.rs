@@ -18,6 +18,7 @@ use eframe::egui;
 use egui::{Color32, RichText, Stroke, Vec2};
 use fluxlimiter::format::{format_bytes, format_speed, limit_label, parse_limit_kbps, LIMIT_PRESETS_KBPS};
 use fluxlimiter::monitor::{AppTraffic, NetworkMonitor, Snapshot};
+use fluxlimiter::connections::{endpoint, ConnRow};
 use fluxlimiter::rules::{ProfileId, Rule, RulesStore};
 use fluxlimiter::stats::StatsStore;
 use serde::{Deserialize, Serialize};
@@ -90,56 +91,6 @@ enum SortCol {
 /// clicked; the arrow marks the active sort column and its
 /// direction.
 
-/// The SONNET icon set (2026-11-28) as 32x32 white-on-alpha
-/// masks packed in `assets/ui_icons.b85` (20 icons in this
-/// order: 8 sidebar outlines, the same 8 filled "active"
-/// variants, then download, upload, block, shield). They are
-/// tinted at paint time, so one texture serves every colour
-/// state. If the asset ever fails to decode, the callers fall
-/// back to the previous hand-painted glyphs.
-const UI_ICON_PX: usize = 32;
-const UI_ICON_COUNT: usize = 20;
-const UI_ICON_ACTIVE_BASE: usize = 8;
-const UI_ICON_DOWNLOAD: usize = 16;
-const UI_ICON_UPLOAD: usize = 17;
-const UI_ICON_BLOCK: usize = 18;
-const UI_ICON_SHIELD: usize = 19;
-
-fn ui_icon_textures(ctx: &egui::Context) -> Option<&'static Vec<egui::TextureHandle>> {
-    static TEX: std::sync::OnceLock<Option<Vec<egui::TextureHandle>>> = std::sync::OnceLock::new();
-    TEX.get_or_init(|| {
-        let raw = b85_decode(include_str!("../assets/ui_icons.b85"));
-        let n = UI_ICON_PX * UI_ICON_PX * 4;
-        if raw.len() != n * UI_ICON_COUNT {
-            return None;
-        }
-        let mut v = Vec::with_capacity(UI_ICON_COUNT);
-        for i in 0..UI_ICON_COUNT {
-            let img = egui::ColorImage::from_rgba_unmultiplied(
-                [UI_ICON_PX, UI_ICON_PX],
-                &raw[i * n..(i + 1) * n],
-            );
-            v.push(ctx.load_texture(format!("ui-icon-{i}"), img, egui::TextureOptions::LINEAR));
-        }
-        Some(v)
-    })
-    .as_ref()
-}
-
-/// Paint icon `idx` of the set, centred in `rect`, tinted
-/// `tint`. Returns false when the set is unavailable so the
-/// caller can paint its fallback glyph.
-fn paint_ui_icon(p: &egui::Painter, idx: usize, rect: egui::Rect, tint: Color32) -> bool {
-    match ui_icon_textures(p.ctx()) {
-        Some(texs) if idx < texs.len() => {
-            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            p.image(texs[idx].id(), rect, uv, tint);
-            true
-        }
-        _ => false,
-    }
-}
-
 /// The sidebar's main pages.
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -151,24 +102,11 @@ enum Page {
     Monthly,
     Statistics,
     Settings,
+    Connections,
+    Firewall,
 }
 
 impl Page {
-    /// Position in the sidebar menu (drives the sliding
-    /// selection pill's target row).
-    fn index(self) -> usize {
-        match self {
-            Page::Dashboard => 0,
-            Page::Applications => 1,
-            Page::Flow => 2,
-            Page::Rules => 3,
-            Page::Profiles => 4,
-            Page::Monthly => 5,
-            Page::Statistics => 6,
-            Page::Settings => 7,
-        }
-    }
-
     fn title(self) -> &'static str {
         match self {
             Page::Dashboard => "Dashboard",
@@ -179,6 +117,8 @@ impl Page {
             Page::Monthly => "Monthly Usage",
             Page::Statistics => "Statistics",
             Page::Settings => "Settings",
+            Page::Connections => "Connections",
+            Page::Firewall => "Firewall",
         }
     }
 
@@ -192,156 +132,100 @@ impl Page {
             Page::Monthly => "Day-by-day totals for the current month",
             Page::Statistics => "Totals across everything FluxLimiter has recorded",
             Page::Settings => "Preferences, data location and about",
+            Page::Connections => "Every open TCP and UDP socket, by process",
+            Page::Firewall => "Applications blocked through Windows Firewall",
         }
     }
 }
 
-/// Hand-drawn navigation icons (16px box), one per page, drawn with
-/// the painter so they render identically everywhere. Monochrome:
-/// every icon is drawn with the caller's `color` only (muted when
-/// idle, cyan when selected). `scale` grows the icon around its
-/// center for the navigation "pop" animation (1.0 at rest).
-fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: Color32, scale: f32) {
-    {
-        // Sidebar icons from the SONNET set: the filled variant
-        // for the selected page, the outline otherwise. The
-        // 24-unit art has ~3 units of padding, so the box is a
-        // little larger than the 16 px slot to match its size.
-        let base = if color == down_col() { UI_ICON_ACTIVE_BASE } else { 0 };
-        let r = egui::Rect::from_center_size(rect.center(), Vec2::splat(21.0 * scale));
-        if paint_ui_icon(painter, base + page.index(), r, color) {
-            return;
-        }
-    }
-    let s = scale;
-    let c = rect.center();
-    let (x, y) = (c.x - 8.0 * s, c.y - 8.0 * s);
-    // One stroke weight for every outlined element.
-    let sw = 1.5 * s;
-    let stroke = Stroke::new(sw, color);
+/// The concept icon and tone for each page (see `icons.rs`;
+/// the same pairs the sidebar rows use).
+fn page_icon(page: Page) -> (&'static str, &'static str) {
     match page {
-        Page::Dashboard => {
-            // 2x2 grid of rounded squares.
-            for (dx, dy) in [(0.0, 0.0), (9.0, 0.0), (0.0, 9.0), (9.0, 9.0)] {
-                painter.rect_filled(
-                    egui::Rect::from_min_size(egui::pos2(x + dx * s, y + dy * s), Vec2::splat(6.5 * s)),
-                    1.8 * s,
-                    color,
-                );
-            }
-        }
-        Page::Applications => {
-            // Three list rows: rounded-square bullet + line.
-            for i in 0..3 {
-                let cy = y + (2.5 + i as f32 * 5.5) * s;
-                painter.rect_filled(
-                    egui::Rect::from_min_size(egui::pos2(x + 0.2 * s, cy - 1.8 * s), Vec2::splat(3.6 * s)),
-                    1.2 * s,
-                    color,
-                );
-                painter.rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::pos2(x + 6.0 * s, cy - 1.1 * s),
-                        egui::pos2(x + 15.5 * s, cy + 1.1 * s),
-                    ),
-                    1.0 * s,
-                    color,
-                );
-            }
-        }
-        Page::Flow => {
-            // Two stacked waves, round caps/joints via end dots.
-            for i in 0..2 {
-                let cy = y + (5.0 + i as f32 * 6.0) * s;
-                let mut prev: Option<egui::Pos2> = None;
-                for k in 0..=12 {
-                    let t = k as f32 / 12.0;
-                    let pt = egui::pos2(
-                        x + (0.5 + 15.0 * t) * s,
-                        cy + (t * std::f32::consts::TAU).sin() * 2.0 * s,
-                    );
-                    if let Some(pp) = prev {
-                        painter.line_segment([pp, pt], stroke);
-                    }
-                    painter.circle_filled(pt, sw * 0.5, color);
-                    prev = Some(pt);
-                }
-            }
-        }
-        Page::Rules => {
-            // Two slider tracks ending at ring knobs.
-            for (i, knob_x) in [(0, 10.5), (1, 5.0)] {
-                let cy = y + (4.5 + i as f32 * 7.0) * s;
-                for (a, b) in [(0.5, knob_x - 2.7), (knob_x + 2.7, 15.5)] {
-                    painter.rect_filled(
-                        egui::Rect::from_min_max(
-                            egui::pos2(x + a * s, cy - 0.75 * s),
-                            egui::pos2(x + b * s, cy + 0.75 * s),
-                        ),
-                        0.75 * s,
-                        color,
-                    );
-                }
-                // Outer radius 2.7, same as before.
-                painter.circle_stroke(egui::pos2(x + knob_x * s, cy), 1.95 * s, stroke);
-            }
-        }
-        Page::Monthly => {
-            // Calendar: outline, header strip, day dots, binder dots.
-            let r = egui::Rect::from_min_max(egui::pos2(x + 1.0 * s, y + 2.0 * s), egui::pos2(x + 15.0 * s, y + 15.0 * s));
-            painter.rect_stroke(r, 2.0 * s, stroke);
-            painter.rect_filled(
-                egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, r.min.y + 4.0 * s)),
-                1.0 * s,
-                color,
-            );
-            for (dx, dy) in [(4.0, 9.5), (8.0, 9.5), (12.0, 9.5), (4.0, 13.0), (8.0, 13.0)] {
-                painter.circle_filled(egui::pos2(x + dx * s, y + dy * s), 1.1 * s, color);
-            }
-            for dx in [3.5, 12.5] {
-                painter.circle_filled(egui::pos2(x + dx * s, y + 1.8 * s), 1.3 * s, color);
-            }
-        }
-        Page::Statistics => {
-            // Three ascending bars.
-            for (i, h) in [5.0_f32, 9.0, 13.5].iter().enumerate() {
-                let bx = x + (1.0 + i as f32 * 5.2) * s;
-                painter.rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::pos2(bx, y + (15.0 - h) * s),
-                        egui::pos2(bx + 3.6 * s, y + 15.0 * s),
-                    ),
-                    1.0 * s,
-                    color,
-                );
-            }
-        }
-        Page::Profiles => {
-            // Layers: three stacked rounded sheets, offset up-right;
-            // the top sheet is full strength, the lower two are tonal steps.
-            for i in 0..3 {
-                let off = i as f32 * 3.4 * s;
-                let r = egui::Rect::from_min_max(
-                    egui::pos2(x + (1.5 + off) * s, y + (9.5 - off) * s),
-                    egui::pos2(x + (11.5 + off) * s, y + (15.5 - off) * s),
-                );
-                painter.rect_filled(r, 2.0 * s, if i == 2 { color } else { color.gamma_multiply(0.55 + 0.2 * i as f32) });
-            }
-        }
-        Page::Settings => {
-            // Gear: eight teeth around a ring hub.
-            for i in 0..8 {
-                let a = i as f32 * std::f32::consts::FRAC_PI_4;
-                painter.circle_filled(
-                    egui::pos2(x + (8.0 + 6.1 * a.cos()) * s, y + (8.0 + 6.1 * a.sin()) * s),
-                    1.7 * s,
-                    color,
-                );
-            }
-            // Outer radius 4.4, same as the old hub disc.
-            painter.circle_stroke(egui::pos2(x + 8.0 * s, y + 8.0 * s), 3.65 * s, stroke);
-        }
+        Page::Dashboard => ("dash", "blue"),
+        Page::Applications => ("all", "blue"),
+        Page::Flow => ("flow", "teal"),
+        Page::Rules => ("rules", "purple"),
+        Page::Profiles => ("prof", "purple"),
+        Page::Monthly => ("cal", "yellow"),
+        Page::Statistics => ("stats", "yellow"),
+        Page::Settings => ("opts", "muted"),
+        Page::Connections => ("conn", "teal"),
+        Page::Firewall => ("fw", "green"),
     }
+}
+
+/// The concept's named accent tones, per theme. Sidebar icons
+/// carry these hues (identity only; labels stay in text inks).
+fn tone(name: &str) -> Color32 {
+    let l = LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed);
+    let (lt, dk) = match name {
+        "blue" => ((31, 111, 209), (76, 157, 255)),
+        "teal" => ((19, 150, 138), (47, 194, 180)),
+        "yellow" => ((179, 138, 0), (232, 197, 71)),
+        "purple" => ((122, 82, 224), (177, 140, 255)),
+        "green" => ((31, 138, 76), (63, 185, 107)),
+        "orange" => ((184, 101, 15), (240, 161, 74)),
+        "red" => ((210, 60, 60), (239, 91, 91)),
+        _ => ((107, 114, 124), (141, 147, 155)),
+    };
+    let (r, g, b) = if l { lt } else { dk };
+    Color32::from_rgb(r, g, b)
+}
+
+/// The selected-row border (the concept's --selb).
+fn sel_border() -> Color32 {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgb(156, 194, 245)
+    } else {
+        Color32::from_rgb(47, 90, 150)
+    }
+}
+
+/// One Connections-page row: a socket plus its owning
+/// process's name and executable path.
+#[derive(Clone)]
+struct ConnView {
+    row: ConnRow,
+    name: String,
+    exe: String,
+}
+
+/// Read the socket tables and resolve each owning PID once.
+fn read_connections() -> Vec<ConnView> {
+    let rows = fluxlimiter::connections::snapshot();
+    let pids: Vec<u32> = rows.iter().map(|r| r.pid).collect();
+    let info = fluxlimiter::connections::process_info(&pids);
+    let mut out: Vec<ConnView> = rows
+        .into_iter()
+        .map(|row| {
+            let (name, exe) = info
+                .get(&row.pid)
+                .cloned()
+                .unwrap_or_else(|| (format!("PID {}", row.pid), String::new()));
+            ConnView { row, name, exe }
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then(b.row.tcp.cmp(&a.row.tcp))
+            .then(a.row.local.1.cmp(&b.row.local.1))
+    });
+    out
+}
+
+/// Where a sidebar row leads.
+#[derive(Clone, Copy, PartialEq)]
+enum NavTarget {
+    Page(Page),
+    /// Applications filtered by category: 1 User, 2 System.
+    Cat(u8),
+    /// Applications filtered by state: 1 Limited, 2 Blocked, 3 Idle.
+    Status(u8),
+    /// Activate a ready-made profile.
+    Profile(ProfileId),
 }
 
 /// Per-app firewall apply state, tracked from the moment a
@@ -675,7 +559,7 @@ fn theme_visuals(light: bool) -> egui::Visuals {
     v.window_fill = p.card;
     v.extreme_bg_color = p.card_inner;
     v.faint_bg_color = p.card_inner;
-    v.window_rounding = egui::Rounding::same(16.0);
+    v.window_rounding = egui::Rounding::same(10.0);
     v.menu_rounding = egui::Rounding::same(8.0);
     v.window_shadow = theme_shadow(light);
     v.popup_shadow = theme_shadow(light);
@@ -914,7 +798,7 @@ struct FluxApp {
     /// Sidebar icon "pop" animation: the page last navigated
     /// to and when (in ctx time), driving a 0.30 s scale pop
     /// on that page's icon.
-    nav_pop_page: Page,
+    nav_pop_target: NavTarget,
     nav_pop_start: f64,
     /// The quick-limit popup's state, when it is open.
     quick_limit: Option<QuickLimit>,
@@ -966,6 +850,15 @@ struct FluxApp {
     /// session-only, separate from the Applications page.
     dash_search: String,
     dash_filter: u8,
+    /// Applications page filters set from the sidebar:
+    /// category (0 all, 1 User, 2 System) and state
+    /// (0 any, 1 Limited, 2 Blocked, 3 Idle).
+    app_cat: u8,
+    app_status: u8,
+    /// Connections page: search text and the last socket
+    /// table read (refreshed about once a second).
+    conn_search: String,
+    conn_cache: Option<(Instant, Vec<ConnView>)>,
     /// Dashboard table header sorting (the user's word,
     /// 2026-11-24): 0 = automatic busiest-first, 1 =
     /// Download, 2 = Upload, 3 = Total; highest first
@@ -1035,7 +928,7 @@ impl Default for FluxApp {
             sort_col: None,
             sort_asc: false,
             stats_period: 0,
-            nav_pop_page: Page::Dashboard,
+            nav_pop_target: NavTarget::Page(Page::Dashboard),
             nav_pop_start: 0.0,
             quick_limit: None,
             monthly_limit_gb: if settings.monthly_limit_gb.is_finite() && settings.monthly_limit_gb > 0.0 { settings.monthly_limit_gb } else { 200.0 },
@@ -1058,6 +951,10 @@ impl Default for FluxApp {
             notice_dismissed: settings.notice_dismissed,
             dash_search: String::new(),
             dash_filter: 0,
+            app_cat: 0,
+            app_status: 0,
+            conn_search: String::new(),
+            conn_cache: None,
             dash_sort: 0,
             dash_sort_desc: true,
             dash_panel: None,
@@ -1295,30 +1192,9 @@ fn paint_wifi(p: &egui::Painter, c: egui::Pos2, color: Color32) {
 /// instead of the Segoe UI arrow characters: a shaft with
 /// a two-line head, flipped for upload.
 fn paint_arrow(p: &egui::Painter, c: egui::Pos2, color: Color32, down: bool) {
-    let idx = if down { UI_ICON_DOWNLOAD } else { UI_ICON_UPLOAD };
-    if paint_ui_icon(p, idx, egui::Rect::from_center_size(c, Vec2::splat(26.0)), color) {
-        return;
-    }
-    let dir = if down { 1.0_f32 } else { -1.0 };
-    let top = egui::pos2(c.x, c.y - 8.5 * dir);
-    let tip = egui::pos2(c.x, c.y + 8.5 * dir);
-    let wings = [
-        egui::pos2(c.x - 6.0, c.y + 2.5 * dir),
-        egui::pos2(c.x + 6.0, c.y + 2.5 * dir),
-    ];
-    // Soft ambient glow in dark mode
-    if !LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        let g = Stroke::new(6.0_f32, color.gamma_multiply(0.18));
-        p.line_segment([top, tip], g);
-        for w in wings {
-            p.line_segment([w, tip], g);
-        }
-    }
-    let s = Stroke::new(2.5_f32, color);
-    p.line_segment([top, tip], s);
-    for w in wings {
-        p.line_segment([w, tip], s);
-    }
+    // Concept icon set: the dl / ul stroke arrows.
+    let r = egui::Rect::from_center_size(c, Vec2::splat(22.0));
+    icons::paint(p, if down { "dl" } else { "ul" }, r, color, 2.0);
 }
 
 /// The database glyph for the Daily Usage tile: a cylinder
@@ -1336,27 +1212,7 @@ fn paint_database(p: &egui::Painter, c: egui::Pos2, color: Color32) {
 
 /// The calendar glyph for the Monthly Usage tile.
 fn paint_calendar(p: &egui::Painter, c: egui::Pos2, color: Color32) {
-    // Monthly Usage glyph from the SONNET set (sidebar index 5).
-    if paint_ui_icon(p, Page::Monthly.index(), egui::Rect::from_center_size(c, Vec2::splat(26.0)), color) {
-        return;
-    }
-    let s = Stroke::new(1.9_f32, color);
-    let rect = egui::Rect::from_center_size(c + egui::vec2(0.0, 1.0), Vec2::new(18.0, 16.0));
-    p.rect_stroke(rect, 3.0, s);
-    p.line_segment(
-        [egui::pos2(rect.min.x, rect.min.y + 5.0), egui::pos2(rect.max.x, rect.min.y + 5.0)],
-        s,
-    );
-    for dx in [-4.5_f32, 4.5] {
-        p.line_segment(
-            [egui::pos2(c.x + dx, rect.min.y - 2.5), egui::pos2(c.x + dx, rect.min.y + 1.5)],
-            s,
-        );
-    }
-    p.line_segment(
-        [egui::pos2(c.x - 3.5, rect.max.y - 4.0), egui::pos2(c.x + 3.5, rect.min.y + 8.5)],
-        Stroke::new(1.7_f32, color),
-    );
+    icons::paint(p, "cal", egui::Rect::from_center_size(c, Vec2::splat(22.0)), color, 2.0);
 }
 
 /// Composite a translucent colour over an opaque
@@ -1405,87 +1261,17 @@ fn fade_right_edge(p: &egui::Painter, zone: egui::Rect, bg: Color32) {
 }
 
 fn paint_shield(p: &egui::Painter, rect: egui::Rect, blocked: bool, hovered: bool) {
-    {
-        // SONNET set: the block glyph while the app is blocked,
-        // the shield otherwise (same colour states as before).
-        let tint = if blocked {
-            danger_text()
-        } else if hovered {
-            pal().text
-        } else {
-            pal().muted
-        };
-        let idx = if blocked { UI_ICON_BLOCK } else { UI_ICON_SHIELD };
-        if paint_ui_icon(p, idx, egui::Rect::from_center_size(rect.center(), Vec2::splat(22.0)), tint) {
-            return;
-        }
-    }
-    let c = rect.center();
-    // The user's reference shield (sent 2026-11-26,
-    // replacing the concept trace): a centre peak on
-    // top, the top edge sweeping down to the corners,
-    // long curved sides closing on the bottom point —
-    // sampled from cubic curves — with the reference's
-    // two-tone split kept as a subtle shade over the
-    // right half.
-    fn cubic(
-        p0: egui::Pos2,
-        p1: egui::Pos2,
-        p2: egui::Pos2,
-        p3: egui::Pos2,
-        n: usize,
-        out: &mut Vec<egui::Pos2>,
-    ) {
-        for i in 1..=n {
-            let t = i as f32 / n as f32;
-            let u = 1.0 - t;
-            out.push(egui::pos2(
-                u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * p3.x,
-                u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * p3.y,
-            ));
-        }
-    }
-    let rel = |x: f32, y: f32| egui::pos2(c.x + x, c.y + y);
-    // Left half of the outline: peak → left corner →
-    // down the side → bottom point.
-    let mut pts: Vec<egui::Pos2> = vec![rel(0.0, -10.5)];
-    cubic(rel(0.0, -10.5), rel(-3.0, -8.8), rel(-6.5, -7.6), rel(-9.5, -7.4), 7, &mut pts);
-    pts.push(rel(-9.5, 0.0));
-    cubic(rel(-9.5, 0.0), rel(-9.5, 5.0), rel(-5.5, 8.6), rel(0.0, 10.5), 9, &mut pts);
-    // Right outline, bottom point back up to the peak.
-    let mut right: Vec<egui::Pos2> = vec![rel(0.0, 10.5)];
-    cubic(rel(0.0, 10.5), rel(5.5, 8.6), rel(9.5, 5.0), rel(9.5, 0.0), 9, &mut right);
-    right.push(rel(9.5, -7.4));
-    cubic(rel(9.5, -7.4), rel(6.5, -7.6), rel(3.0, -8.8), rel(0.0, -10.5), 7, &mut right);
-    // The two-tone right half: peak → centre line down
-    // → the right outline back up.
-    let mut half: Vec<egui::Pos2> = vec![rel(0.0, -10.5), rel(0.0, 10.5)];
-    half.extend_from_slice(&right[1..]);
-    let mut outline = pts.clone();
-    outline.extend_from_slice(&right[1..right.len() - 1]);
-    let color = if blocked {
+    // Concept icon set: the block glyph while the app is
+    // blocked, the firewall shield otherwise.
+    let tint = if blocked {
         danger_text()
     } else if hovered {
         pal().text
     } else {
         pal().muted
     };
-    if blocked {
-        p.add(egui::Shape::convex_polygon(
-            outline.clone(),
-            Color32::from_rgba_unmultiplied(244, 63, 94, 36),
-            Stroke::NONE,
-        ));
-        p.add(egui::Shape::convex_polygon(
-            half,
-            Color32::from_rgba_unmultiplied(244, 63, 94, 30),
-            Stroke::NONE,
-        ));
-    } else {
-        let shade = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26);
-        p.add(egui::Shape::convex_polygon(half, shade, Stroke::NONE));
-    }
-    p.add(egui::Shape::closed_line(outline, Stroke::new(2.0_f32, color)));
+    let name = if blocked { "block" } else { "fw" };
+    icons::paint(p, name, egui::Rect::from_center_size(rect.center(), Vec2::splat(17.0)), tint, 2.0);
 }
 
 /// The small settings file (alongside the rules). Parsed
@@ -1733,7 +1519,7 @@ impl FluxApp {
         egui::Frame::none()
             .fill(pal().card)
             .stroke(Stroke::new(1.0_f32, pal().border))
-            .rounding(16.0)
+            .rounding(8.0)
             .shadow(card_shadow())
             .inner_margin(16.0)
             .show(ui, add);
@@ -1750,7 +1536,7 @@ impl FluxApp {
             egui::Frame::none()
                 .fill(pal().card)
                 .stroke(Stroke::new(1.0_f32, pal().border))
-                .rounding(14.0)
+                .rounding(8.0)
                 .shadow(card_shadow())
                 .inner_margin(egui::Margin::symmetric(14.0, 6.0))
                 .show(ui, |ui| {
@@ -3856,7 +3642,7 @@ impl FluxApp {
         egui::Frame::none()
             .fill(pal().card_inner)
             .stroke(Stroke::new(1.0_f32, pal().border))
-            .rounding(12.0)
+            .rounding(8.0)
             .inner_margin(egui::Margin::same(10.0))
             .show(ui, |ui| {
                 let inner_w = (panel_w - 22.0).max(176.0);
@@ -4382,6 +4168,7 @@ impl FluxApp {
                 let query = self.search.to_lowercase();
                 let mut apps: Vec<_> = self.snap.apps.iter()
                     .filter(|a| query.is_empty() || a.name.to_lowercase().contains(&query))
+                    .filter(|a| self.app_passes_sidebar_filter(a))
                     .cloned()
                     .collect();
                 // Header-click sorting: DOWN/UP sort by
@@ -5244,7 +5031,7 @@ impl FluxApp {
             ui.add_space(12.0);
             egui::Frame::none()
                 .fill(pal().card_inner)
-                .rounding(12.0)
+                .rounding(8.0)
                 .inner_margin(egui::Margin::same(10.0))
                 .show(ui, |ui| {
                     ui.label(
@@ -5367,7 +5154,7 @@ impl FluxApp {
                 egui::Frame::window(&ctx.style())
                     .fill(pal().card)
                     .stroke(Stroke::new(1.0_f32, pal().border))
-                    .rounding(12.0)
+                    .rounding(8.0)
                     .inner_margin(egui::Margin::same(16.0)),
             )
             .show(ctx, |ui| {
@@ -5487,7 +5274,7 @@ impl FluxApp {
                     egui::Frame::none()
                         .fill(pal().card)
                         .stroke(Stroke::new(1.0_f32, pal().border))
-                        .rounding(12.0)
+                        .rounding(8.0)
                         .shadow(card_shadow())
                         .inner_margin(egui::Margin::same(16.0)),
                 )
@@ -5660,8 +5447,276 @@ impl FluxApp {
                 .color(pal().muted)
                 .size(12.0),
         );
+        if self.app_cat > 0 || self.app_status > 0 {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let what = match (self.app_status, self.app_cat) {
+                    (1, _) => "Showing apps with a saved limit.",
+                    (2, _) => "Showing blocked apps.",
+                    (3, _) => "Showing apps with no connections and no traffic this second.",
+                    (_, 1) => "Showing user applications.",
+                    _ => "Showing system processes (Windows folder or protected).",
+                };
+                ui.label(RichText::new(what).color(pal().text).size(12.0));
+                if ui.small_button("Show all").clicked() {
+                    self.app_cat = 0;
+                    self.app_status = 0;
+                }
+            });
+        }
         ui.add_space(10.0);
         self.apps_table_card(ui);
+    }
+
+    /// Connections page (concept redesign): every open socket
+    /// from the IP Helper owner tables -- the same source the
+    /// per-app connection counts use -- with its process,
+    /// protocol, endpoints and TCP state. The tables carry no
+    /// per-socket byte counts, so none are shown.
+    fn connections_page(&mut self, ui: &mut egui::Ui) {
+        let stale = self
+            .conn_cache
+            .as_ref()
+            .map(|(t, _)| t.elapsed() >= Duration::from_millis(1500))
+            .unwrap_or(true);
+        if stale {
+            self.conn_cache = Some((Instant::now(), read_connections()));
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(1500));
+        let all = self.conn_cache.as_ref().map(|(_, v)| v.clone()).unwrap_or_default();
+        let tcp_n = all.iter().filter(|c| c.row.tcp).count();
+        let udp_n = all.len() - tcp_n;
+        let est_n = all.iter().filter(|c| c.row.state == "Established").count();
+        let listen_n = all.iter().filter(|c| c.row.state == "Listen").count();
+
+        ui.horizontal(|ui| {
+            for (label, n, col) in [
+                ("TCP", tcp_n, tone("blue")),
+                ("UDP", udp_n, tone("teal")),
+                ("Established", est_n, tone("green")),
+                ("Listening", listen_n, tone("muted")),
+            ] {
+                egui::Frame::none()
+                    .fill(pal().card)
+                    .stroke(Stroke::new(1.0_f32, pal().border))
+                    .rounding(6.0)
+                    .inner_margin(egui::Margin::symmetric(10.0, 5.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 4.0, col);
+                            ui.label(RichText::new(label).color(pal().muted).size(12.0));
+                            ui.label(RichText::new(n.to_string()).color(pal().text).strong().size(12.5));
+                        });
+                    });
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.conn_search)
+                        .hint_text("Filter by app, address, port or state")
+                        .desired_width(260.0),
+                );
+            });
+        });
+        ui.add_space(10.0);
+
+        let q = self.conn_search.to_lowercase();
+        let rows: Vec<&ConnView> = all
+            .iter()
+            .filter(|c| {
+                q.is_empty()
+                    || c.name.to_lowercase().contains(&q)
+                    || endpoint(&c.row.local).contains(&q)
+                    || c.row.remote.as_ref().map(|r| endpoint(r).contains(&q)).unwrap_or(false)
+                    || c.row.state.to_lowercase().contains(&q)
+                    || (if c.row.tcp { "tcp" } else { "udp" }).contains(&q)
+                    || c.row.pid.to_string() == q
+            })
+            .collect();
+
+        if all.is_empty() {
+            Self::card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("No open connections were reported by Windows.").color(pal().muted));
+            });
+            return;
+        }
+
+        // Column x offsets (from the card's inner left edge).
+        const COLS: [(&str, f32); 6] = [
+            ("APPLICATION", 0.0),
+            ("PROTOCOL", 0.27),
+            ("LOCAL", 0.36),
+            ("REMOTE", 0.57),
+            ("STATE", 0.82),
+            ("PID", 0.94),
+        ];
+        Self::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let w = ui.available_width();
+            let (hdr, _) = ui.allocate_exact_size(Vec2::new(w, 20.0), egui::Sense::hover());
+            for (name, x) in COLS {
+                ui.painter().text(
+                    egui::pos2(hdr.min.x + x * w, hdr.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    name,
+                    egui::FontId::proportional(11.0),
+                    pal().muted,
+                );
+            }
+            ui.painter().hline(hdr.x_range(), hdr.max.y + 3.0, Stroke::new(1.0_f32, pal().row_line));
+            ui.add_space(6.0);
+            if rows.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new("No connection matches the filter.").color(pal().muted));
+                return;
+            }
+            const ROW_H: f32 = 28.0;
+            egui::ScrollArea::vertical()
+                .id_salt("conn-table")
+                .auto_shrink([false, false])
+                .show_rows(ui, ROW_H, rows.len(), |ui, range| {
+                    for c in &rows[range] {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), egui::Sense::hover());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(rect, 4.0, pal().nav_hov);
+                        }
+                        let tex = self.app_icon(ui.ctx(), &c.exe);
+                        let p = ui.painter();
+                        let cy = rect.center().y;
+                        let x = |f: f32| rect.min.x + f * w;
+                        let font = egui::FontId::proportional(12.5);
+                        let mono = egui::FontId::monospace(12.0);
+                        if let Some(t) = &tex {
+                            p.image(
+                                t.id(),
+                                egui::Rect::from_center_size(egui::pos2(x(0.0) + 9.0, cy), Vec2::splat(16.0)),
+                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        } else {
+                            icons::paint(
+                                p,
+                                "sys",
+                                egui::Rect::from_center_size(egui::pos2(x(0.0) + 9.0, cy), Vec2::splat(15.0)),
+                                pal().muted,
+                                2.0,
+                            );
+                        }
+                        let clip = |p: &egui::Painter, text: String, at: f32, until: f32, font: egui::FontId, col: Color32| {
+                            let mut job = egui::text::LayoutJob::simple_singleline(text, font, col);
+                            job.wrap = egui::text::TextWrapping::truncate_at_width((until - at - 8.0).max(10.0));
+                            let g = p.ctx().fonts(|f| f.layout_job(job));
+                            p.galley(egui::pos2(at, cy - g.size().y / 2.0), g, col);
+                        };
+                        clip(p, c.name.clone(), x(0.0) + 24.0, x(0.27), font.clone(), pal().text);
+                        clip(
+                            p,
+                            (if c.row.tcp { "TCP" } else { "UDP" }).to_string(),
+                            x(0.27),
+                            x(0.36),
+                            font.clone(),
+                            if c.row.tcp { tone("blue") } else { tone("teal") },
+                        );
+                        clip(p, endpoint(&c.row.local), x(0.36), x(0.57), mono.clone(), pal().text);
+                        clip(
+                            p,
+                            c.row.remote.as_ref().map(endpoint).unwrap_or_else(|| "-".to_string()),
+                            x(0.57),
+                            x(0.82),
+                            mono.clone(),
+                            pal().text,
+                        );
+                        let (st, st_col) = match c.row.state {
+                            "" => ("-", pal().muted),
+                            "Established" => ("Established", ok_text()),
+                            "Listen" => ("Listening", pal().muted),
+                            s => (s, warn_text()),
+                        };
+                        clip(p, st.to_string(), x(0.82), x(0.94), font.clone(), st_col);
+                        clip(p, c.row.pid.to_string(), x(0.94), rect.max.x + 8.0, mono, pal().muted);
+                        p.hline(rect.x_range(), rect.max.y, Stroke::new(1.0_f32, pal().row_line));
+                    }
+                });
+        });
+    }
+
+    /// Firewall page (concept redesign): every application
+    /// FluxLimiter has blocked through Windows Firewall, the
+    /// state of its firewall rule as last applied, and an
+    /// Unblock action that lifts both the rule and the block.
+    fn firewall_page(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new("Blocking adds a Windows Firewall rule for the executable; connections that were already open are not cut. Unblock removes the rule. Block an app from the Applications table or the Rules page.")
+                .color(pal().muted)
+                .size(12.0),
+        );
+        ui.add_space(10.0);
+        let mut blocked: Vec<Rule> = self.rules.all().into_iter().filter(|r| r.blocked).collect();
+        blocked.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        if blocked.is_empty() {
+            Self::card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.vertical_centered(|ui| {
+                    ui.add_space(18.0);
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::hover());
+                    icons::paint(ui.painter(), "fw", r, tone("green"), 1.8);
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("No applications are blocked").color(pal().text).strong().size(14.0));
+                    ui.label(RichText::new("Apps you block appear here with the state of their firewall rule.").color(pal().muted).size(12.5));
+                    ui.add_space(18.0);
+                });
+            });
+            return;
+        }
+        let states = self.fw_states.lock().map(|m| m.clone()).unwrap_or_default();
+        let mut unblock: Option<Rule> = None;
+        let count = blocked.len();
+        Self::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (i, rule) in blocked.iter().enumerate() {
+                let tex = self.app_icon(ui.ctx(), &rule.exe_path);
+                ui.push_id(&rule.exe_path, |ui| {
+                    ui.horizontal(|ui| {
+                        Self::icon_slot(ui, &tex);
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(&rule.name).strong().color(pal().text));
+                            ui.label(RichText::new(&rule.exe_path).color(pal().muted).size(11.5));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add_sized([78.0, 26.0], egui::Button::new("Unblock")).clicked() {
+                                unblock = Some(rule.clone());
+                            }
+                            ui.add_space(8.0);
+                            let (text, fg, bg) = match states.get(&rule.exe_path) {
+                                Some(FwState::Applied) => ("Rule active", ok_text(), pal().tile_green.0),
+                                Some(FwState::Pending) => ("Applying...", warn_text(), warn_bg()),
+                                Some(FwState::Failed) => ("Rule failed", danger_text(), danger_bg()),
+                                None => ("Blocked", danger_text(), danger_bg()),
+                            };
+                            egui::Frame::none()
+                                .fill(bg)
+                                .rounding(10.0)
+                                .inner_margin(egui::Margin::symmetric(9.0, 2.0))
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new(text).color(fg).strong().size(11.5));
+                                });
+                        });
+                    });
+                });
+                if i + 1 < count {
+                    ui.add_space(4.0);
+                    Self::divider(ui);
+                    ui.add_space(4.0);
+                }
+            }
+        });
+        if let Some(mut rule) = unblock {
+            let (exe, name) = (rule.exe_path.clone(), rule.name.clone());
+            rule.blocked = false;
+            self.rules.set(rule);
+            queue_firewall(&self.fw_result, &self.fw_states, &exe, &name, false);
+        }
     }
 
     /// Rules page: every saved rule, with block toggles and delete.
@@ -5836,14 +5891,82 @@ impl FluxApp {
                 .color(pal().muted),
         );
         if let Some(id) = activate {
-            let (to_block, to_unblock) = self.rules.activate(id);
-            for r in to_block {
-                queue_firewall(&self.fw_result, &self.fw_states, &r.exe_path, &r.name, true);
+            self.activate_profile(id);
+        }
+    }
+
+    /// Switch to a ready-made profile and reconcile Windows
+    /// Firewall with the new set's blocks (shared by the
+    /// Profiles page and the sidebar's profile rows).
+    fn activate_profile(&mut self, id: ProfileId) {
+        let (to_block, to_unblock) = self.rules.activate(id);
+        for r in to_block {
+            queue_firewall(&self.fw_result, &self.fw_states, &r.exe_path, &r.name, true);
+        }
+        for r in to_unblock {
+            queue_firewall(&self.fw_result, &self.fw_states, &r.exe_path, &r.name, false);
+        }
+    }
+
+    /// Act on a sidebar row.
+    fn navigate(&mut self, target: NavTarget, now: f64) {
+        match target {
+            NavTarget::Page(p) => {
+                self.page = p;
+                if p == Page::Applications {
+                    self.app_cat = 0;
+                    self.app_status = 0;
+                }
             }
-            for r in to_unblock {
-                queue_firewall(&self.fw_result, &self.fw_states, &r.exe_path, &r.name, false);
+            NavTarget::Cat(c) => {
+                self.page = Page::Applications;
+                self.app_cat = c;
+                self.app_status = 0;
+            }
+            NavTarget::Status(st) => {
+                self.page = Page::Applications;
+                self.app_status = st;
+                self.app_cat = 0;
+            }
+            NavTarget::Profile(id) => {
+                if id != self.rules.active_profile() {
+                    self.activate_profile(id);
+                }
+                return;
             }
         }
+        if self.nav_pop_target != target {
+            self.nav_pop_target = target;
+            self.nav_pop_start = now;
+        }
+    }
+
+    /// Sidebar state filters: 1 Limited (a saved limit, not
+    /// blocked), 2 Blocked, 3 Idle (no connections, no traffic
+    /// this second) -- the same "active" test as the dashboard.
+    fn app_state_matches(&self, a: &AppTraffic, state: u8) -> bool {
+        match state {
+            1 | 2 => {
+                let r = self.rules.get_or_default(&app_key(a), &a.name);
+                if state == 1 {
+                    r.has_limit() && !r.blocked
+                } else {
+                    r.blocked
+                }
+            }
+            3 => !(a.connections > 0 || a.down_rate > 0.0 || a.up_rate > 0.0),
+            _ => true,
+        }
+    }
+
+    /// Category + state filters chosen in the sidebar.
+    fn app_passes_sidebar_filter(&self, a: &AppTraffic) -> bool {
+        let cat_ok = match self.app_cat {
+            1 => app_category(a) == "User",
+            2 => app_category(a) == "System",
+            _ => true,
+        };
+        cat_ok && self.app_state_matches(a, self.app_status)
     }
 
     /// Settings page: the display toggles that used to live in
@@ -6431,11 +6554,11 @@ impl eframe::App for FluxApp {
 
         // ---------- sidebar ----------
         egui::SidePanel::left("sidebar")
-            .exact_width(208.0)
+            .exact_width(236.0)
             .frame(
                 egui::Frame::none()
                     .fill(pal().sidebar)
-                    .inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 14.0, bottom: 0.0 }),
+                    .inner_margin(egui::Margin { left: 8.0, right: 8.0, top: 14.0, bottom: 0.0 }),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -6470,170 +6593,250 @@ impl eframe::App for FluxApp {
                         ui.label(RichText::new("Network control").color(pal().muted).size(12.0));
                     });
                 });
-                // Clean top spacing below logo
-                ui.add_space(20.0);
-                let nav_items: [(Page, &str); 8] = [
-                    (Page::Dashboard, "Dashboard"),
-                    (Page::Applications, "Applications"),
-                    (Page::Flow, "Flow"),
-                    (Page::Rules, "Rules"),
-                    (Page::Profiles, "Profiles"),
-                    (Page::Monthly, "Monthly Usage"),
-                    (Page::Statistics, "Statistics"),
-                    (Page::Settings, "Settings"),
-                ];
-                let mut nav_rects: Vec<egui::Rect> = Vec::with_capacity(8);
-                let mut nav_resps: Vec<egui::Response> = Vec::with_capacity(8);
-                for i in 0..nav_items.len() {
-                    if i == 0 {
-                        Self::card_label(ui, "Menu", pal().muted);
-                        ui.add_space(8.0);
-                    }
-                    if i == 7 {
-                        ui.add_space(16.0);
-                        Self::card_label(ui, "System", pal().muted);
-                        ui.add_space(8.0);
-                    }
-                    let (rect, resp) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 37.0),
-                        egui::Sense::click(),
-                    );
-                    if resp.hovered() && self.page != nav_items[i].0 {
-                        ui.painter().rect_filled(rect, 9.0, pal().nav_hov);
-                    }
-                    nav_rects.push(rect);
-                    nav_resps.push(resp);
-                    ui.add_space(3.0);
-                }
-                // Animated selection pill: it slides to the
-                // selected item's row whenever the page changes,
-                // eased out over ~0.16 s — it starts fast and
-                // settles softly instead of crawling linearly.
-                #[derive(Clone, Copy, Default)]
-                struct PillAnim {
-                    from: f32,
-                    to: f32,
-                    start: f64,
-                    init: bool,
-                }
-                let target = nav_rects[self.page.index()];
+                ui.add_space(10.0);
+                // Unified sidebar (concept redesign): one sectioned
+                // list -- Monitor, Status, Control, Profiles, System --
+                // each row a coloured concept icon, a label and a
+                // muted count. Category and status rows open the
+                // Applications page with that filter applied.
                 let now = ctx.input(|i| i.time);
-                let (pill_y, pill_animating) = ctx.data_mut(|d| {
-                    let anim = d.get_temp_mut_or_default::<PillAnim>(egui::Id::new("nav-pill-anim"));
-                    if !anim.init {
-                        anim.from = target.min.y;
-                        anim.to = target.min.y;
-                        anim.init = true;
+                let apps_n = self.snap.apps.len();
+                let mut user_n = 0usize;
+                let mut sys_n = 0usize;
+                let mut status_n = [0usize; 4];
+                for a in &self.snap.apps {
+                    if app_category(a) == "System" {
+                        sys_n += 1;
+                    } else {
+                        user_n += 1;
                     }
-                    if (anim.to - target.min.y).abs() > 0.5 {
-                        // Retarget from the CURRENT eased position
-                        // so rapid page switches never jump.
-                        let t = ((now - anim.start) / 0.16).clamp(0.0, 1.0) as f32;
-                        let e = 1.0 - (1.0 - t).powi(3);
-                        anim.from += (anim.to - anim.from) * e;
-                        anim.to = target.min.y;
-                        anim.start = now;
+                    for st in 1..=3u8 {
+                        if self.app_state_matches(a, st) {
+                            status_n[st as usize] += 1;
+                        }
                     }
-                    let t = ((now - anim.start) / 0.16).clamp(0.0, 1.0) as f32;
-                    let e = 1.0 - (1.0 - t).powi(3);
-                    (anim.from + (anim.to - anim.from) * e, t < 1.0)
-                });
-                // Repaint AFTER data_mut returns: calling
-                // ctx.request_repaint() from inside the closure
-                // re-locks the context that data_mut already
-                // write-locks — a self-deadlock that froze the
-                // whole UI the first time the pill animated.
-                if pill_animating {
-                    ctx.request_repaint();
                 }
-                let pill = egui::Rect::from_min_size(
-                    egui::pos2(target.min.x, pill_y),
-                    Vec2::new(target.width(), 37.0),
-                );
-                let painter = ui.painter();
-                // The active nav item is a flat nav_sel pill
-                // (restyle); its icon paints in the data cyan
-                // its label too, and the badges in the text colour.
-                painter.rect_filled(pill, 9.0, pal().nav_sel);
-                for (i, (page, name)) in nav_items.iter().enumerate() {
-                    let rect = nav_rects[i];
-                    let selected = self.page == *page;
-                    let fg = if selected { down_col() } else { pal().nav_text };
-                    let icon_rect = egui::Rect::from_min_size(
-                        egui::pos2(rect.min.x + 12.0, rect.center().y - 8.0),
-                        Vec2::splat(16.0),
-                    );
-                    // The selected page's icon sits on a soft
-                    // accent glow and, right after navigation,
-                    // plays a small "pop": it scales up from
-                    // 0.72 with a slight ease-out-back
-                    // overshoot, so switching pages feels
-                    // alive instead of flat (the user's
-                    // request). 0.30 s, then it rests at 1.0.
-                    let mut scale = 1.0;
-                    if selected {
-                        if self.nav_pop_page == *page {
-                            let t = ((now - self.nav_pop_start) / 0.30).clamp(0.0, 1.0) as f32;
-                            if t < 1.0 {
-                                let u = t - 1.0;
-                                let f = 1.0 + 2.70158 * u * u * u + 1.70158 * u * u;
-                                scale = 0.72 + 0.28 * f;
-                                ctx.request_repaint();
+                let conn_n: u32 = self.snap.apps.iter().map(|a| a.connections).sum();
+                let rules_n = self.rules.len();
+                let blocked_rules = self.rules.all().iter().filter(|r| r.blocked).count();
+                let active_profile = self.rules.active_profile();
+                let cnt = |n: usize| if n > 0 { n.to_string() } else { String::new() };
+
+                struct Row {
+                    target: NavTarget,
+                    icon: &'static str,
+                    tone: &'static str,
+                    label: String,
+                    count: String,
+                    indent: f32,
+                    ok_count: bool,
+                }
+                let row = |target, icon, tone, label: &str, count: String, indent: f32| Row {
+                    target,
+                    icon,
+                    tone,
+                    label: label.to_string(),
+                    count,
+                    indent,
+                    ok_count: false,
+                };
+                let mut sections: Vec<(&str, Vec<Row>)> = vec![
+                    (
+                        "MONITOR",
+                        vec![
+                            row(NavTarget::Page(Page::Dashboard), "dash", "blue", "Dashboard", String::new(), 0.0),
+                            row(NavTarget::Page(Page::Applications), "all", "blue", "All Applications", cnt(apps_n), 0.0),
+                            row(NavTarget::Cat(1), "user", "blue", "User", cnt(user_n), 18.0),
+                            row(NavTarget::Cat(2), "sys", "muted", "System", cnt(sys_n), 18.0),
+                            row(NavTarget::Page(Page::Connections), "conn", "teal", "Connections", cnt(conn_n as usize), 0.0),
+                            row(NavTarget::Page(Page::Flow), "flow", "teal", "Flow", String::new(), 0.0),
+                            row(NavTarget::Page(Page::Statistics), "stats", "yellow", "Statistics", String::new(), 0.0),
+                            row(NavTarget::Page(Page::Monthly), "cal", "yellow", "Monthly Usage", String::new(), 0.0),
+                        ],
+                    ),
+                    (
+                        "STATUS",
+                        vec![
+                            row(NavTarget::Status(1), "limit", "orange", "Limited", cnt(status_n[1]), 0.0),
+                            row(NavTarget::Status(2), "block", "red", "Blocked", cnt(status_n[2]), 0.0),
+                            row(NavTarget::Status(3), "idle", "muted", "Idle", cnt(status_n[3]), 0.0),
+                        ],
+                    ),
+                    (
+                        "CONTROL",
+                        vec![
+                            row(NavTarget::Page(Page::Rules), "rules", "purple", "Rules", cnt(rules_n), 0.0),
+                            row(NavTarget::Page(Page::Firewall), "fw", "green", "Firewall", cnt(blocked_rules), 0.0),
+                        ],
+                    ),
+                    ("PROFILES", Vec::new()),
+                    (
+                        "SYSTEM",
+                        vec![row(NavTarget::Page(Page::Settings), "opts", "muted", "Settings", String::new(), 0.0)],
+                    ),
+                ];
+                for id in ProfileId::ALL {
+                    let active = id == active_profile;
+                    sections[3].1.push(Row {
+                        ok_count: active,
+                        ..row(
+                            NavTarget::Profile(id),
+                            "prof",
+                            "purple",
+                            id.label(),
+                            if active { "Active".to_string() } else { String::new() },
+                            0.0,
+                        )
+                    });
+                }
+                sections[3].1.push(row(NavTarget::Page(Page::Profiles), "edit", "muted", "Manage profiles", String::new(), 0.0));
+
+                // Which row shows as selected.
+                let current = match self.page {
+                    Page::Applications if self.app_status > 0 => NavTarget::Status(self.app_status),
+                    Page::Applications if self.app_cat > 0 => NavTarget::Cat(self.app_cat),
+                    p => NavTarget::Page(p),
+                };
+
+                const ROW_H: f32 = 30.0;
+                let status_h = 150.0;
+                let mut clicked: Option<NavTarget> = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("sidebar-nav")
+                    .max_height((ui.available_height() - status_h).max(120.0))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        let mut rects: Vec<(egui::Rect, usize, usize)> = Vec::new();
+                        let mut sel_rect: Option<egui::Rect> = None;
+                        for (si, (title, rows)) in sections.iter().enumerate() {
+                            ui.add_space(if si == 0 { 2.0 } else { 12.0 });
+                            ui.label(RichText::new(*title).size(11.0).strong().color(pal().muted));
+                            ui.add_space(4.0);
+                            for (ri, r) in rows.iter().enumerate() {
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), ROW_H),
+                                    egui::Sense::click(),
+                                );
+                                if resp.clicked() {
+                                    clicked = Some(r.target);
+                                }
+                                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if r.target == current {
+                                    sel_rect = Some(rect);
+                                } else if resp.hovered() {
+                                    ui.painter().rect_filled(rect, 5.0, pal().nav_hov);
+                                }
+                                rects.push((rect, si, ri));
+                                ui.add_space(2.0);
                             }
                         }
-                    }
-                    draw_nav_icon(painter, icon_rect, *page, if selected { down_col() } else { pal().nav_text }, scale);
-                    painter.text(
-                        egui::pos2(rect.min.x + 38.0, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        name,
-                        egui::FontId::proportional(13.5),
-                        fg,
-                    );
-                    if *page == Page::Applications {
-                        let active_count = self.snap.apps.iter().filter(|a| a.connections > 0).count();
-                        if active_count > 0 {
-                            let count_str = format!("{active_count}");
-                            let badge_fg = if selected { pal().text } else { pal().muted };
-                            let badge_font = egui::FontId::proportional(11.0);
-                            let bw = ctx.fonts(|f| {
-                                f.layout_no_wrap(count_str.clone(), badge_font.clone(), badge_fg)
-                                    .size()
-                                    .x
-                            }) + 16.0;
-                            let badge_rect = egui::Rect::from_min_max(
-                                egui::pos2(rect.max.x - 12.0 - bw, rect.center().y - 8.0),
-                                egui::pos2(rect.max.x - 12.0, rect.center().y + 8.0),
-                            );
-                            painter.rect_filled(badge_rect, 7.0, cap_fill());
-                            painter.rect_stroke(badge_rect, 7.0, Stroke::new(1.0_f32, cap_stroke()));
-                            painter.text(badge_rect.center(), egui::Align2::CENTER_CENTER, count_str, badge_font, badge_fg);
+                        // Sliding selection: the selected-row box
+                        // eases to its new row (~0.16 s, ease-out),
+                        // retargeting from where it is mid-flight.
+                        #[derive(Clone, Copy, Default)]
+                        struct PillAnim {
+                            from: f32,
+                            to: f32,
+                            start: f64,
+                            init: bool,
                         }
-                    } else if *page == Page::Rules {
-                        let rules_count = self.rules.len();
-                        if rules_count > 0 {
-                            let count_str = format!("{rules_count}");
-                            let badge_fg = if selected { pal().text } else { pal().muted };
-                            let badge_font = egui::FontId::proportional(11.0);
-                            let bw = ctx.fonts(|f| {
-                                f.layout_no_wrap(count_str.clone(), badge_font.clone(), badge_fg)
-                                    .size()
-                                    .x
-                            }) + 16.0;
-                            let badge_rect = egui::Rect::from_min_max(
-                                egui::pos2(rect.max.x - 12.0 - bw, rect.center().y - 8.0),
-                                egui::pos2(rect.max.x - 12.0, rect.center().y + 8.0),
+                        if let Some(target) = sel_rect {
+                            let (pill_y, animating) = ctx.data_mut(|d| {
+                                let anim = d.get_temp_mut_or_default::<PillAnim>(egui::Id::new("nav-pill-anim"));
+                                if !anim.init {
+                                    anim.from = target.min.y;
+                                    anim.to = target.min.y;
+                                    anim.init = true;
+                                }
+                                if (anim.to - target.min.y).abs() > 0.5 {
+                                    let t = ((now - anim.start) / 0.16).clamp(0.0, 1.0) as f32;
+                                    let e = 1.0 - (1.0 - t).powi(3);
+                                    anim.from += (anim.to - anim.from) * e;
+                                    anim.to = target.min.y;
+                                    anim.start = now;
+                                }
+                                let t = ((now - anim.start) / 0.16).clamp(0.0, 1.0) as f32;
+                                let e = 1.0 - (1.0 - t).powi(3);
+                                (anim.from + (anim.to - anim.from) * e, t < 1.0)
+                            });
+                            // Repaint outside data_mut: requesting it
+                            // inside re-locks the context (deadlock).
+                            if animating {
+                                ctx.request_repaint();
+                            }
+                            let pill = egui::Rect::from_min_size(egui::pos2(target.min.x, pill_y), target.size());
+                            let painter = ui.painter();
+                            painter.rect_filled(pill, 5.0, pal().nav_sel);
+                            painter.rect_stroke(pill, 5.0, Stroke::new(1.0_f32, sel_border()));
+                            // The concept's 3 px accent bar at the
+                            // sidebar's left edge.
+                            let bar = egui::Rect::from_min_max(
+                                egui::pos2(pill.min.x - 8.0, pill.min.y + 7.0),
+                                egui::pos2(pill.min.x - 5.0, pill.max.y - 7.0),
                             );
-                            painter.rect_filled(badge_rect, 7.0, cap_fill());
-                            painter.rect_stroke(badge_rect, 7.0, Stroke::new(1.0_f32, cap_stroke()));
-                            painter.text(badge_rect.center(), egui::Align2::CENTER_CENTER, count_str, badge_font, badge_fg);
+                            painter.rect_filled(
+                                bar,
+                                egui::Rounding { nw: 0.0, sw: 0.0, ne: 3.0, se: 3.0 },
+                                tone("blue"),
+                            );
                         }
-                    }
-                    if nav_resps[i].clicked() && self.page != *page {
-                        self.page = *page;
-                        self.nav_pop_page = *page;
-                        self.nav_pop_start = now;
-                    }
+                        let painter = ui.painter();
+                        for (rect, si, ri) in rects {
+                            let r = &sections[si].1[ri];
+                            let selected = r.target == current;
+                            let x0 = rect.min.x + 8.0 + r.indent;
+                            // Icon "pop" right after navigation:
+                            // scales up from 0.72 with a slight
+                            // ease-out-back overshoot (0.30 s).
+                            let mut scale = 1.0;
+                            if selected && self.nav_pop_target == r.target {
+                                let t = ((now - self.nav_pop_start) / 0.30).clamp(0.0, 1.0) as f32;
+                                if t < 1.0 {
+                                    let u = t - 1.0;
+                                    let f = 1.0 + 2.70158 * u * u * u + 1.70158 * u * u;
+                                    scale = 0.72 + 0.28 * f;
+                                    ctx.request_repaint();
+                                }
+                            }
+                            let icon_rect = egui::Rect::from_center_size(
+                                egui::pos2(x0 + 8.0, rect.center().y),
+                                Vec2::splat(16.0 * scale),
+                            );
+                            icons::paint(painter, r.icon, icon_rect, tone(r.tone), 2.0);
+                            let fg = if selected { pal().text } else { pal().nav_text };
+                            let font = egui::FontId::proportional(13.0);
+                            let right = if r.count.is_empty() {
+                                rect.max.x - 8.0
+                            } else {
+                                let cfont = egui::FontId::proportional(12.0);
+                                let ccol = if r.ok_count { ok_text() } else { pal().muted };
+                                let g = painter.text(
+                                    egui::pos2(rect.max.x - 10.0, rect.center().y),
+                                    egui::Align2::RIGHT_CENTER,
+                                    &r.count,
+                                    cfont,
+                                    ccol,
+                                );
+                                g.min.x - 8.0
+                            };
+                            // Label, elided to the space left of
+                            // the count.
+                            let max_w = (right - (x0 + 26.0)).max(10.0);
+                            let mut job = egui::text::LayoutJob::simple_singleline(r.label.clone(), font, fg);
+                            job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
+                            let galley = ctx.fonts(|f| f.layout_job(job));
+                            let pos = egui::pos2(x0 + 26.0, rect.center().y - galley.size().y / 2.0);
+                            if selected {
+                                // Faux-bold for the selected label (the
+                                // concept's weight 700): a second pass a
+                                // fraction of a pixel to the right.
+                                painter.galley(pos + Vec2::new(0.45, 0.0), galley.clone(), fg);
+                            }
+                            painter.galley(pos, galley, fg);
+                        }
+                    });
+                if let Some(t) = clicked {
+                    self.navigate(t, now);
                 }
 
                 // Status block pinned toward the bottom of the sidebar.
@@ -6641,7 +6844,7 @@ impl eframe::App for FluxApp {
                 egui::Frame::none()
                     .fill(pal().card)
                     .stroke(Stroke::new(1.0_f32, pal().border))
-                    .rounding(16.0)
+                    .rounding(8.0)
                     .shadow(card_shadow())
                     .inner_margin(10.0)
                     .show(ui, |ui| {
@@ -6729,9 +6932,28 @@ impl eframe::App for FluxApp {
                 // centre-aligned it floated mid-height,
                 // and a bottom-aligned layout row is
                 // the height-stealing trap.
+                let (icon, icon_tone) = match (self.page, self.app_status, self.app_cat) {
+                    (Page::Applications, 1, _) => ("limit", "orange"),
+                    (Page::Applications, 2, _) => ("block", "red"),
+                    (Page::Applications, 3, _) => ("idle", "muted"),
+                    (Page::Applications, _, 1) => ("user", "blue"),
+                    (Page::Applications, _, 2) => ("sys", "muted"),
+                    (p, _, _) => page_icon(p),
+                };
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::hover());
+                icons::paint(ui.painter(), icon, ir, tone(icon_tone), 2.0);
+                ui.add_space(2.0);
+                let title = match (self.page, self.app_status, self.app_cat) {
+                    (Page::Applications, 1, _) => "Limited Applications",
+                    (Page::Applications, 2, _) => "Blocked Applications",
+                    (Page::Applications, 3, _) => "Idle Applications",
+                    (Page::Applications, _, 1) => "User Applications",
+                    (Page::Applications, _, 2) => "System Applications",
+                    (p, _, _) => p.title(),
+                };
                 let mut job = egui::text::LayoutJob::default();
                 job.append(
-                    self.page.title(),
+                    title,
                     0.0,
                     egui::TextFormat {
                         font_id: egui::FontId::proportional(23.0),
@@ -6809,6 +7031,8 @@ impl eframe::App for FluxApp {
                 Page::Monthly => self.monthly_page(ui),
                 Page::Statistics => self.statistics_page(ui),
                 Page::Settings => self.settings_page(ui),
+                Page::Connections => self.connections_page(ui),
+                Page::Firewall => self.firewall_page(ui),
             }
         });
     }

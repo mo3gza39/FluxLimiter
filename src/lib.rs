@@ -1,4 +1,5 @@
 pub mod app_icons;
+pub mod connections;
 pub mod firewall;
 pub mod flow_view;
 pub mod format;

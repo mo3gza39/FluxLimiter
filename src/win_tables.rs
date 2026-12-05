@@ -14,14 +14,18 @@ use windows::Win32::NetworkManagement::IpHelper::{
 use windows::Win32::Networking::WinSock::AF_INET;
 
 fn table_bytes(kind_tcp: bool) -> Option<Vec<u8>> {
+    table_bytes_af(kind_tcp, AF_INET.0 as u32)
+}
+
+fn table_bytes_af(kind_tcp: bool, af: u32) -> Option<Vec<u8>> {
     let mut size: u32 = 0;
     // First call asks for the required buffer size.
     let rc = unsafe {
         if kind_tcp {
-            GetExtendedTcpTable(None, &mut size, false, AF_INET.0 as u32,
+            GetExtendedTcpTable(None, &mut size, false, af,
                                 TCP_TABLE_OWNER_PID_ALL, 0)
         } else {
-            GetExtendedUdpTable(None, &mut size, false, AF_INET.0 as u32,
+            GetExtendedUdpTable(None, &mut size, false, af,
                                 UDP_TABLE_OWNER_PID, 0)
         }
     };
@@ -32,10 +36,10 @@ fn table_bytes(kind_tcp: bool) -> Option<Vec<u8>> {
     let rc = unsafe {
         if kind_tcp {
             GetExtendedTcpTable(Some(buf.as_mut_ptr() as *mut _), &mut size, false,
-                                AF_INET.0 as u32, TCP_TABLE_OWNER_PID_ALL, 0)
+                                af, TCP_TABLE_OWNER_PID_ALL, 0)
         } else {
             GetExtendedUdpTable(Some(buf.as_mut_ptr() as *mut _), &mut size, false,
-                                AF_INET.0 as u32, UDP_TABLE_OWNER_PID, 0)
+                                af, UDP_TABLE_OWNER_PID, 0)
         }
     };
     if rc != 0 {
@@ -281,4 +285,97 @@ pub fn active_apps() -> Vec<AppTraffic> {
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     apps
+}
+
+/// Every row of the IPv4 and IPv6 TCP/UDP owner tables, one
+/// entry per socket, for the Connections page. Only what the
+/// tables report: protocol, endpoints, TCP state and owning
+/// PID (no per-socket byte counts exist in this API). TCP rows
+/// in TIME_WAIT / CLOSED and rows owned by PID 0 are skipped,
+/// matching `count_connections`.
+pub fn connections() -> Vec<crate::connections::ConnRow> {
+    use crate::connections::{port_from_net, tcp_state_name, ConnRow};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use windows::Win32::NetworkManagement::IpHelper::{MIB_TCP6ROW_OWNER_PID, MIB_UDP6ROW_OWNER_PID};
+    use windows::Win32::Networking::WinSock::AF_INET6;
+
+    fn rows<T>(buf: &[u8]) -> Vec<T> {
+        let mut out = Vec::new();
+        if buf.len() < 4 {
+            return out;
+        }
+        let n = u32::from_ne_bytes(buf[0..4].try_into().unwrap()) as usize;
+        let stride = std::mem::size_of::<T>();
+        // The v6 rows hold only u32 / u8 fields, so the first
+        // row starts at offset 4 for every table kind.
+        for i in 0..n {
+            let off = 4 + i * stride;
+            if off + stride > buf.len() {
+                break;
+            }
+            out.push(unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off) as *const T) });
+        }
+        out
+    }
+    let v4 = |a: u32| IpAddr::V4(Ipv4Addr::from(a.to_ne_bytes()));
+    let v6 = |a: [u8; 16]| IpAddr::V6(Ipv6Addr::from(a));
+
+    let mut out: Vec<ConnRow> = Vec::new();
+    if let Some(buf) = table_bytes_af(true, AF_INET.0 as u32) {
+        for r in rows::<MIB_TCPROW_OWNER_PID>(&buf) {
+            if r.dwState == 1 || r.dwState == 11 || r.dwOwningPid == 0 {
+                continue;
+            }
+            out.push(ConnRow {
+                pid: r.dwOwningPid,
+                tcp: true,
+                local: (v4(r.dwLocalAddr), port_from_net(r.dwLocalPort)),
+                remote: Some((v4(r.dwRemoteAddr), port_from_net(r.dwRemotePort))),
+                state: tcp_state_name(r.dwState),
+            });
+        }
+    }
+    if let Some(buf) = table_bytes_af(true, AF_INET6.0 as u32) {
+        for r in rows::<MIB_TCP6ROW_OWNER_PID>(&buf) {
+            if r.dwState == 1 || r.dwState == 11 || r.dwOwningPid == 0 {
+                continue;
+            }
+            out.push(ConnRow {
+                pid: r.dwOwningPid,
+                tcp: true,
+                local: (v6(r.ucLocalAddr), port_from_net(r.dwLocalPort)),
+                remote: Some((v6(r.ucRemoteAddr), port_from_net(r.dwRemotePort))),
+                state: tcp_state_name(r.dwState),
+            });
+        }
+    }
+    if let Some(buf) = table_bytes_af(false, AF_INET.0 as u32) {
+        for r in rows::<MIB_UDPROW_OWNER_PID>(&buf) {
+            if r.dwOwningPid == 0 {
+                continue;
+            }
+            out.push(ConnRow {
+                pid: r.dwOwningPid,
+                tcp: false,
+                local: (v4(r.dwLocalAddr), port_from_net(r.dwLocalPort)),
+                remote: None,
+                state: "",
+            });
+        }
+    }
+    if let Some(buf) = table_bytes_af(false, AF_INET6.0 as u32) {
+        for r in rows::<MIB_UDP6ROW_OWNER_PID>(&buf) {
+            if r.dwOwningPid == 0 {
+                continue;
+            }
+            out.push(ConnRow {
+                pid: r.dwOwningPid,
+                tcp: false,
+                local: (v6(r.ucLocalAddr), port_from_net(r.dwLocalPort)),
+                remote: None,
+                state: "",
+            });
+        }
+    }
+    out
 }

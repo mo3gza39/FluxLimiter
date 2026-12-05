@@ -40,6 +40,7 @@ const PATHS: &[(&str, &str)] = &[
     ("dash", "M4 4h7v9H4zM13 4h7v5h-7zM13 11h7v9h-7zM4 15h7v5H4z"),
     ("cal", "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"),
     ("plus", "M12 5v14M5 12h14"),
+    ("edit", "M4 20h4L19 9l-4-4L4 16z"),
     ("user", "M12 4a4 4 0 1 0 0 8a4 4 0 1 0 0-8zM4 20c1-4 4-6 8-6s7 2 8 6"),
 ];
 
@@ -317,4 +318,10 @@ mod tests {
             assert!((r - 8.0).abs() < 0.05, "point off circle: r={r}");
         }
     }
+}
+
+/// The flattened geometry of one icon (tests and tooling).
+#[allow(dead_code)]
+pub fn debug_polys(name: &str) -> Vec<Vec<Pos2>> {
+    cache().get(name).cloned().unwrap_or_default()
 }
