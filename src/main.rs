@@ -191,6 +191,15 @@ struct ConnView {
     exe: String,
 }
 
+/// Display name of a socket's state ("-" for UDP).
+fn conn_state_label(state: &str) -> &str {
+    match state {
+        "" => "-",
+        "Listen" => "Listening",
+        s => s,
+    }
+}
+
 /// Read the socket tables and resolve each owning PID once.
 fn read_connections() -> Vec<ConnView> {
     let rows = fluxlimiter::connections::snapshot();
@@ -1164,6 +1173,8 @@ fn paint_profile_icon(p: &egui::Painter, rect: egui::Rect, id: ProfileId) {
     }
 }
 
+/// Points along an ellipse arc (angles in radians, screen
+/// coordinates — y down), for the hand-painted card glyphs.
 fn ellipse_points(c: egui::Pos2, rx: f32, ry: f32, a0: f32, a1: f32, n: usize) -> Vec<egui::Pos2> {
     (0..=n)
         .map(|i| {
@@ -2414,7 +2425,8 @@ impl FluxApp {
                                     )
                                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                                 if r.clicked() {
-                                    self.page = Page::Applications;
+                                    let now = ui.ctx().input(|i| i.time);
+                                    self.navigate(NavTarget::Page(Page::Applications), now);
                                 }
                             });
                         });
@@ -5477,7 +5489,15 @@ impl FluxApp {
             self.conn_cache = Some((Instant::now(), read_connections()));
         }
         ui.ctx().request_repaint_after(Duration::from_millis(1500));
-        let all = self.conn_cache.as_ref().map(|(_, v)| v.clone()).unwrap_or_default();
+        // Borrow the table out of the cache for this frame (the
+        // row loop needs `&mut self` for icons) and put it back
+        // at the end instead of cloning it every frame.
+        let (stamp, all) = self.conn_cache.take().unwrap_or_else(|| (Instant::now(), Vec::new()));
+        self.connections_view(ui, &all);
+        self.conn_cache = Some((stamp, all));
+    }
+
+    fn connections_view(&mut self, ui: &mut egui::Ui, all: &[ConnView]) {
         let tcp_n = all.iter().filter(|c| c.row.tcp).count();
         let udp_n = all.len() - tcp_n;
         let est_n = all.iter().filter(|c| c.row.state == "Established").count();
@@ -5522,7 +5542,7 @@ impl FluxApp {
                     || c.name.to_lowercase().contains(&q)
                     || endpoint(&c.row.local).contains(&q)
                     || c.row.remote.as_ref().map(|r| endpoint(r).contains(&q)).unwrap_or(false)
-                    || c.row.state.to_lowercase().contains(&q)
+                    || conn_state_label(c.row.state).to_lowercase().contains(&q)
                     || (if c.row.tcp { "tcp" } else { "udp" }).contains(&q)
                     || c.row.pid.to_string() == q
             })
@@ -5570,6 +5590,9 @@ impl FluxApp {
                 .id_salt("conn-table")
                 .auto_shrink([false, false])
                 .show_rows(ui, ROW_H, rows.len(), |ui, range| {
+                    // The scroll bar may take width: size rows to
+                    // what is left inside the scroll area.
+                    let w = ui.available_width();
                     for c in &rows[range] {
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), egui::Sense::hover());
                         if resp.hovered() {
@@ -5615,17 +5638,25 @@ impl FluxApp {
                         clip(p, endpoint(&c.row.local), x(0.36), x(0.57), mono.clone(), pal().text);
                         clip(
                             p,
-                            c.row.remote.as_ref().map(endpoint).unwrap_or_else(|| "-".to_string()),
+                            // A listening socket's peer is the
+                            // unspecified 0.0.0.0:0 / [::]:0 -- shown
+                            // as "-" like UDP's absent peer.
+                            c.row
+                                .remote
+                                .as_ref()
+                                .filter(|r| !(r.0.is_unspecified() && r.1 == 0))
+                                .map(endpoint)
+                                .unwrap_or_else(|| "-".to_string()),
                             x(0.57),
                             x(0.82),
                             mono.clone(),
                             pal().text,
                         );
-                        let (st, st_col) = match c.row.state {
-                            "" => ("-", pal().muted),
-                            "Established" => ("Established", ok_text()),
-                            "Listen" => ("Listening", pal().muted),
-                            s => (s, warn_text()),
+                        let st = conn_state_label(c.row.state);
+                        let st_col = match c.row.state {
+                            "Established" => ok_text(),
+                            "" | "Listen" => pal().muted,
+                            _ => warn_text(),
                         };
                         clip(p, st.to_string(), x(0.82), x(0.94), font.clone(), st_col);
                         clip(p, c.row.pid.to_string(), x(0.94), rect.max.x + 8.0, mono, pal().muted);
@@ -6610,7 +6641,6 @@ impl eframe::App for FluxApp {
                         }
                     }
                 }
-                let conn_n: u32 = self.snap.apps.iter().map(|a| a.connections).sum();
                 let rules_n = self.rules.len();
                 let blocked_rules = self.rules.all().iter().filter(|r| r.blocked).count();
                 let active_profile = self.rules.active_profile();
@@ -6642,7 +6672,11 @@ impl eframe::App for FluxApp {
                             row(NavTarget::Page(Page::Applications), "all", "blue", "All Applications", cnt(apps_n), 0.0),
                             row(NavTarget::Cat(1), "user", "blue", "User", cnt(user_n), 18.0),
                             row(NavTarget::Cat(2), "sys", "muted", "System", cnt(sys_n), 18.0),
-                            row(NavTarget::Page(Page::Connections), "conn", "teal", "Connections", cnt(conn_n as usize), 0.0),
+                            // No count here: the per-app counts are
+                            // IPv4 only while the Connections page
+                            // lists IPv4 and IPv6, so a number here
+                            // would disagree with the page.
+                            row(NavTarget::Page(Page::Connections), "conn", "teal", "Connections", String::new(), 0.0),
                             row(NavTarget::Page(Page::Flow), "flow", "teal", "Flow", String::new(), 0.0),
                             row(NavTarget::Page(Page::Statistics), "stats", "yellow", "Statistics", String::new(), 0.0),
                             row(NavTarget::Page(Page::Monthly), "cal", "yellow", "Monthly Usage", String::new(), 0.0),
@@ -6702,6 +6736,11 @@ impl eframe::App for FluxApp {
                     .show(ui, |ui| {
                         let mut rects: Vec<(egui::Rect, usize, usize)> = Vec::new();
                         let mut sel_rect: Option<egui::Rect> = None;
+                        // The pill animates in content coordinates
+                        // (relative to the list's top), so scrolling
+                        // the sidebar moves it with its row instead
+                        // of making it ease after the row.
+                        let origin_y = ui.cursor().min.y;
                         for (si, (title, rows)) in sections.iter().enumerate() {
                             ui.add_space(if si == 0 { 2.0 } else { 12.0 });
                             ui.label(RichText::new(*title).size(11.0).strong().color(pal().muted));
@@ -6715,6 +6754,15 @@ impl eframe::App for FluxApp {
                                     clicked = Some(r.target);
                                 }
                                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                let resp = if let NavTarget::Profile(id) = r.target {
+                                    if id == active_profile {
+                                        resp.on_hover_text("The active profile")
+                                    } else {
+                                        resp.on_hover_text("Click to switch every rule to this profile")
+                                    }
+                                } else {
+                                    resp
+                                };
                                 if r.target == current {
                                     sel_rect = Some(rect);
                                 } else if resp.hovered() {
@@ -6735,18 +6783,19 @@ impl eframe::App for FluxApp {
                             init: bool,
                         }
                         if let Some(target) = sel_rect {
-                            let (pill_y, animating) = ctx.data_mut(|d| {
+                            let ty = target.min.y - origin_y;
+                            let (pill_rel, animating) = ctx.data_mut(|d| {
                                 let anim = d.get_temp_mut_or_default::<PillAnim>(egui::Id::new("nav-pill-anim"));
                                 if !anim.init {
-                                    anim.from = target.min.y;
-                                    anim.to = target.min.y;
+                                    anim.from = ty;
+                                    anim.to = ty;
                                     anim.init = true;
                                 }
-                                if (anim.to - target.min.y).abs() > 0.5 {
+                                if (anim.to - ty).abs() > 0.5 {
                                     let t = ((now - anim.start) / 0.16).clamp(0.0, 1.0) as f32;
                                     let e = 1.0 - (1.0 - t).powi(3);
                                     anim.from += (anim.to - anim.from) * e;
-                                    anim.to = target.min.y;
+                                    anim.to = ty;
                                     anim.start = now;
                                 }
                                 let t = ((now - anim.start) / 0.16).clamp(0.0, 1.0) as f32;
@@ -6758,7 +6807,7 @@ impl eframe::App for FluxApp {
                             if animating {
                                 ctx.request_repaint();
                             }
-                            let pill = egui::Rect::from_min_size(egui::pos2(target.min.x, pill_y), target.size());
+                            let pill = egui::Rect::from_min_size(egui::pos2(target.min.x, origin_y + pill_rel), target.size());
                             let painter = ui.painter();
                             painter.rect_filled(pill, 5.0, pal().nav_sel);
                             painter.rect_stroke(pill, 5.0, Stroke::new(1.0_f32, sel_border()));
