@@ -31,7 +31,9 @@ The app shows only numbers it measures. If it cannot measure a value yet, it say
 - **Profiles.** Each profile keeps its own limits and blocks. Activating one applies its set everywhere.
 - **Taskbar dock.** Live speeds sit in the taskbar, next to the tray. Hover to see today's traffic and this month's total. A floating strip replaces the dock when docking is not possible.
 - **Light and dark themes.** Pick one in Settings.
-- **Eight pages.** Dashboard, Applications, Flow, Rules, Profiles, Monthly Usage, Statistics and Settings.
+- **Ten pages, one sidebar.** Dashboard, Applications, Connections, Flow, Statistics, Monthly Usage, Rules, Firewall, Profiles and Settings, in one sectioned sidebar (Monitor, Status, Control, Profiles, System) with live counts. The User / System and Limited / Blocked / Idle rows open Applications already filtered.
+- **Connections.** Every open IPv4 and IPv6 TCP and UDP socket, with its owning app, endpoints, TCP state and PID, straight from the Windows socket tables. Windows does not report bytes per socket, so the page does not show any.
+- **Firewall.** Every app blocked through Windows Firewall, the state of its rule, and Unblock.
 
 ## Download and run
 
