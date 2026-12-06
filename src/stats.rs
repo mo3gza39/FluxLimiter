@@ -288,18 +288,6 @@ impl StatsStore {
         (r, s)
     }
 
-    /// Sum over every recorded day — the "All recorded"
-    /// total, without materialising thousands of date
-    /// strings the way a `last_days(3650)` scan did.
-    pub fn total_all(&self) -> (u64, u64) {
-        let (mut r, mut s) = (0u64, 0u64);
-        for d in self.file.days.values() {
-            r = r.saturating_add(d.received);
-            s = s.saturating_add(d.sent);
-        }
-        (r, s)
-    }
-
     pub fn current_month(&self) -> (u64, u64) {
         let t = today_string();
         self.month(&t[..7])

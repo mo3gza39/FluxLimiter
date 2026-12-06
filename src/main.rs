@@ -1,18 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! FluxLimiter - entirely-Rust edition.
 //!
-//! Layout follows the approved dashboard design: dark sidebar, four
-//! stat cards, Top Applications, 7-day stacked chart, Active
-//! Applications table with per-app limit dropdowns. Plus the
-//! TrafficMonitor-style taskbar speed strip (plain text, no themes).
-//! Speeds and limits are KB/s by the user's decision (settings can
-//! switch the speed display to bits).
+//! Layout follows the concept design: a menu bar, a sectioned
+//! sidebar (Monitor, Status, Control, Options), the page in the
+//! middle (Applications is home) and a status bar. Plus the
+//! taskbar speed dock. Speeds and limits are KB/s by the user's
+//! decision (settings can switch the speed display to bits).
 //!
-//! Design language: one card style (fill + 1px border + 12px
-//! rounding), small muted labels over large values, real sparklines
-//! from the measured 1-second samples, an honest amber banner while
-//! limits are stored-but-not-enforced, and ASCII-only text (egui's
-//! default font has no arrows/emoji glyphs).
+//! Design language: one card style (fill + 1px border + rounding),
+//! small muted labels over large values, real sparklines from the
+//! measured 1-second samples, the engine's real state in the
+//! status bar, and vector icons (egui's default font has no
+//! arrow/emoji glyphs).
 
 use eframe::egui;
 use egui::{Color32, RichText, Stroke, Vec2};
@@ -513,7 +512,7 @@ fn theme_visuals(light: bool) -> egui::Visuals {
     ] {
         w.rounding = egui::Rounding::same(6.0);
     }
-    // Every widget wears the dashboard limit capsule's
+    // Every widget wears the old limit capsule's
     // spec, generalized app-wide at the user's word
     // (2026-11-26): card_inner fill, a 1 px border
     // line, dd_hover on hover/open, radius 6 — so the
@@ -681,7 +680,7 @@ struct QuickLimit {
 }
 
 /// The Monthly-limit editor's working state (opened by
-/// clicking the Monthly KPI card).
+/// the Monthly Usage page or Options).
 struct MonthlyEdit {
     limit_text: String,
     unit_tb: bool,
@@ -780,11 +779,8 @@ struct FluxApp {
     icon_cache: std::collections::HashMap<String, Option<egui::TextureHandle>>,
     /// The apps-table row the user selected (its rule key:
     /// the exe path, "System", or "name:{name}"), whose
-    /// detail panel shows beside the table. None = no panel.
+    /// detail pane shows under the table. None = no pane.
     selected_app: Option<String>,
-    /// Whether the user dismissed the floating "limits are
-    /// not enforced yet" notice (persisted in settings.json).
-    notice_dismissed: bool,
     /// Applications page filters set from the sidebar:
     /// category (0 all, 1 User, 2 System) and state
     /// (0 any, 1 Limited, 2 Blocked, 3 Idle).
@@ -894,7 +890,6 @@ impl Default for FluxApp {
             dev_avatar: None,
             icon_cache: std::collections::HashMap::new(),
             selected_app: None,
-            notice_dismissed: settings.notice_dismissed,
             app_cat: 0,
             app_status: 0,
             conn_search: String::new(),
@@ -1110,7 +1105,6 @@ const DOCK_FACES: [&str; 8] = [
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
-    notice_dismissed: bool,
     light_mode: bool,
     use_bits: bool,
     show_strip: bool,
@@ -1130,7 +1124,6 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            notice_dismissed: false,
             light_mode: false,
             use_bits: true,
             show_strip: true,
@@ -1257,7 +1250,6 @@ impl FluxApp {
     /// merely launching the app must not rewrite the file).
     fn persist_settings(&self) {
         save_settings(&Settings {
-            notice_dismissed: self.notice_dismissed,
             light_mode: self.light_mode,
             use_bits: self.use_bits,
             show_strip: self.show_strip,
@@ -1410,7 +1402,7 @@ impl FluxApp {
             *s = text;
         }
         dock.pressure.store(
-            fluxlimiter::flow_view::dock_pressure_level(gate.active, gate.max_queued, gate.recent_drop),
+            fluxlimiter::pressure::dock_pressure_level(gate.active, gate.max_queued, gate.recent_drop),
             Ordering::Relaxed,
         );
         dock.visible.store(self.show_strip, Ordering::Relaxed);
@@ -1917,7 +1909,7 @@ impl FluxApp {
 
     /// Sidebar state filters: 1 Limited (a saved limit, not
     /// blocked), 2 Blocked, 3 Idle (no connections, no traffic
-    /// this second) -- the same "active" test as the dashboard.
+    /// this second) -- the same "active" test as the Status column.
     fn app_state_matches(&self, a: &AppTraffic, state: u8) -> bool {
         match state {
             1 | 2 => {
@@ -2177,7 +2169,7 @@ impl eframe::App for FluxApp {
         // and hand it to the engine-link worker when it
         // changed. Diffing here — instead of hooking every
         // edit site — means quick-limit saves, panel edits,
-        // dashboard dropdowns and profile activations all
+        // right-click menus and profile activations all
         // reach the service's engine with no per-site code.
         if self.engine_sync_at.elapsed() >= std::time::Duration::from_secs(1) {
             self.engine_sync_at = Instant::now();

@@ -1,10 +1,8 @@
 //! The limiter's queue state for the taskbar dock: whether any
-//! limited app is queueing or has just dropped packets. (This
-//! used to live with the Flow page, which the concept redesign
-//! removed; the dock still needs it.)
+//! limited app is queueing or has just dropped packets.
 
 use super::*;
-use fluxlimiter::flow_view::drop_delta;
+use fluxlimiter::pressure::drop_delta;
 use std::collections::HashMap;
 
 /// Remembers the engine's cumulative drop counters between

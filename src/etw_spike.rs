@@ -54,7 +54,6 @@ const PROVIDER: GUID = GUID::from_values(
 );
 const EVENT_CONTROL_CODE_ENABLE_PROVIDER: u32 = 1;
 const TRACE_LEVEL_VERBOSE: u8 = 5;
-const ERROR_ALREADY_EXISTS: u32 = 183;
 
 static STOP: AtomicBool = AtomicBool::new(false);
 static SESSION_HANDLE: Mutex<u64> = Mutex::new(0);
