@@ -223,8 +223,9 @@ pub(super) fn table(
             ui.set_width(ui.available_width());
             let w = ui.available_width();
             let (hdr, _) = ui.allocate_exact_size(Vec2::new(w, 36.0), egui::Sense::hover());
-            ui.painter().rect_filled(hdr, egui::Rounding { nw: 8.0, ne: 8.0, sw: 0.0, se: 0.0 }, pal().card);
-            ui.painter().hline(hdr.x_range(), hdr.max.y, Stroke::new(1.0_f32, pal().border));
+            ui.painter().rect_filled(hdr, egui::Rounding { nw: 8.0, ne: 8.0, sw: 0.0, se: 0.0 }, th_col());
+            ui.painter().hline(hdr.x_range(), hdr.max.y - 0.5, Stroke::new(1.0_f32, pal().border));
+            let outer_w = w;
             for (n, x) in cols {
                 ui.painter().text(
                     egui::pos2(hdr.min.x + 14.0 + x * (w - 28.0), hdr.center().y),
@@ -245,7 +246,9 @@ pub(super) fn table(
                 .max_height(max_h)
                 .auto_shrink([false, true])
                 .show_rows(ui, row_h, rows, |ui, range| {
-                    let w = ui.available_width();
+                    // The header's grid, so values sit under
+                    // their headings.
+                    let w = outer_w;
                     for i in range {
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, row_h), egui::Sense::hover());
                         if resp.hovered() {
@@ -310,14 +313,21 @@ pub(super) fn daily_chart(ui: &mut egui::Ui, days: &[(String, u64, u64)], height
         return;
     }
     let n = days.len();
-    let gap = if n > 14 { 4.0 } else { 14.0 };
-    let bw = ((plot.width() - gap * (n as f32 - 1.0)) / n as f32).max(2.0);
+    // Each day gets an equal slot; the bar is centred in it
+    // and never wider than 30 pt, so a short period does not
+    // turn into a few giant blocks.
+    let slot = plot.width() / n as f32;
+    let gap = if n > 14 { 4.0 } else { 10.0 };
+    let bw = (slot - gap).clamp(2.0, 30.0);
     let hover = ui.input(|i| i.pointer.hover_pos());
     let step = if n > 14 { 5 } else { 1 };
     let mut tip: Option<(egui::Pos2, String)> = None;
     for (i, (date, down, up)) in days.iter().enumerate() {
-        let x0 = plot.min.x + i as f32 * (bw + gap);
-        let col = egui::Rect::from_min_max(egui::pos2(x0, plot.min.y), egui::pos2(x0 + bw, plot.max.y));
+        let x0 = plot.min.x + i as f32 * slot + (slot - bw) / 2.0;
+        let col = egui::Rect::from_min_max(
+            egui::pos2(plot.min.x + i as f32 * slot, plot.min.y),
+            egui::pos2(plot.min.x + (i + 1) as f32 * slot, plot.max.y),
+        );
         let hd = plot.height() * (*down as f64 / top) as f32;
         let hu = plot.height() * (*up as f64 / top) as f32;
         let hovered = hover.map(|h| col.contains(h)).unwrap_or(false);
@@ -405,6 +415,16 @@ fn top_apps(ui: &mut egui::Ui, entries: &[(String, String, u64, u64)], limit: us
     }
 }
 
+/// Days in a calendar month (Gregorian leap years).
+fn days_in_month(y: i32, m: u32) -> u32 {
+    match m {
+        2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
 /// A plain card with a bold 14 px title.
 fn titled_card(ui: &mut egui::Ui, title: &str, right: impl FnOnce(&mut egui::Ui), add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none()
@@ -429,30 +449,60 @@ impl FluxApp {
     // Statistics
     // -----------------------------------------------------------
     pub(super) fn statistics_page(&mut self, ui: &mut egui::Ui) {
-        let n = if self.stats_days == 30 { 30 } else { 7 };
+        // Period: the whole calendar month (default, every day
+        // of it on the chart, future days empty), or the last
+        // 7 / 30 days.
+        let cur = match self.stats_days {
+            7 => 1,
+            30 => 2,
+            _ => 0,
+        };
         page_head(ui, "stats", "yellow", "Statistics", |ui| {
+            ui.label(RichText::new("Traffic history and the apps behind it.").color(pal().muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(i) = segmented(ui, &["7 days", "30 days"], if n == 30 { 1 } else { 0 }, false) {
-                    self.stats_days = if i == 1 { 30 } else { 7 };
+                if let Some(i) = segmented(ui, &["This month", "7 days", "30 days"], cur, false) {
+                    self.stats_days = [0, 7, 30][i];
                 }
             });
         });
-        let days = self.stats.last_days(n);
-        let pn = if n == 30 { "Last 30 days" } else { "Last 7 days" };
+        let today_n = self.stats.last_days(1).first().map(|d| d.0.clone()).unwrap_or_default();
+        let (days, n, pn) = match cur {
+            1 => (self.stats.last_days(7), 7usize, "Last 7 days".to_string()),
+            2 => (self.stats.last_days(30), 30, "Last 30 days".to_string()),
+            _ => {
+                let dom: usize = today_n.get(8..10).and_then(|d| d.parse().ok()).unwrap_or(1);
+                let mut days = self.stats.last_days(dom);
+                let (y, m): (i32, u32) = (
+                    today_n.get(0..4).and_then(|v| v.parse().ok()).unwrap_or(2000),
+                    today_n.get(5..7).and_then(|v| v.parse().ok()).unwrap_or(1),
+                );
+                for d in dom + 1..=days_in_month(y, m) as usize {
+                    days.push((format!("{y:04}-{m:02}-{d:02}"), 0, 0));
+                }
+                (days, dom, "This month".to_string())
+            }
+        };
         let sd: u64 = days.iter().map(|d| d.1).sum();
         let su: u64 = days.iter().map(|d| d.2).sum();
         let peak = days.iter().max_by_key(|d| d.1 + d.2).cloned();
         let (md, mu) = self.stats.current_month();
-        let apps = self.stats.apps_last_days(n as i64);
+        let apps = if cur == 0 { self.stats.apps_current_month() } else { self.stats.apps_last_days(n as i64) };
         egui::ScrollArea::vertical().id_salt("stats-scroll").show(ui, |ui| {
             content_frame(ui, |ui| {
                 ui.columns(4, |c| {
-                    kpi_card(&mut c[0], "Downloaded", &format_bytes(sd), pal().text, pn);
-                    kpi_card(&mut c[1], "Uploaded", &format_bytes(su), pal().text, pn);
-                    let avg = if days.is_empty() { 0 } else { (sd + su) / days.len() as u64 };
+                    kpi_card(&mut c[0], "Downloaded", &format_bytes(sd), pal().text, &pn);
+                    kpi_card(&mut c[1], "Uploaded", &format_bytes(su), pal().text, &pn);
+                    let avg = (sd + su) / n.max(1) as u64;
                     let peak_s = peak.as_ref().map(|p| format!("Peak: {} \u{00b7} {}", p.0, format_bytes(p.1 + p.2))).unwrap_or_default();
                     kpi_card(&mut c[2], "Daily average", &format_bytes(avg), pal().text, &peak_s);
-                    kpi_card(&mut c[3], "This month", &format_bytes(md + mu), pal().text, &format!("of {}", quota_label(self.monthly_limit_gb)));
+                    if cur == 0 {
+                        // Month view: the totals above already are
+                        // this month, so the fourth card projects it.
+                        let proj = (sd + su) / n.max(1) as u64 * days.len() as u64;
+                        kpi_card(&mut c[3], "Projected month", &format_bytes(proj), pal().text, "at this month's daily pace");
+                    } else {
+                        kpi_card(&mut c[3], "This month", &format_bytes(md + mu), pal().text, &format!("of {}", quota_label(self.monthly_limit_gb)));
+                    }
                 });
                 ui.add_space(12.0);
                 titled_card(ui, "Daily usage", chart_legend, |ui| daily_chart(ui, &days, 220.0));
@@ -895,6 +945,7 @@ impl FluxApp {
                     || c.name.to_lowercase().contains(&q)
                     || endpoint(&c.row.local).contains(&q)
                     || c.row.remote.as_ref().map(|r| endpoint(r).contains(&q)).unwrap_or(false)
+                    || super::apps_page::remote_text(c.row.remote.as_ref()).0.to_lowercase().contains(&q)
                     || conn_state_label(c.row.state).to_lowercase().contains(&q)
                     || (if c.row.tcp { "tcp" } else { "udp" }).contains(&q)
                     || c.row.pid.to_string() == q
@@ -918,7 +969,7 @@ impl FluxApp {
                 kpi_card(&mut c[3], "Listening", &lis.to_string(), pal().text, "");
             });
             ui.add_space(12.0);
-            let cols = [("Application", 0.0), ("Protocol", 0.26), ("Local", 0.35), ("Remote", 0.56), ("State", 0.81), ("PID", 0.93)];
+            let cols = [("Application", 0.0), ("Protocol", 0.22), ("Local", 0.30), ("Remote host", 0.47), ("State", 0.82), ("PID", 0.93)];
             let h = ui.available_height() - 8.0;
             table(ui, "conn-table", &cols, rows.len(), 32.0, h, "No connection matches the filter.", |ui, i, rect, x| {
                 let c = rows[i];
@@ -932,14 +983,7 @@ impl FluxApp {
                 cell(ui, x(0) + 24.0, rect, x(1) - x(0) - 32.0, c.name.clone(), pal().text, 13.0);
                 cell(ui, x(1), rect, 60.0, if c.row.tcp { "TCP" } else { "UDP" }, if c.row.tcp { tone("blue") } else { tone("teal") }, 12.5);
                 cell(ui, x(2), rect, x(3) - x(2) - 8.0, endpoint(&c.row.local), pal().text, 12.5);
-                let remote = c
-                    .row
-                    .remote
-                    .as_ref()
-                    .filter(|r| !(r.0.is_unspecified() && r.1 == 0))
-                    .map(endpoint)
-                    .unwrap_or_else(|| "\u{2014}".to_string());
-                cell(ui, x(3), rect, x(4) - x(3) - 8.0, remote, pal().text, 12.5);
+                super::apps_page::remote_cell(ui.painter(), egui::pos2(x(3), rect.center().y), c.row.remote.as_ref(), x(4) - x(3) - 8.0);
                 let st_col = match c.row.state {
                     "Established" => ok_text(),
                     "" | "Listen" => pal().muted,
@@ -993,6 +1037,29 @@ impl FluxApp {
                         group(ui, "Taskbar", |ui| {
                             setrow(ui, "Taskbar speed strip", "Live download and upload speeds docked next to the tray clock", |ui| {
                                 Self::toggle_switch(ui, &mut self.show_strip);
+                            });
+                            setrow(ui, "Font", "The typeface of the speed text", |ui| {
+                                egui::ComboBox::from_id_salt("dock-face").width(200.0).selected_text(self.dock_font.face.as_str()).show_ui(ui, |ui| {
+                                    for f in DOCK_FACES {
+                                        ui.selectable_value(&mut self.dock_font.face, f.to_string(), f);
+                                    }
+                                });
+                            });
+                            setrow(ui, "Text size", "Relative to the taskbar's height", |ui| {
+                                let opts = [("Small", 46u8), ("Medium", 56), ("Large", 66), ("Huge", 76)];
+                                let cur = opts.iter().position(|o| o.1 == self.dock_font.size_pct).unwrap_or(1);
+                                let names: Vec<&str> = opts.iter().map(|o| o.0).collect();
+                                if let Some(i) = segmented(ui, &names, cur, true) {
+                                    self.dock_font.size_pct = opts[i].1;
+                                }
+                            });
+                            setrow(ui, "Style", "Bold and italic", |ui| {
+                                // Right-to-left: reads "Bold [ ]  Italic [ ]".
+                                Self::toggle_switch(ui, &mut self.dock_font.italic);
+                                ui.label(RichText::new("Italic").color(text2()));
+                                ui.add_space(14.0);
+                                Self::toggle_switch(ui, &mut self.dock_font.bold);
+                                ui.label(RichText::new("Bold").color(text2()));
                             });
                         });
                         group(ui, "Units", |ui| {
@@ -1060,17 +1127,42 @@ impl FluxApp {
     /// The menu bar: File / Rules / Profiles / View / Tools /
     /// Help, and the theme switch on the right.
     pub(super) fn menubar(&mut self, ctx: &egui::Context) {
+        // 40 px bar: the labels sit on its vertical centre, with
+        // a hairline above (against the title bar) and below
+        // (against the page).
         egui::TopBottomPanel::top("menubar")
-            .exact_height(34.0)
+            .exact_height(40.0)
             .show_separator_line(false)
-            .frame(egui::Frame::none().fill(bar_col()).inner_margin(egui::Margin::symmetric(8.0, 2.0)))
+            .frame(egui::Frame::none().fill(bar_col()).inner_margin(egui::Margin::symmetric(10.0, 0.0)))
             .show(ctx, |ui| {
-                let r = ui.max_rect().expand2(Vec2::new(8.0, 2.0));
-                ui.painter().hline(r.x_range(), r.max.y - 0.5, Stroke::new(1.0_f32, pal().border));
+                let r = ui.max_rect().expand2(Vec2::new(10.0, 0.0));
+                let line = Stroke::new(1.0_f32, pal().row_line);
+                ui.painter().hline(r.x_range(), r.min.y + 0.5, line);
+                ui.painter().hline(r.x_range(), r.max.y - 0.5, line);
                 let now = ctx.input(|i| i.time);
                 let sel = self.selected_row_app().filter(|a| !a.exe_path.is_empty());
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 egui::menu::bar(ui, |ui| {
-                    ui.visuals_mut().widgets.inactive.fg_stroke.color = text2();
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().button_padding = Vec2::new(11.0, 5.0);
+                    ui.style_mut().text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(13.5));
+                    {
+                        let v = ui.visuals_mut();
+                        // Framed buttons so hover / open show a soft
+                        // rounded box; idle ones stay bare.
+                        v.button_frame = true;
+                        v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                        v.widgets.inactive.bg_stroke = Stroke::NONE;
+                        v.widgets.inactive.fg_stroke.color = text2();
+                        v.widgets.hovered.fg_stroke.color = pal().text;
+                        v.widgets.hovered.weak_bg_fill = pal().nav_hov;
+                        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ctrlb());
+                        v.widgets.open.weak_bg_fill = pal().nav_sel;
+                        v.widgets.open.bg_stroke = Stroke::new(1.0_f32, sel_border());
+                        for w in [&mut v.widgets.hovered, &mut v.widgets.open, &mut v.widgets.active] {
+                            w.rounding = egui::Rounding::same(6.0);
+                        }
+                    }
                     ui.menu_button("File", |ui| {
                         menu_item_style(ui);
                         ui.set_min_width(240.0);
@@ -1208,6 +1300,7 @@ impl FluxApp {
                         }
                     });
                 });
+                });
             });
     }
 
@@ -1266,6 +1359,50 @@ impl FluxApp {
             });
     }
 
+    /// The developer's picture (from their GitHub profile),
+    /// loaded once.
+    pub(super) fn dev_avatar_tex(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        if self.dev_avatar.is_none() {
+            let rgba = b85_decode(include_str!("../assets/dev_avatar_rgba.b85"));
+            if rgba.len() == 96 * 96 * 4 {
+                let image = egui::ColorImage::from_rgba_unmultiplied([96, 96], &rgba);
+                self.dev_avatar = Some(ctx.load_texture("dev-avatar", image, egui::TextureOptions::LINEAR));
+            }
+        }
+        self.dev_avatar.clone()
+    }
+
+    /// The developer's signature at the foot of the sidebar:
+    /// picture, name, and a link to their GitHub profile.
+    pub(super) fn dev_signature(&mut self, ui: &mut egui::Ui) {
+        let tex = self.dev_avatar_tex(ui.ctx());
+        let r = ui.available_rect_before_wrap();
+        ui.painter().hline(r.x_range(), r.min.y + 4.0, Stroke::new(1.0_f32, pal().row_line));
+        ui.add_space(10.0);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), egui::Sense::click());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(DEV_URL);
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, 6.0, pal().nav_hov);
+        }
+        let av = egui::Rect::from_center_size(egui::pos2(rect.min.x + 22.0, rect.center().y), Vec2::splat(30.0));
+        match &tex {
+            Some(t) => {
+                egui::Image::new((t.id(), av.size())).rounding(15.0).paint_at(ui, av);
+            }
+            None => {
+                ui.painter().circle_filled(av.center(), 15.0, pal().tile);
+            }
+        }
+        ui.painter().circle_stroke(av.center(), 15.0, Stroke::new(1.0_f32, ctrlb()));
+        let x = av.max.x + 10.0;
+        ui.painter().text(egui::pos2(x, rect.center().y - 8.0), egui::Align2::LEFT_CENTER, "Developed by", egui::FontId::proportional(11.0), muted2());
+        ui.painter().text(egui::pos2(x, rect.center().y + 8.0), egui::Align2::LEFT_CENTER, DEV_NAME, egui::FontId::proportional(13.5), pal().text);
+        icons::paint(ui.painter(), "link", egui::Rect::from_center_size(egui::pos2(rect.max.x - 14.0, rect.center().y), Vec2::splat(14.0)), link_col(), 1.8);
+        if resp.clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(DEV_URL));
+        }
+    }
+
     /// The About window (Help menu, sidebar).
     pub(super) fn about_window(&mut self, ctx: &egui::Context) {
         if !self.show_about {
@@ -1280,6 +1417,7 @@ impl FluxApp {
                 self.logo = Some(ctx.load_texture("fluxlimiter-logo", image, egui::TextureOptions::default()));
             }
         }
+        let avatar = self.dev_avatar_tex(ctx);
         let mut open = true;
         egui::Window::new("About FluxLimiter")
             .open(&mut open)
@@ -1308,6 +1446,17 @@ impl FluxApp {
                 ui.add_space(10.0);
                 ui.label(RichText::new("A NetLimiter-like traffic monitor and limiter for Windows, written in Rust. Limits are enforced by the built-in WinDivert engine while FluxLimiter runs as administrator; blocking applies a Windows Firewall rule.").color(text2()).size(12.5));
                 ui.add_space(12.0);
+                if let Some(t) = &avatar {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Image::new((t.id(), Vec2::splat(36.0))).rounding(18.0));
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(RichText::new("Developed by").size(11.5).color(muted2()));
+                            ui.hyperlink_to(RichText::new(DEV_NAME).size(14.0).strong(), DEV_URL);
+                        });
+                    });
+                    ui.add_space(12.0);
+                }
                 if cbutton(ui, "GitHub repository", false, false).clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/mo3gza39/FluxLimiter"));
                 }
@@ -1317,6 +1466,12 @@ impl FluxApp {
         }
     }
 }
+
+/// The developer's signature (sidebar foot, About).
+pub(super) const DEV_NAME: &str = "mo3gza39";
+pub(super) const DEV_URL: &str = "https://github.com/mo3gza39";
+/// Height the sidebar keeps free for the signature.
+pub(super) const SIGNATURE_H: f32 = 58.0;
 
 /// A concept menu item: a 14 px marker column (check / dot),
 /// the label, and a muted shortcut on the right.

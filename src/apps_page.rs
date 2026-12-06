@@ -217,8 +217,11 @@ impl FluxApp {
             if tool_button(ui, "fw", "green", "Firewall", true).clicked() {
                 self.navigate(NavTarget::Page(Page::Firewall), now);
             }
+            let net = self.net_info.lock().ok().and_then(|g| g.clone());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 search_box(ui, &mut self.search, "Filter apps\u{2026}", 240.0);
+                ui.add_space(8.0);
+                net_chip(ui, net.as_ref());
             });
         });
     }
@@ -394,14 +397,18 @@ impl FluxApp {
                 ui.set_width(ui.available_width());
                 ui.set_height(height);
                 let w = ui.available_width();
-                // Header row on the panel tone.
+                // One column grid for the header and every row:
+                // the same left edge and inner width, so each
+                // value starts exactly under its heading.
+                let iw = w - 28.0;
+                // Header row on its own tone, with a line under it.
                 let (hdr, _) = ui.allocate_exact_size(Vec2::new(w, 36.0), egui::Sense::hover());
                 ui.painter().rect_filled(
                     hdr,
                     egui::Rounding { nw: 8.0, ne: 8.0, sw: 0.0, se: 0.0 },
-                    pal().card,
+                    th_col(),
                 );
-                ui.painter().hline(hdr.x_range(), hdr.max.y, Stroke::new(1.0_f32, pal().border));
+                ui.painter().hline(hdr.x_range(), hdr.max.y - 0.5, Stroke::new(1.0_f32, pal().border));
                 for (i, (name, x)) in COLS.iter().enumerate() {
                     let sort = match i {
                         0 => Some(SortCol::Name),
@@ -410,12 +417,29 @@ impl FluxApp {
                         6 => Some(SortCol::Connections),
                         _ => None,
                     };
-                    let pos = egui::pos2(hdr.min.x + 14.0 + x * (w - 28.0), hdr.center().y);
-                    let mut label = name.to_string();
-                    if sort.is_some() && sort == self.sort_col {
-                        label.push_str(if self.sort_asc { "  \u{25b4}" } else { "  \u{25be}" });
-                    }
-                    let r = ui.painter().text(pos, egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.5), text2());
+                    let pos = egui::pos2(hdr.min.x + 14.0 + x * iw, hdr.center().y);
+                    let active = sort.is_some() && sort == self.sort_col;
+                    let r = ui.painter().text(
+                        pos,
+                        egui::Align2::LEFT_CENTER,
+                        *name,
+                        egui::FontId::proportional(12.5),
+                        if active { pal().text } else { text2() },
+                    );
+                    // Sort arrow, drawn (the UI font has no
+                    // triangle glyphs).
+                    let r = if active {
+                        let c = egui::pos2(r.max.x + 9.0, r.center().y);
+                        let (a, b, t) = if self.sort_asc {
+                            (egui::pos2(c.x - 4.0, c.y + 2.0), egui::pos2(c.x + 4.0, c.y + 2.0), egui::pos2(c.x, c.y - 3.0))
+                        } else {
+                            (egui::pos2(c.x - 4.0, c.y - 2.0), egui::pos2(c.x + 4.0, c.y - 2.0), egui::pos2(c.x, c.y + 3.0))
+                        };
+                        ui.painter().add(egui::Shape::convex_polygon(vec![a, b, t], tone("blue"), Stroke::NONE));
+                        r.union(egui::Rect::from_center_size(c, Vec2::splat(8.0)))
+                    } else {
+                        r
+                    };
                     if let Some(sc) = sort {
                         let resp = ui.interact(r.expand(4.0), ui.id().with(("apps-sort", i)), egui::Sense::click());
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -439,8 +463,6 @@ impl FluxApp {
                     .id_salt("apps-table")
                     .auto_shrink([false, false])
                     .show_rows(ui, ROW_H, rows.len(), |ui, range| {
-                        let w = ui.available_width();
-                        let iw = w - 28.0;
                         for row in &rows[range] {
                             let a = &row.app;
                             let key = app_key(a);
@@ -694,14 +716,7 @@ impl FluxApp {
                     let (r, _) = ui.allocate_exact_size(Vec2::new(w, 20.0), egui::Sense::hover());
                     let p = ui.painter();
                     let cy = r.center().y;
-                    let remote = c
-                        .row
-                        .remote
-                        .as_ref()
-                        .filter(|e| !(e.0.is_unspecified() && e.1 == 0))
-                        .map(|e| if e.1 == 0 { e.0.to_string() } else { endpoint(e) })
-                        .unwrap_or_else(|| "\u{2014}".to_string());
-                    clipped(p, egui::pos2(r.min.x, cy), remote, w * 0.40, egui::FontId::monospace(12.0), pal().text);
+                    remote_cell(p, egui::pos2(r.min.x, cy), c.row.remote.as_ref(), w * 0.40);
                     clipped(p, egui::pos2(r.min.x + 0.42 * w, cy), c.row.local.1.to_string(), w * 0.14, egui::FontId::monospace(12.0), text2());
                     clipped(
                         p,
@@ -810,6 +825,58 @@ pub(super) fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str, width
                 ui.add(egui::TextEdit::singleline(text).hint_text(hint).frame(false).desired_width(f32::INFINITY));
             });
         });
+}
+
+/// What a remote endpoint reads as: the host name when its
+/// reverse DNS is known (with the address after it), a tag
+/// for local addresses ("This PC", "Local network"), or the
+/// bare address while the name is being looked up.
+pub(super) fn remote_text(e: Option<&(std::net::IpAddr, u16)>) -> (String, String) {
+    let Some(e) = e.filter(|e| !(e.0.is_unspecified() && e.1 == 0)) else {
+        return ("\u{2014}".to_string(), String::new());
+    };
+    let addr = if e.1 == 0 { e.0.to_string() } else { endpoint(e) };
+    let scope = fluxlimiter::rdns::scope(e.0);
+    if !scope.is_empty() {
+        return (addr, scope.to_string());
+    }
+    match fluxlimiter::rdns::host_name(e.0) {
+        Some(host) => (host, addr),
+        None => (addr, String::new()),
+    }
+}
+
+/// Paint a remote endpoint (see `remote_text`): the main text,
+/// then the address or tag in a muted tone, within `max_w`.
+pub(super) fn remote_cell(p: &egui::Painter, pos: egui::Pos2, e: Option<&(std::net::IpAddr, u16)>, max_w: f32) {
+    let (main, sub) = remote_text(e);
+    let r = clipped(p, pos, main, max_w, egui::FontId::proportional(12.5), pal().text);
+    let left = max_w - r.width() - 10.0;
+    if !sub.is_empty() && left > 30.0 {
+        clipped(p, egui::pos2(r.max.x + 10.0, pos.y), sub, left, egui::FontId::proportional(11.5), muted2());
+    }
+}
+
+/// The connected network beside the search box: a Wi-Fi
+/// icon, the network's name and a state dot, at the search
+/// box's height.
+fn net_chip(ui: &mut egui::Ui, net: Option<&(String, bool)>) {
+    let (name, up) = match net {
+        Some((n, up)) => (n.clone(), *up),
+        None => ("Checking network\u{2026}".to_string(), false),
+    };
+    let font = egui::FontId::proportional(13.0);
+    let tw = ui.ctx().fonts(|f| f.layout_no_wrap(name.clone(), font.clone(), Color32::WHITE).size().x);
+    let w = (tw + 56.0).clamp(140.0, 240.0);
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, 6.0, pal().card_inner);
+    p.rect_stroke(r, 6.0, Stroke::new(1.0_f32, ctrlb()));
+    let icol = if up { tone("blue") } else { pal().muted };
+    icons::paint(p, "wifi", egui::Rect::from_center_size(egui::pos2(r.min.x + 18.0, r.center().y), Vec2::splat(16.0)), icol, 2.0);
+    clipped(p, egui::pos2(r.min.x + 34.0, r.center().y), name.clone(), w - 58.0, font, if up { pal().text } else { pal().muted });
+    p.circle_filled(egui::pos2(r.max.x - 13.0, r.center().y), 3.5, if up { ok_text() } else { warn_text() });
+    resp.on_hover_text(if up { format!("Connected to {name}") } else if net.is_some() { format!("{name}: not connected") } else { "Reading the network name\u{2026}".to_string() });
 }
 
 /// The full-width bar at the top of a page (the concept's

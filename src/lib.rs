@@ -5,6 +5,7 @@ pub mod flow_view;
 pub mod format;
 pub mod monitor;
 pub mod protocol;
+pub mod rdns;
 pub mod rate_limiter;
 pub mod rules;
 pub mod service;

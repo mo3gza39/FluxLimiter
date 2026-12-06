@@ -192,6 +192,9 @@ enum NavTarget {
     Profile(ProfileId),
     /// The About window.
     About,
+    /// The sidebar's Profiles entry: opens / closes the list
+    /// of modes under it.
+    ProfilesMenu,
 }
 
 /// Per-app firewall apply state, tracked from the moment a
@@ -379,6 +382,10 @@ fn rowsel_col() -> Color32 {
 /// --link.
 fn link_col() -> Color32 {
     tok((31, 111, 209), (127, 182, 255))
+}
+/// Table header row tone (the concept's th on the panel).
+fn th_col() -> Color32 {
+    tok((243, 245, 248), (22, 24, 27))
 }
 /// --menu: dropdowns, popups and dialogs.
 fn menu_col() -> Color32 {
@@ -706,6 +713,8 @@ struct FluxApp {
     bits_saved: bool,
     show_strip: bool,
     strip_saved: bool,
+    dock_font: DockFont,
+    dock_font_saved: DockFont,
     light_mode: bool,
     light_saved: bool,
     theme_dirty: bool,
@@ -760,6 +769,8 @@ struct FluxApp {
     /// The real app icon as a GPU texture for the sidebar logo,
     /// loaded once from the same RGBA bytes as the window icon.
     logo: Option<egui::TextureHandle>,
+    /// The developer's GitHub picture, for the signature.
+    dev_avatar: Option<egui::TextureHandle>,
     /// Per-executable icon textures (Explorer's icon for each
     /// app), loaded lazily and cached; `None` = no icon found.
     icon_cache: std::collections::HashMap<String, Option<egui::TextureHandle>>,
@@ -799,7 +810,8 @@ struct FluxApp {
     engine_sync_at: Instant,
     /// The dock's drop tracker (see `gate.rs`).
     gate_drops: Mutex<gate::DropTracker>,
-    /// Statistics period in days (7 or 30).
+    /// Statistics period: 0 = this calendar month, else the
+    /// last 7 or 30 days.
     stats_days: u8,
     /// The Rules page's selected rule (exe path).
     rules_sel: Option<String>,
@@ -808,6 +820,8 @@ struct FluxApp {
     /// The Options page's tab.
     opt_tab: u8,
     show_about: bool,
+    /// Whether the sidebar's Profiles entry is expanded.
+    profiles_open: bool,
 }
 
 impl Default for FluxApp {
@@ -843,6 +857,8 @@ impl Default for FluxApp {
             bits_saved: settings.use_bits,
             show_strip: settings.show_strip,
             strip_saved: settings.show_strip,
+            dock_font: settings.dock_font.clone(),
+            dock_font_saved: settings.dock_font.clone(),
             light_mode: settings.light_mode,
             light_saved: settings.light_mode,
             theme_dirty: true,
@@ -868,6 +884,7 @@ impl Default for FluxApp {
             fw_note: None,
             page: Page::Applications,
             logo: None,
+            dev_avatar: None,
             icon_cache: std::collections::HashMap::new(),
             selected_app: None,
             notice_dismissed: settings.notice_dismissed,
@@ -884,11 +901,12 @@ impl Default for FluxApp {
             engine_sent: engine_client::DesiredLimits::new(),
             engine_sync_at: Instant::now() - std::time::Duration::from_secs(2),
             gate_drops: Mutex::new(gate::DropTracker::default()),
-            stats_days: 7,
+            stats_days: 0,
             rules_sel: None,
             prof_sel: None,
             opt_tab: 0,
             show_about: false,
+            profiles_open: false,
         }
     }
 }
@@ -1051,6 +1069,37 @@ fn set_titlebar_theme(dark: bool) -> bool {
     true
 }
 
+/// The taskbar speed text's font (Options > General).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct DockFont {
+    face: String,
+    /// Size as a percentage of half the taskbar's height
+    /// (40..=80; 56 is the original look).
+    size_pct: u8,
+    bold: bool,
+    italic: bool,
+}
+
+impl Default for DockFont {
+    fn default() -> Self {
+        Self { face: "Segoe UI".to_string(), size_pct: 56, bold: true, italic: false }
+    }
+}
+
+/// Fonts offered for the taskbar text: ones that ship with
+/// Windows 10 and 11.
+const DOCK_FACES: [&str; 8] = [
+    "Segoe UI",
+    "Segoe UI Variable Display",
+    "Bahnschrift",
+    "Calibri",
+    "Arial",
+    "Tahoma",
+    "Consolas",
+    "Cascadia Mono",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
@@ -1066,6 +1115,7 @@ struct Settings {
     /// Day of month the usage cycle restarts (1..=31,
     /// clamped to the month's length when applied).
     cycle_day: u8,
+    dock_font: DockFont,
 }
 
 impl Default for Settings {
@@ -1077,6 +1127,7 @@ impl Default for Settings {
             show_strip: true,
             monthly_limit_gb: 200.0,
             cycle_day: 1,
+            dock_font: DockFont::default(),
         }
     }
 }
@@ -1202,6 +1253,7 @@ impl FluxApp {
             show_strip: self.show_strip,
             monthly_limit_gb: self.monthly_limit_gb,
             cycle_day: self.cycle_day,
+            dock_font: self.dock_font.clone(),
         });
     }
 
@@ -1352,6 +1404,14 @@ impl FluxApp {
         dock.visible.store(self.show_strip, Ordering::Relaxed);
         dock.use_bits.store(self.use_bits, Ordering::Relaxed);
         dock.light.store(self.light_mode, Ordering::Relaxed);
+        if let Ok(mut f) = dock.font_face.lock() {
+            if *f != self.dock_font.face {
+                *f = self.dock_font.face.clone();
+            }
+        }
+        dock.font_pct.store(self.dock_font.size_pct, Ordering::Relaxed);
+        dock.font_bold.store(self.dock_font.bold, Ordering::Relaxed);
+        dock.font_italic.store(self.dock_font.italic, Ordering::Relaxed);
     }
 
     fn taskbar_strip(&mut self, ctx: &egui::Context) {
@@ -1836,6 +1896,10 @@ impl FluxApp {
                 self.show_about = true;
                 return;
             }
+            NavTarget::ProfilesMenu => {
+                self.profiles_open = !self.profiles_open;
+                return;
+            }
         }
         if self.nav_pop_target != target {
             self.nav_pop_target = target;
@@ -2152,6 +2216,11 @@ impl eframe::App for FluxApp {
             self.strip_saved = self.show_strip;
             self.persist_settings();
         }
+        let font_changed = self.dock_font != self.dock_font_saved;
+        if font_changed {
+            self.dock_font_saved = self.dock_font.clone();
+            self.persist_settings();
+        }
         let polled = self.poll_if_due();
         ctx.request_repaint_after(Duration::from_millis(250));
         // Sync the taskbar dock on a poll (its speed
@@ -2160,7 +2229,7 @@ impl eframe::App for FluxApp {
         #[cfg(windows)]
         {
             let dock_now = (self.use_bits, self.light_mode, self.show_strip);
-            if polled || dock_now != self.dock_state {
+            if polled || font_changed || dock_now != self.dock_state {
                 self.dock_state = dock_now;
                 self.sync_dock();
             }
@@ -2277,9 +2346,12 @@ impl eframe::App for FluxApp {
                         vec![
                             row(NavTarget::Page(Page::Rules), "rules", "purple", "Rules", cnt(rules_n), 0.0),
                             row(NavTarget::Page(Page::Firewall), "fw", "green", "Firewall", cnt(blocked_rules), 0.0),
+                            Row {
+                                ok_count: true,
+                                ..row(NavTarget::ProfilesMenu, "prof", "purple", "Profiles", active_profile.label().to_string(), 0.0)
+                            },
                         ],
                     ),
-                    ("PROFILES", Vec::new()),
                     (
                         "",
                         vec![
@@ -2288,24 +2360,29 @@ impl eframe::App for FluxApp {
                         ],
                     ),
                 ];
-                for id in ProfileId::ALL {
-                    let active = id == active_profile;
-                    sections[3].1.push(Row {
-                        ok_count: active,
-                        ..row(
-                            NavTarget::Profile(id),
-                            "prof",
-                            "purple",
-                            id.label(),
-                            if active { "Active".to_string() } else { String::new() },
-                            0.0,
-                        )
-                    });
+                // The Profiles entry opens in place: the modes,
+                // then Manage profiles, indented under it.
+                if self.profiles_open {
+                    for id in ProfileId::ALL {
+                        let active = id == active_profile;
+                        sections[2].1.push(Row {
+                            ok_count: active,
+                            ..row(
+                                NavTarget::Profile(id),
+                                "prof",
+                                "purple",
+                                id.label(),
+                                if active { "Active".to_string() } else { String::new() },
+                                18.0,
+                            )
+                        });
+                    }
+                    sections[2].1.push(row(NavTarget::Page(Page::Profiles), "edit", "muted", "Manage profiles", String::new(), 18.0));
                 }
-                sections[3].1.push(row(NavTarget::Page(Page::Profiles), "edit", "muted", "Manage profiles", String::new(), 0.0));
 
                 // Which row shows as selected.
                 let current = match self.page {
+                    Page::Profiles if !self.profiles_open => NavTarget::ProfilesMenu,
                     Page::Applications if self.app_status > 0 => NavTarget::Status(self.app_status),
                     Page::Applications if self.app_cat > 0 => NavTarget::Cat(self.app_cat),
                     p => NavTarget::Page(p),
@@ -2315,6 +2392,7 @@ impl eframe::App for FluxApp {
                 let mut clicked: Option<NavTarget> = None;
                 egui::ScrollArea::vertical()
                     .id_salt("sidebar-nav")
+                    .max_height((ui.available_height() - pages::SIGNATURE_H).max(120.0))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let mut rects: Vec<(egui::Rect, usize, usize)> = Vec::new();
@@ -2442,13 +2520,25 @@ impl eframe::App for FluxApp {
                             icons::paint(painter, r.icon, icon_rect, tone(r.tone), 2.0);
                             let fg = if selected { pal().text } else { pal().nav_text };
                             let font = egui::FontId::proportional(13.0);
+                            // The Profiles entry's chevron (open / closed).
+                            let mut count_x = rect.max.x - 10.0;
+                            if r.target == NavTarget::ProfilesMenu {
+                                let c = egui::pos2(rect.max.x - 14.0, rect.center().y);
+                                let pts = if self.profiles_open {
+                                    vec![egui::pos2(c.x - 4.0, c.y - 2.0), egui::pos2(c.x, c.y + 2.0), egui::pos2(c.x + 4.0, c.y - 2.0)]
+                                } else {
+                                    vec![egui::pos2(c.x - 2.0, c.y - 4.0), egui::pos2(c.x + 2.0, c.y), egui::pos2(c.x - 2.0, c.y + 4.0)]
+                                };
+                                painter.add(egui::Shape::line(pts, Stroke::new(1.6_f32, pal().muted)));
+                                count_x = rect.max.x - 26.0;
+                            }
                             let right = if r.count.is_empty() {
-                                rect.max.x - 8.0
+                                count_x + 2.0
                             } else {
                                 let cfont = egui::FontId::proportional(12.0);
                                 let ccol = if r.ok_count { ok_text() } else { pal().muted };
                                 let g = painter.text(
-                                    egui::pos2(rect.max.x - 10.0, rect.center().y),
+                                    egui::pos2(count_x, rect.center().y),
                                     egui::Align2::RIGHT_CENTER,
                                     &r.count,
                                     cfont,
@@ -2475,7 +2565,7 @@ impl eframe::App for FluxApp {
                 if let Some(t) = clicked {
                     self.navigate(t, now);
                 }
-
+                self.dev_signature(ui);
             });
 
         // ---------- main column ----------
