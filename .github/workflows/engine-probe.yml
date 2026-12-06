@@ -12,10 +12,11 @@ on:
       - "engine-probe/**"
       - "flux-engine/**"
       - "flux-service/**"
-      - "src/**"
-      - "Cargo.toml"
+      - "src/service.rs"
+      - "src/protocol.rs"
       - "Cargo.lock"
       - ".github/workflows/engine-probe.yml"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -75,4 +76,4 @@ jobs:
         run: |
           Compress-Archive -Path dist/* -DestinationPath fluxlimiter-engine.zip
           $tag = "engine-probe-build-${{ github.run_number }}"
-          gh release create $tag fluxlimiter-engine.zip --title "FluxLimiter engine build ${{ github.run_number }}" --notes "GUI + service + engine-probe with the WinDivert engine integrated, plus the WinDivert 2.2 runtime files and license. Unzip into one folder, run fluxlimiter-service.exe as Administrator, then fluxlimiter.exe - see README_ENGINE.md inside."
+          gh release create $tag fluxlimiter-engine.zip --prerelease --latest=false --title "FluxLimiter engine build ${{ github.run_number }}" --notes "GUI + service + engine-probe with the WinDivert engine integrated, plus the WinDivert 2.2 runtime files and license. Unzip into one folder, run fluxlimiter-service.exe as Administrator, then fluxlimiter.exe - see README_ENGINE.md inside."

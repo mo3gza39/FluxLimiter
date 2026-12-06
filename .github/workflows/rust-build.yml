@@ -1,5 +1,9 @@
 name: Rust build
 
+concurrency:
+  group: rust-build-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: [main]
@@ -42,8 +46,10 @@ jobs:
       # Delivery goes to a GitHub Release, NOT to Actions artifacts:
       # release assets do not count against the Actions storage quota,
       # so a stuck storage meter can never block a build again.
-      # Each run publishes tag build-<run number>; re-running the same
-      # run replaces the exe in the same release (--clobber).
+      # Each run publishes tag build-<run number> as a PRE-release, so
+      # test builds never take "Latest" from a versioned release
+      # (release.yml); re-running the same run replaces the exe in the
+      # same release (--clobber).
       - name: Publish exe to Releases
         shell: pwsh
         env:
@@ -52,7 +58,7 @@ jobs:
           $tag = "build-${{ github.run_number }}"
           gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title "FluxLimiter build ${{ github.run_number }}" --notes "Automated build of commit ${{ github.sha }}. Download fluxlimiter.exe below."
+            gh release create $tag --prerelease --latest=false --title "FluxLimiter build ${{ github.run_number }}" --notes "Test build of commit ${{ github.sha }} on ${{ github.ref_name }}. For everyday use, take the latest versioned release instead."
           }
           gh release upload $tag target/release/fluxlimiter.exe --clobber
           if ($LASTEXITCODE -ne 0) { exit 1 }
@@ -66,6 +72,6 @@ jobs:
           $tag = "build-${{ github.run_number }}"
           gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title "FluxLimiter build ${{ github.run_number }} (failed)" --notes "Build failed - logs attached."
+            gh release create $tag --prerelease --latest=false --title "FluxLimiter build ${{ github.run_number }} (failed)" --notes "Build failed - logs attached."
           }
           gh release upload $tag cargo-test.log cargo-build.log --clobber

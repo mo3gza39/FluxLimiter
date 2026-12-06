@@ -3,6 +3,8 @@ name = "flux-service"
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "MIT"
+repository = "https://github.com/mo3gza39/FluxLimiter"
 description = "FluxLimiter service: owns the rules/stats state and the flux-engine limiter, speaks the control + engine pipe protocols"
 
 [[bin]]

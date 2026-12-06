@@ -1,0 +1,59 @@
+name: Release
+
+# Pushing a version tag (v1.2.3) builds, tests and publishes the
+# official release: fluxlimiter.exe, its SHA-256, and the notes
+# for that version from CHANGELOG.md. This release is the one
+# marked "Latest"; the per-commit builds are pre-releases.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable, MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check the tag matches Cargo.toml
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($tag -ne $ver) { Write-Error "Tag v$tag does not match Cargo.toml version $ver"; exit 1 }
+
+      - name: Test
+        run: cargo test --release
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Notes and checksum
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart("v")
+          $lines = Get-Content CHANGELOG.md
+          $out = @(); $on = $false
+          foreach ($l in $lines) {
+            if ($l -match '^## \[') { if ($on) { break }; if ($l -match "^## \[$([regex]::Escape($ver))\]") { $on = $true; continue } }
+            if ($on) { $out += $l }
+          }
+          if ($out.Count -eq 0) { $out = @("See CHANGELOG.md.") }
+          $hash = (Get-FileHash target/release/fluxlimiter.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  fluxlimiter.exe" | Out-File -Encoding ascii fluxlimiter.exe.sha256
+          $out += ""
+          $out += "**SHA-256** ``fluxlimiter.exe``: ``$hash``"
+          $out -join "`n" | Out-File -Encoding utf8 notes.md
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" target/release/fluxlimiter.exe fluxlimiter.exe.sha256 --title "FluxLimiter ${{ github.ref_name }}" --notes-file notes.md --latest

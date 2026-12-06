@@ -3,6 +3,8 @@ name = "engine-probe"
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "MIT"
+repository = "https://github.com/mo3gza39/FluxLimiter"
 description = "Standalone per-app bandwidth-limit test tool (WinDivert 2.2), built on flux-engine"
 
 # The shaping engine lives in the `flux-engine` library crate,

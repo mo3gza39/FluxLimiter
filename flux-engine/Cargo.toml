@@ -3,6 +3,8 @@ name = "flux-engine"
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "MIT"
+repository = "https://github.com/mo3gza39/FluxLimiter"
 description = "Per-application bandwidth limiting engine for FluxLimiter (WinDivert 2.2)"
 
 # WinDivert is loaded at runtime (LoadLibraryW in src/ffi.rs),
