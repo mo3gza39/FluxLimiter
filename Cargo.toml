@@ -32,6 +32,11 @@ sysinfo = "0.32"
 # files and enforces limits itself when elevated; the service
 # pipe stays as a fallback when a service is running.
 flux-engine = { path = "flux-engine" }
+# In-app updater: HTTPS through Windows' own TLS (schannel),
+# and SHA-256 to verify the downloaded release.
+ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
+native-tls = "0.2"
+sha2 = "0.10"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",

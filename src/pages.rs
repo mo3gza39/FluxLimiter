@@ -40,8 +40,19 @@ pub(super) fn kpi_card(ui: &mut egui::Ui, label: &str, value: &str, value_col: C
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.label(RichText::new(label).size(12.0).color(pal().muted));
             ui.label(RichText::new(value).size(22.0).strong().color(value_col));
+            // The description line is always there (blank when
+            // empty), so cards in a row keep the same height. It
+            // sits one shade dimmer than the card's title.
+            let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 15.0), egui::Sense::hover());
             if !sub.is_empty() {
-                ui.label(RichText::new(sub).size(12.0).color(pal().muted));
+                let mut job = egui::text::LayoutJob::simple_singleline(sub.to_string(), egui::FontId::proportional(11.0), muted2());
+                job.wrap = egui::text::TextWrapping::truncate_at_width(r.width());
+                let g = ui.ctx().fonts(|f| f.layout_job(job));
+                let tip = g.elided;
+                ui.painter().galley(egui::pos2(r.min.x, r.center().y - g.size().y / 2.0), g, muted2());
+                if tip {
+                    ui.interact(r, ui.id().with(("kpi-sub", label)), egui::Sense::hover()).on_hover_text(sub);
+                }
             }
         });
 }
@@ -487,8 +498,56 @@ impl FluxApp {
         let peak = days.iter().max_by_key(|d| d.1 + d.2).cloned();
         let (md, mu) = self.stats.current_month();
         let apps = if cur == 0 { self.stats.apps_current_month() } else { self.stats.apps_last_days(n as i64) };
+        // The monthly quota (what the Monthly Usage page used to
+        // show): used / left / cap of the current cycle.
+        let used = self.cycle_month_total();
+        let quota = (self.monthly_limit_gb * 1024.0 * 1024.0 * 1024.0) as u64;
+        let frac = if quota > 0 { used as f64 / quota as f64 } else { 0.0 };
+        let next_reset = self.next_reset();
+        let mut edit = false;
         egui::ScrollArea::vertical().id_salt("stats-scroll").show(ui, |ui| {
             content_frame(ui, |ui| {
+                let (st, fill, fg) = if frac >= 1.0 {
+                    ("Reached", danger_bg(), danger_text())
+                } else if frac >= 0.8 {
+                    ("Close", warn_bg(), warn_text())
+                } else {
+                    ("OK", pal().tile_green.0, ok_text())
+                };
+                titled_card(
+                    ui,
+                    "Monthly quota",
+                    |ui| {
+                        pill(ui, st, fill, fg);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if cbutton(ui, "Edit quota\u{2026}", false, false).clicked() {
+                                edit = true;
+                            }
+                        });
+                    },
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            let fact = |ui: &mut egui::Ui, label: &str, value: String| {
+                                ui.label(RichText::new(label).size(12.5).color(pal().muted));
+                                ui.label(RichText::new(value).size(13.5).strong().color(pal().text));
+                                ui.add_space(18.0);
+                            };
+                            fact(ui, "Used", format!("{} ({}%)", format_bytes(used), (frac * 100.0).round()));
+                            fact(ui, "Left", format_bytes(quota.saturating_sub(used)));
+                            fact(ui, "Cap", quota_label(self.monthly_limit_gb));
+                            fact(ui, "Resets", next_reset.clone());
+                            fact(ui, "Cycle starts on day", self.cycle_day.to_string());
+                        });
+                        ui.add_space(8.0);
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), egui::Sense::hover());
+                        ui.painter().rect_filled(r, 4.0, pal().bar_track);
+                        let bar_col = if frac >= 1.0 { tone("red") } else if frac >= 0.8 { tone("orange") } else { tone("blue") };
+                        if frac > 0.0 {
+                            ui.painter().rect_filled(egui::Rect::from_min_size(r.min, Vec2::new((r.width() * frac.min(1.0) as f32).max(8.0), 8.0)), 4.0, bar_col);
+                        }
+                    },
+                );
+                ui.add_space(12.0);
                 ui.columns(4, |c| {
                     kpi_card(&mut c[0], "Downloaded", &format_bytes(sd), pal().text, &pn);
                     kpi_card(&mut c[1], "Uploaded", &format_bytes(su), pal().text, &pn);
@@ -510,61 +569,9 @@ impl FluxApp {
                 titled_card(ui, &format!("Top applications \u{00b7} {pn}"), |_| {}, |ui| top_apps(ui, &apps, 8));
             });
         });
-    }
-
-    // -----------------------------------------------------------
-    // Monthly usage
-    // -----------------------------------------------------------
-    pub(super) fn monthly_page(&mut self, ui: &mut egui::Ui) {
-        let mut edit = false;
-        page_head(ui, "cal", "yellow", "Monthly Usage", |ui| {
-            ui.label(RichText::new("Your monthly data cap and how much of it is used.").color(pal().muted));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if cbutton(ui, "Edit quota\u{2026}", true, false).clicked() {
-                    edit = true;
-                }
-            });
-        });
         if edit {
             self.open_monthly_edit();
         }
-        let used = self.cycle_month_total();
-        let quota = (self.monthly_limit_gb * 1024.0 * 1024.0 * 1024.0) as u64;
-        let frac = if quota > 0 { used as f64 / quota as f64 } else { 0.0 };
-        let (st, fill, fg) = if frac >= 1.0 {
-            ("Reached", danger_bg(), danger_text())
-        } else if frac >= 0.8 {
-            ("Close", warn_bg(), warn_text())
-        } else {
-            ("OK", pal().tile_green.0, ok_text())
-        };
-        let start = self.cycle_start().unwrap_or_default();
-        let days: Vec<(String, u64, u64)> = self.stats.last_days(62).into_iter().filter(|d| start.is_empty() || d.0 >= start).collect();
-        let month_apps = self.stats.apps_current_month();
-        let next_reset = self.next_reset();
-        egui::ScrollArea::vertical().id_salt("month-scroll").show(ui, |ui| {
-            content_frame(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("This cycle").size(20.0).strong().color(pal().text));
-                    pill(ui, st, fill, fg);
-                });
-                ui.add_space(10.0);
-                ui.columns(3, |c| {
-                    kpi_card(&mut c[0], "Used", &format_bytes(used), pal().text, &format!("{}% of the cap", (frac * 100.0).round()));
-                    kpi_card(&mut c[1], "Left", &format_bytes(quota.saturating_sub(used)), pal().text, &format!("Resets {next_reset}"));
-                    kpi_card(&mut c[2], "Cap", &quota_label(self.monthly_limit_gb), pal().text, &format!("Cycle starts on day {}", self.cycle_day));
-                });
-                ui.add_space(10.0);
-                let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), egui::Sense::hover());
-                ui.painter().rect_filled(r, 4.0, pal().bar_track);
-                let bar_col = if frac >= 1.0 { tone("red") } else if frac >= 0.8 { tone("orange") } else { tone("blue") };
-                ui.painter().rect_filled(egui::Rect::from_min_size(r.min, Vec2::new(r.width() * frac.min(1.0) as f32, 8.0)), 4.0, bar_col);
-                ui.add_space(12.0);
-                titled_card(ui, "Daily usage this cycle", chart_legend, |ui| daily_chart(ui, &days, 200.0));
-                ui.add_space(12.0);
-                titled_card(ui, "Applications this month", |_| {}, |ui| top_apps(ui, &month_apps, 10));
-            });
-        });
     }
 
     // -----------------------------------------------------------
@@ -776,7 +783,6 @@ impl FluxApp {
         let mut activate = false;
         let rules = self.rules.profile_rules(cur);
         let (n_lim, n_blk) = self.rules.counts(cur);
-        let initial = |id: ProfileId| id.label().chars().next().unwrap_or('P').to_string();
         split(
             ui,
             340.0,
@@ -786,7 +792,7 @@ impl FluxApp {
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::hover());
                             ui.painter().rect_filled(r, 8.0, profile_accent(id).0);
-                            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, initial(id), egui::FontId::proportional(14.0), Color32::WHITE);
+                            icons::paint(ui.painter(), profile_icon(id).0, r.shrink(8.0), Color32::WHITE, 1.8);
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
                                 ui.horizontal(|ui| {
@@ -808,7 +814,7 @@ impl FluxApp {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(48.0), egui::Sense::hover());
                     ui.painter().rect_filled(r, 10.0, profile_accent(cur).0);
-                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, initial(cur), egui::FontId::proportional(18.0), Color32::WHITE);
+                    icons::paint(ui.painter(), profile_icon(cur).0, r.shrink(11.0), Color32::WHITE, 2.0);
                     ui.vertical(|ui| {
                         ui.label(RichText::new(cur.label()).size(20.0).strong().color(pal().text));
                         ui.label(RichText::new(cur.tagline()).color(pal().muted));
@@ -883,10 +889,10 @@ impl FluxApp {
         }
         content_frame(ui, |ui| {
             ui.columns(4, |c| {
-                kpi_card(&mut c[0], "Blocked apps", &blocked.len().to_string(), pal().text, "");
-                kpi_card(&mut c[1], "Rules applied", &applied.to_string(), ok_text(), "this session");
-                kpi_card(&mut c[2], "Applying", &pending.to_string(), pal().text, "waiting for Windows");
-                kpi_card(&mut c[3], "Failed", &failed.to_string(), if failed > 0 { danger_text() } else { pal().text }, "the block is saved, not applied");
+                kpi_card(&mut c[0], "Blocked apps", &blocked.len().to_string(), pal().text, "apps cut off from the internet");
+                kpi_card(&mut c[1], "Rules applied", &applied.to_string(), ok_text(), "blocks Windows accepted this session");
+                kpi_card(&mut c[2], "Applying", &pending.to_string(), pal().text, "blocks waiting for Windows");
+                kpi_card(&mut c[3], "Failed", &failed.to_string(), if failed > 0 { danger_text() } else { pal().text }, "saved, but Windows didn't apply them");
             });
             ui.add_space(12.0);
             let cols = [("Application", 0.0), ("Path", 0.26), ("Firewall rule", 0.70), ("", 0.86)];
@@ -963,10 +969,10 @@ impl FluxApp {
         }
         content_frame(ui, |ui| {
             ui.columns(4, |c| {
-                kpi_card(&mut c[0], "TCP", &tcp.to_string(), tone("blue"), "");
-                kpi_card(&mut c[1], "UDP", &(all.len() - tcp).to_string(), tone("teal"), "");
-                kpi_card(&mut c[2], "Established", &est.to_string(), ok_text(), "");
-                kpi_card(&mut c[3], "Listening", &lis.to_string(), pal().text, "");
+                kpi_card(&mut c[0], "TCP", &tcp.to_string(), tone("blue"), "reliable links: web, downloads, chat");
+                kpi_card(&mut c[1], "UDP", &(all.len() - tcp).to_string(), tone("teal"), "fast, no-handshake: games, calls, DNS");
+                kpi_card(&mut c[2], "Established", &est.to_string(), ok_text(), "open right now and talking");
+                kpi_card(&mut c[3], "Listening", &lis.to_string(), pal().text, "waiting for others to connect in");
             });
             ui.add_space(12.0);
             let cols = [("Application", 0.0), ("Protocol", 0.22), ("Local", 0.30), ("Remote host", 0.47), ("State", 0.82), ("PID", 0.93)];
@@ -1157,15 +1163,30 @@ impl FluxApp {
         egui::TopBottomPanel::top("menubar")
             .exact_height(40.0)
             .show_separator_line(false)
-            .frame(egui::Frame::none().fill(bar_col()).inner_margin(egui::Margin::symmetric(10.0, 0.0)))
+            .frame(egui::Frame::none().fill(bar_col()))
             .show(ctx, |ui| {
-                let r = ui.max_rect().expand2(Vec2::new(10.0, 0.0));
+                let r = ui.max_rect();
                 let line = Stroke::new(1.0_f32, pal().row_line);
-                ui.painter().hline(r.x_range(), r.min.y + 0.5, line);
-                ui.painter().hline(r.x_range(), r.max.y - 0.5, line);
                 let now = ctx.input(|i| i.time);
                 let sel = self.selected_row_app().filter(|a| !a.exe_path.is_empty());
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    // This PC's name, in a block as wide as the
+                    // sidebar and as tall as the bar (the bar
+                    // itself keeps its height).
+                    let (pc, _) = ui.allocate_exact_size(Vec2::new(236.0, r.height()), egui::Sense::hover());
+                    ui.painter().rect_filled(pc, 0.0, pal().sidebar);
+                    ui.painter().vline(pc.max.x - 0.5, pc.y_range(), line);
+                    icons::paint(ui.painter(), "pc", egui::Rect::from_center_size(egui::pos2(pc.min.x + 22.0, pc.center().y), Vec2::splat(16.0)), tone("blue"), 2.0);
+                    let name = computer_name();
+                    let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), egui::FontId::proportional(13.5), pal().text);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(pc.width() - 52.0);
+                    let g = ui.ctx().fonts(|f| f.layout_job(job));
+                    let gp = egui::pos2(pc.min.x + 40.0, pc.center().y - g.size().y / 2.0);
+                    ui.painter().galley(gp + Vec2::new(0.4, 0.0), g.clone(), pal().text);
+                    ui.painter().galley(gp, g, pal().text);
+                    ui.interact(pc, ui.id().with("pc-name"), egui::Sense::hover()).on_hover_text(format!("This PC: {name}"));
+                    ui.add_space(10.0);
                 egui::menu::bar(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.spacing_mut().button_padding = Vec2::new(11.0, 5.0);
@@ -1233,8 +1254,8 @@ impl FluxApp {
                         ui.set_min_width(240.0);
                         let active = self.rules.active_profile();
                         for id in ProfileId::ALL {
-                            let mark = if id == active { "\u{2713}" } else { "" };
-                            if menu_row_k(ui, mark, id.label(), "", false, true) {
+                            let (pic, ptone) = profile_icon(id);
+                            if menu_row_i(ui, pic, ptone, id.label(), if id == active { "Active" } else { "" }, false, true) {
                                 if id != active {
                                     self.activate_profile(id);
                                 }
@@ -1242,7 +1263,7 @@ impl FluxApp {
                             }
                         }
                         menu_divider(ui);
-                        if menu_row_k(ui, "", "Manage profiles\u{2026}", "", false, true) {
+                        if menu_row_i(ui, "manage", "muted", "Manage profiles\u{2026}", "", false, true) {
                             self.navigate(NavTarget::Page(Page::Profiles), now);
                             ui.close_menu();
                         }
@@ -1253,8 +1274,7 @@ impl FluxApp {
                         for (p, label) in [
                             (Page::Applications, "Applications"),
                             (Page::Connections, "Connections"),
-                            (Page::Statistics, "Statistics"),
-                            (Page::Monthly, "Monthly usage"),
+                            (Page::Statistics, "Statistics and quota"),
                         ] {
                             if menu_row_k(ui, "", label, "", false, true) {
                                 self.navigate(NavTarget::Page(p), now);
@@ -1295,9 +1315,19 @@ impl FluxApp {
                             ui.close_menu();
                         }
                     });
-                    ui.menu_button("Help", |ui| {
+                    let help_dot = self.update_ready_version().is_some();
+                    let help = ui.menu_button("Help", |ui| {
                         menu_item_style(ui);
-                        ui.set_min_width(240.0);
+                        ui.set_min_width(260.0);
+                        let (label, key) = match self.update_ready_version() {
+                            Some(v) => (format!("Update to {v}"), "\u{25cf}".to_string()),
+                            None => ("Check for updates".to_string(), format!("v{}", env!("CARGO_PKG_VERSION"))),
+                        };
+                        if menu_row_i(ui, "update", "blue", &label, &key, false, true) {
+                            self.check_updates_now();
+                            ui.close_menu();
+                        }
+                        menu_divider(ui);
                         if menu_row_k(ui, "", "GitHub repository", "", false, true) {
                             ctx.open_url(egui::OpenUrl::new_tab("https://github.com/mo3gza39/FluxLimiter"));
                             ui.close_menu();
@@ -1308,7 +1338,12 @@ impl FluxApp {
                             ui.close_menu();
                         }
                     });
+                    if help_dot {
+                        let hr = help.response.rect;
+                        ui.painter().circle_filled(egui::pos2(hr.max.x - 5.0, hr.min.y + 6.0), 3.0, tone("blue"));
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(10.0);
                         let (icon, label) = if self.light_mode { ("moon", "Dark mode") } else { ("sun", "Light mode") };
                         let font = egui::FontId::proportional(12.5);
                         let tw = ui.ctx().fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE).size().x);
@@ -1325,6 +1360,8 @@ impl FluxApp {
                     });
                 });
                 });
+                ui.painter().hline(r.x_range(), r.min.y + 0.5, line);
+                ui.painter().hline(r.x_range(), r.max.y - 0.5, line);
             });
     }
 
@@ -1358,8 +1395,12 @@ impl FluxApp {
                     if let Some((name, up)) = &net {
                         parts.push(if *up { name.clone() } else { format!("{name} (disconnected)") });
                     }
-                    parts.push(format!("Profile: {}", self.rules.active_profile().label()));
-                    ui.label(RichText::new(parts.join("  \u{00b7}  ")).size(12.0).color(pal().muted));
+                    ui.label(RichText::new(format!("{}  \u{00b7}  Profile:", parts.join("  \u{00b7}  "))).size(12.0).color(pal().muted));
+                    let ap = self.rules.active_profile();
+                    let (pic, ptone) = profile_icon(ap);
+                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+                    icons::paint(ui.painter(), pic, ir, tone(ptone), 1.8);
+                    ui.label(RichText::new(ap.label()).size(12.0).color(pal().muted));
                     if let Some((note, is_err)) = &self.fw_note {
                         ui.add_space(10.0);
                         ui.label(RichText::new(note).size(12.0).color(if *is_err { danger_text() } else { ok_text() }));
@@ -1457,6 +1498,212 @@ impl FluxApp {
             });
         if !open {
             self.show_about = false;
+        }
+    }
+}
+
+impl FluxApp {
+    /// The newer version found by the last check, if any.
+    pub(super) fn update_ready_version(&self) -> Option<String> {
+        match &*self.upd.lock().unwrap() {
+            updater::Phase::Available(r) | updater::Phase::Downloading(r, ..) | updater::Phase::Ready(r) => Some(r.version.clone()),
+            _ => None,
+        }
+    }
+
+    /// Help > Check for updates (or "Update to X"): open the
+    /// window, checking first unless an update is already known.
+    pub(super) fn check_updates_now(&mut self) {
+        self.upd_popup = true;
+        self.upd_manual = true;
+        if self.update_ready_version().is_none() {
+            let ctx = self.ctx_handle.clone();
+            updater::check(&self.upd, move || ctx.request_repaint());
+        }
+    }
+
+    /// The daily background check; the window opens by itself
+    /// only for a version the user hasn't skipped.
+    pub(super) fn update_tick(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if now.saturating_sub(self.last_update_check) >= 24 * 3600 {
+            self.last_update_check = now;
+            self.persist_settings();
+            self.upd_manual = false;
+            let ctx = self.ctx_handle.clone();
+            updater::check(&self.upd, move || ctx.request_repaint());
+        }
+        if !self.upd_popup && !self.upd_manual {
+            if let updater::Phase::Available(r) = &*self.upd.lock().unwrap() {
+                if r.version != self.skip_version && !self.upd_seen {
+                    self.upd_popup = true;
+                }
+            }
+        }
+    }
+
+    pub(super) fn update_window(&mut self, ctx: &egui::Context) {
+        if !self.upd_popup {
+            return;
+        }
+        let phase = self.upd.lock().unwrap().clone();
+        let mut open = !ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut act: Option<&'static str> = None;
+        egui::Window::new("Update")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(
+                egui::Frame::none()
+                    .fill(menu_col())
+                    .stroke(Stroke::new(1.0_f32, ctrlb()))
+                    .rounding(10.0)
+                    .shadow(card_shadow())
+                    .inner_margin(egui::Margin::same(20.0)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                let title = match &phase {
+                    updater::Phase::Available(_) => "Update available",
+                    updater::Phase::Downloading(..) => "Downloading update",
+                    updater::Phase::Ready(_) => "Update ready",
+                    _ => "Check for updates",
+                };
+                ui.horizontal(|ui| {
+                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
+                    icons::paint(ui.painter(), "update", ir, tone("blue"), 1.6);
+                    ui.label(RichText::new(title).size(14.0).color(pal().text).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if glass_close(ui).clicked() {
+                            open = false;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                let r = ui.available_rect_before_wrap();
+                ui.painter().hline(r.x_range(), r.min.y, Stroke::new(1.0_f32, pal().row_line));
+                ui.add_space(12.0);
+                let cur = updater::current();
+                match &phase {
+                    updater::Phase::Idle | updater::Phase::Checking => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new("Looking for a newer version…").color(text2()));
+                        });
+                        ui.label(RichText::new(format!("You have version {cur}")).size(11.5).color(pal().muted));
+                    }
+                    updater::Phase::UpToDate => {
+                        ui.label(RichText::new("You're up to date").size(16.0).color(pal().text));
+                        ui.label(RichText::new(format!("Version {cur} is the latest release.")).color(text2()));
+                        ui.add_space(12.0);
+                        if cbutton(ui, "OK", true, false).clicked() {
+                            open = false;
+                        }
+                    }
+                    updater::Phase::Failed(e) => {
+                        ui.label(RichText::new("Update didn't finish").size(16.0).color(pal().text));
+                        ui.label(RichText::new(e).size(12.0).color(text2()));
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if cbutton(ui, "Try again", true, false).clicked() {
+                                act = Some("retry");
+                            }
+                            if cbutton(ui, "Close", false, false).clicked() {
+                                open = false;
+                            }
+                        });
+                    }
+                    updater::Phase::Available(rel) | updater::Phase::Downloading(rel, ..) | updater::Phase::Ready(rel) => {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("Version {}", rel.version)).size(18.0).strong().color(pal().text));
+                            pill(ui, "New", tone("blue").gamma_multiply(0.18), tone("blue"));
+                        });
+                        ui.label(RichText::new(format!("You have version {cur}")).size(11.5).color(pal().muted));
+                        if !rel.notes.is_empty() {
+                            ui.add_space(10.0);
+                            ui.label(RichText::new("What's new").size(12.0).color(pal().muted));
+                            for n in &rel.notes {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("•").color(tone("blue")));
+                                    ui.label(RichText::new(n).size(12.5).color(text2()));
+                                });
+                            }
+                        }
+                        ui.add_space(14.0);
+                        match &phase {
+                            updater::Phase::Downloading(_, got, total) => {
+                                let f = if *total > 0 { *got as f32 / *total as f32 } else { 0.0 };
+                                let (br, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
+                                ui.painter().rect_filled(br, 4.0, pal().row_line);
+                                let mut fr = br;
+                                fr.max.x = br.min.x + br.width() * f.clamp(0.0, 1.0);
+                                ui.painter().rect_filled(fr, 4.0, tone("blue"));
+                                ui.add_space(4.0);
+                                let txt = if *total > 0 {
+                                    format!("{} of {}", format_bytes(*got), format_bytes(*total))
+                                } else {
+                                    format_bytes(*got)
+                                };
+                                ui.label(RichText::new(txt).size(11.5).color(pal().muted));
+                            }
+                            updater::Phase::Ready(_) => {
+                                ui.horizontal(|ui| {
+                                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+                                    icons::paint(ui.painter(), "check", ir, tone("green"), 1.8);
+                                    ui.label(RichText::new("Downloaded and verified").color(text2()));
+                                });
+                                ui.add_space(10.0);
+                                ui.horizontal(|ui| {
+                                    if cbutton(ui, "Restart now", true, false).clicked() {
+                                        act = Some("restart");
+                                    }
+                                    if cbutton(ui, "On next start", false, false).clicked() {
+                                        open = false;
+                                    }
+                                });
+                            }
+                            _ => {
+                                ui.horizontal(|ui| {
+                                    if cbutton(ui, "Download", true, false).clicked() {
+                                        act = Some("download");
+                                    }
+                                    if cbutton(ui, "Later", false, false).clicked() {
+                                        open = false;
+                                    }
+                                    if cbutton(ui, "Skip this version", false, false).clicked() {
+                                        act = Some("skip");
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+            });
+        let repaint = {
+            let c = ctx.clone();
+            move || c.request_repaint()
+        };
+        match (act, &phase) {
+            (Some("download"), updater::Phase::Available(r)) => updater::download(&self.upd, r.clone(), repaint),
+            (Some("retry"), _) => updater::check(&self.upd, repaint),
+            (Some("skip"), updater::Phase::Available(r)) => {
+                self.skip_version = r.version.clone();
+                self.persist_settings();
+                open = false;
+            }
+            (Some("restart"), _) => match updater::restart_now() {
+                Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(e) => *self.upd.lock().unwrap() = updater::Phase::Failed(format!("Couldn't install the update ({e})")),
+            },
+            _ => {}
+        }
+        if !open {
+            self.upd_popup = false;
+            self.upd_seen = true;
         }
     }
 }

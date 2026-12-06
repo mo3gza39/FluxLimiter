@@ -31,6 +31,7 @@ mod gate;
 mod icons;
 mod pages;
 mod taskbar_dock;
+mod updater;
 
 /// Decode base85 text (the project's sync channel carries text
 /// only, so binary assets travel as base85).
@@ -98,7 +99,6 @@ enum Page {
     Applications,
     Rules,
     Profiles,
-    Monthly,
     Statistics,
     Settings,
     Connections,
@@ -640,6 +640,11 @@ fn main() -> eframe::Result<()> {
         }
         std::process::exit(fluxlimiter::etw_spike::run());
     }
+    // An update staged for "on next start" installs here and
+    // relaunches the new version.
+    if updater::on_startup() {
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1240.0, 800.0])
@@ -822,6 +827,22 @@ struct FluxApp {
     show_about: bool,
     /// Whether the sidebar's Profiles entry is expanded.
     profiles_open: bool,
+    /// Applications-table columns the user hid (gear menu).
+    hidden_cols: Vec<String>,
+    /// Updater: its state, whether its window is open, the
+    /// version the user chose to skip, when the last daily
+    /// check ran (unix seconds) and whether the running
+    /// check was asked for (then "up to date" is shown too).
+    upd: updater::Shared,
+    upd_popup: bool,
+    skip_version: String,
+    last_update_check: u64,
+    upd_manual: bool,
+    /// The update window was shown and closed this run (so the
+    /// daily check doesn't reopen it), and a repaint handle
+    /// for the background workers.
+    upd_seen: bool,
+    ctx_handle: egui::Context,
 }
 
 impl Default for FluxApp {
@@ -860,6 +881,14 @@ impl Default for FluxApp {
             dock_font: settings.dock_font.clone(),
             dock_font_saved: settings.dock_font.clone(),
             detail_open: settings.detail_open,
+            hidden_cols: settings.hidden_cols.clone(),
+            upd: Arc::new(Mutex::new(updater::Phase::Idle)),
+            upd_popup: false,
+            skip_version: settings.skip_version.clone(),
+            last_update_check: settings.last_update_check,
+            upd_manual: false,
+            upd_seen: false,
+            ctx_handle: egui::Context::default(),
             app_hist: std::collections::HashMap::new(),
             detail_usage: None,
             light_mode: settings.light_mode,
@@ -1021,6 +1050,25 @@ fn profile_accent(id: ProfileId) -> (Color32, Color32) {
     }
 }
 
+/// Each profile's icon and tone, used wherever a profile is
+/// shown (sidebar, menus, Profiles page, status bar).
+/// This PC's name for the menu bar.
+fn computer_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| "This PC".to_string())
+}
+
+fn profile_icon(id: ProfileId) -> (&'static str, &'static str) {
+    match id {
+        ProfileId::Gaming => ("game", "purple"),
+        ProfileId::Work => ("work", "blue"),
+        ProfileId::Balanced => ("bal", "orange"),
+        ProfileId::Unrestricted => ("free", "green"),
+    }
+}
+
 /// The small settings file (alongside the rules). Parsed
 /// properly with serde since v0.3.7 — the old substring
 /// checks and whole-file rewrite could neither quarantine
@@ -1119,6 +1167,9 @@ struct Settings {
     dock_font: DockFont,
     /// Whether the Applications page's app pane is open.
     detail_open: bool,
+    hidden_cols: Vec<String>,
+    skip_version: String,
+    last_update_check: u64,
 }
 
 impl Default for Settings {
@@ -1131,6 +1182,9 @@ impl Default for Settings {
             cycle_day: 1,
             dock_font: DockFont::default(),
             detail_open: false,
+            hidden_cols: Vec::new(),
+            skip_version: String::new(),
+            last_update_check: 0,
         }
     }
 }
@@ -1257,6 +1311,9 @@ impl FluxApp {
             cycle_day: self.cycle_day,
             dock_font: self.dock_font.clone(),
             detail_open: self.detail_open,
+            hidden_cols: self.hidden_cols.clone(),
+            skip_version: self.skip_version.clone(),
+            last_update_check: self.last_update_check,
         });
     }
 
@@ -2088,7 +2145,8 @@ fn app_context_menu(
                 } else if has_rule {
                     label.push_str(" \u{2713}");
                 }
-                if pages::menu_row_i(ui, "prof", "purple", &label, "", false, !is_active) {
+                let (pic, ptone) = profile_icon(id);
+                if pages::menu_row_i(ui, pic, ptone, &label, "", false, !is_active) {
                     if rule.is_empty() {
                         // Nothing to copy yet: open Quick Limit
                         // aimed at that profile, seeded with
@@ -2146,6 +2204,7 @@ fn app_context_menu(
 
 impl eframe::App for FluxApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.ctx_handle = ctx.clone();
         // Apply a theme change (or the saved theme at
         // startup): flip the palette static and hand egui
         // its matching widget colours. Applying is not
@@ -2256,6 +2315,8 @@ impl eframe::App for FluxApp {
         self.monthly_edit_window(ctx);
 
         self.about_window(ctx);
+        self.update_tick();
+        self.update_window(ctx);
 
         // ---------- concept chrome: menu bar + status bar ----------
         self.menubar(ctx);
@@ -2294,7 +2355,6 @@ impl eframe::App for FluxApp {
                         }
                     }
                 }
-                let rules_n = self.rules.len();
                 let blocked_rules = self.rules.all().iter().filter(|r| r.blocked).count();
                 let active_profile = self.rules.active_profile();
                 let cnt = |n: usize| if n > 0 { n.to_string() } else { String::new() };
@@ -2329,26 +2389,26 @@ impl eframe::App for FluxApp {
                             // lists IPv4 and IPv6, so a number here
                             // would disagree with the page.
                             row(NavTarget::Page(Page::Connections), "conn", "teal", "Connections", String::new(), 0.0),
-                            row(NavTarget::Page(Page::Statistics), "stats", "yellow", "Statistics", String::new(), 0.0),
-                            row(NavTarget::Page(Page::Monthly), "cal", "yellow", "Monthly Usage", String::new(), 0.0),
                         ],
                     ),
                     (
                         "STATUS",
                         vec![
                             row(NavTarget::Status(1), "limit", "orange", "Limited", cnt(status_n[1]), 0.0),
-                            row(NavTarget::Status(2), "block", "red", "Blocked", cnt(status_n[2]), 0.0),
+                            // Blocked opens the Firewall page: every
+                            // block, running or not, with its rule's
+                            // state (the old filter showed only the
+                            // running ones, a second list of the same).
+                            row(NavTarget::Page(Page::Firewall), "block", "red", "Blocked", cnt(blocked_rules), 0.0),
                             row(NavTarget::Status(3), "idle", "muted", "Idle", cnt(status_n[3]), 0.0),
                         ],
                     ),
                     (
                         "CONTROL",
                         vec![
-                            row(NavTarget::Page(Page::Rules), "rules", "purple", "Rules", cnt(rules_n), 0.0),
-                            row(NavTarget::Page(Page::Firewall), "fw", "green", "Firewall", cnt(blocked_rules), 0.0),
                             Row {
                                 ok_count: true,
-                                ..row(NavTarget::ProfilesMenu, "prof", "purple", "Profiles", active_profile.label().to_string(), 0.0)
+                                ..row(NavTarget::ProfilesMenu, profile_icon(active_profile).0, profile_icon(active_profile).1, "Profiles", active_profile.label().to_string(), 0.0)
                             },
                         ],
                     ),
@@ -2368,15 +2428,15 @@ impl eframe::App for FluxApp {
                             ok_count: active,
                             ..row(
                                 NavTarget::Profile(id),
-                                "prof",
-                                "purple",
+                                profile_icon(id).0,
+                                profile_icon(id).1,
                                 id.label(),
                                 if active { "Active".to_string() } else { String::new() },
                                 18.0,
                             )
                         });
                     }
-                    sections[2].1.push(row(NavTarget::Page(Page::Profiles), "edit", "muted", "Manage profiles", String::new(), 18.0));
+                    sections[2].1.push(row(NavTarget::Page(Page::Profiles), "manage", "muted", "Manage profiles", String::new(), 18.0));
                 }
 
                 // Which row shows as selected.
@@ -2428,8 +2488,8 @@ impl eframe::App for FluxApp {
                                     } else {
                                         resp.on_hover_text("Open Profiles to activate this profile")
                                     }
-                                } else if r.target == NavTarget::Status(2) {
-                                    resp.on_hover_text("Running apps that are blocked. Every block, running or not, is on the Firewall page.")
+                                } else if r.target == NavTarget::Page(Page::Firewall) {
+                                    resp.on_hover_text("Every blocked app, running or not, and whether Windows Firewall applied its rule")
                                 } else {
                                     resp
                                 };
@@ -2572,7 +2632,6 @@ impl eframe::App for FluxApp {
                 Page::Applications => self.applications_page(ui),
                 Page::Rules => self.rules_page(ui),
                 Page::Profiles => self.profiles_page(ui),
-                Page::Monthly => self.monthly_page(ui),
                 Page::Statistics => self.statistics_page(ui),
                 Page::Settings => self.settings_page(ui),
                 Page::Connections => self.connections_page(ui),

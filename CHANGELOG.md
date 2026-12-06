@@ -6,6 +6,18 @@ All notable changes to FluxLimiter are listed here. The format follows
 
 ## [Unreleased]
 
+### New
+- FluxLimiter checks for updates once a day. When a new version is out, it offers to download it, shows what's new, and installs it when you restart. You can also check any time from Help.
+- Choose which columns the apps table shows with the gear at the end of the header.
+- Your computer's name now sits at the top left of the menu bar.
+- Each profile has its own icon: a gamepad for Gaming, a briefcase for Work, scales for Balanced and an infinity sign for Unrestricted.
+
+### Improved
+- Clicking an app opens its panel on the right, under the toolbar. The table and cards shrink to make room, and nothing overlaps.
+- The sidebar is shorter: Statistics now includes the monthly quota, and Blocked opens the Firewall page.
+- The cards on the Firewall and Connections pages explain what each number means, and all have the same height.
+- A proper gear icon for options.
+
 ## [1.1.0] - 2026-12-06
 
 A fresh new look, built around one main page that shows all your apps.
