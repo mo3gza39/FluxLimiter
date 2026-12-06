@@ -14,8 +14,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 [Download](https://github.com/mo3gza39/FluxLimiter/releases/latest) ·
-[Features](#features) ·
-[How it works](#how-it-works) ·
+[Features](#what-you-can-do) ·
 [Build](#build-from-source) ·
 [Changelog](CHANGELOG.md)
 
@@ -26,97 +25,51 @@
   <img src="docs/screenshots/applications-light.png" width="49%" alt="The Applications page in the light theme">
 </p>
 
-FluxLimiter shows which apps use your network, how fast and how much, and lets you cap or block any of them. It is written in Rust, needs no installer and no runtime, and limits traffic with its own built-in engine.
+Ever wondered which app is eating your internet? FluxLimiter shows you, live, and lets you do something about it. Slow down a download that is hogging the line, block an app that should not be online at all, and see how much data you used today and this month.
 
-It shows only what it measures. When a value cannot be measured yet, the app says so; it never fills the gap with a guess.
+It is one small exe: no installer, nothing extra to set up.
 
-## Features
+## What you can do
 
-| | |
-|---|---|
-| **Live per-app traffic** | Download and upload speed for every app, every second, read from Windows' own network events (ETW). |
-| **Speed limits** | Cap any app's download and upload in KB/s. One rule covers every process of the same exe. The built-in WinDivert engine enforces them. |
-| **Blocking** | Block an app in Windows Firewall, both directions, then read the rules back to confirm. Works for the System process too. |
-| **App pane** | Select an app to open its last minute of traffic against its limits, with its usage today, this week and this month. |
-| **Connections** | Every open TCP and UDP socket with its app, state and PID. Addresses show the site they belong to, taken from the Windows DNS cache, with reverse DNS as a fallback. |
-| **History** | Per-app usage is saved day by day and survives restarts. Statistics shows the whole month; Monthly Usage tracks a quota with your own cycle day. |
-| **Profiles** | Each profile keeps its own limits and blocks; switching applies them everywhere at once. |
-| **Taskbar dock** | Live speeds next to the clock, with today's and this month's totals on hover. Font, size, bold and italic are yours to pick. |
-| **Light and dark** | Both themes are designed, not inverted. |
-
-<p align="center">
-  <img src="docs/screenshots/statistics-light.png" alt="Daily usage chart in the light theme">
-</p>
+- **See every app's traffic, live.** Download and upload speed for each app, updated every second, plus how much each one used today.
+- **Limit any app.** Give an app a download or upload cap and it stays under it. One rule covers every window of the same app.
+- **Block apps.** Cut an app off the internet completely with one click, and unblock it just as easily.
+- **Look closer at one app.** Select it to see its last minute of traffic and its usage for today, the past week and this month.
+- **See who apps talk to.** The Connections page lists each app's open connections, with the website names where they are known.
+- **Keep an eye on your data plan.** Daily history, a monthly view, and a monthly quota that resets on the day you choose.
+- **Switch setups in a click.** Profiles keep their own limits and blocks, for example one for work and one for gaming.
+- **Speeds next to the clock.** A small readout on the taskbar, with today's and this month's totals when you hover over it.
+- **Light and dark themes.** Both designed with care.
 
 ## Getting started
 
 1. Download `fluxlimiter.exe` from the [latest release](https://github.com/mo3gza39/FluxLimiter/releases/latest).
-2. Run it **as administrator**. Per-app measurement and limits both need it; without it the app still runs and marks those parts as off.
-3. Select an app and use **Limit** or **Block** in the toolbar, the menu bar or the right-click menu.
+2. Run it **as administrator**. Measuring and limiting apps need it; without it the app still opens and tells you what is turned off.
+3. Pick an app and press **Limit** or **Block**.
 
-The status bar at the bottom always shows whether limits are being enforced. Blocking asks for one UAC prompt per change.
+The status bar at the bottom always tells you whether your limits are active.
 
-> **Releases:** versioned releases (`v1.1.0`, …) are the stable downloads. The `build-N` pre-releases are automatic test builds of each change.
+> Versioned releases (`v1.1.0`, …) are the stable downloads. The `build-N` pre-releases are test builds.
 
-### Requirements
+**Requirements:** Windows 10 or 11 (64-bit) and administrator rights.
 
-- Windows 10 or 11, 64-bit
-- Administrator rights for measurement and limits
+Your rules, profiles and usage history stay on your PC. FluxLimiter does not send them anywhere.
 
-## How it works
+## Good to know
 
-```
-┌──────────────────────────── fluxlimiter.exe ────────────────────────────┐
-│  egui UI ── Applications · Connections · Statistics · Rules · Profiles  │
-│     │                                                                   │
-│     ├── etw.rs ──────────── per-app bytes from kernel network events     │
-│     ├── monitor.rs ──────── adapter counters, process list              │
-│     ├── win_tables.rs ───── TCP / UDP socket tables                     │
-│     ├── rdns.rs ─────────── DNS-cache and reverse-DNS host names        │
-│     ├── firewall.rs ─────── netsh rules, verified by reading back       │
-│     └── flux-engine ─────── WinDivert 2.2 shaper (embedded, in-process) │
-└─────────────────────────────────────────────────────────────────────────┘
-```
-
-- **Measurement** comes from an ETW session that attributes network events to processes. Loopback traffic is skipped.
-- **Limits** run in `flux-engine`, a WinDivert 2.2 shaper. The exe carries the WinDivert files and extracts them on first use. The engine holds no WinDivert handle while no limit is set, and if the process exits, traffic returns to normal.
-- **A headless service** (`fluxlimiter-service.exe`) can host the same engine instead, over the pipe `\\.\pipe\FluxLimiter.Control`. See [engine-probe/README_ENGINE.md](engine-probe/README_ENGINE.md).
-- **Data** (rules, profiles, daily usage, settings) lives in `%APPDATA%\FluxLimiter` as JSON.
-
-### Repository layout
-
-| Path | Contents |
-|---|---|
-| `src/` | The app: UI pages, measurement, firewall, storage |
-| `flux-engine/` | The WinDivert shaping engine (library) |
-| `flux-service/` | Optional service host for the engine |
-| `engine-probe/` | Command-line test tool for the engine |
-| `assets/` | Icon, font and the embedded WinDivert runtime |
-| `tests/` | Integration tests |
-
-## Known issues
-
-- Per-app rates come from ETW and the adapter totals from interface counters. They are different sources, so the apps' sum can differ from the adapter total.
-- Enforcement has had limited testing on real machines. The status bar shows whether the engine is running.
-- Windows reports no per-tab or per-socket byte counts, so a browser's connections show the servers it talks to, not its tabs.
-
-## Roadmap
-
-- Move ETW measurement into the service (runs as SYSTEM), so measuring needs no elevated GUI and survives GUI restarts.
-- Harden enforcement on more machines.
+- The total at the top and the sum of the apps can differ a little: they are measured in different ways.
+- Speed limits are new and still being tested on more PCs. If something looks off, please [open an issue](https://github.com/mo3gza39/FluxLimiter/issues).
+- A browser shows up as one app, so you will see the sites it connects to, not its individual tabs.
 
 ## Build from source
 
-Requires the stable Rust toolchain with the MSVC target, on Windows.
+You need Windows and the stable Rust toolchain (MSVC).
 
 ```bat
 cargo build --release
-cargo test
 ```
 
-The app builds to `target\release\fluxlimiter.exe`. The service builds with `cargo build --release -p flux-service`.
-
-CI builds and tests every push to `main` and publishes a pre-release. Pushing a `vX.Y.Z` tag publishes the official release with its notes from [CHANGELOG.md](CHANGELOG.md).
+The app ends up in `target\release\fluxlimiter.exe`.
 
 ## Contributing
 
@@ -126,4 +79,4 @@ Bug reports and ideas are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md
 
 [MIT](LICENSE) © mo3gza39
 
-WinDivert is licensed separately (LGPLv3 / GPLv2), see `assets/windivert-license.txt`. The Inter font is under the SIL Open Font License, see `assets/Inter-LICENSE.txt`.
+Includes third-party components under their own licenses: WinDivert (LGPLv3 or GPLv2, see `assets/windivert-license.txt`) and the Inter font (SIL Open Font License, see `assets/Inter-LICENSE.txt`).
