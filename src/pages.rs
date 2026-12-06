@@ -1101,6 +1101,20 @@ impl FluxApp {
                                 }
                             });
                         });
+                        // The developer's signature, centred.
+                        let avatar = self.dev_avatar_tex(ui.ctx());
+                        ui.add_space(18.0);
+                        ui.vertical_centered(|ui| {
+                            if let Some(t) = &avatar {
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(88.0), egui::Sense::hover());
+                                egui::Image::new((t.id(), r.size())).rounding(44.0).paint_at(ui, r);
+                                ui.painter().circle_stroke(r.center(), 44.0, Stroke::new(1.0_f32, ctrlb()));
+                            }
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Developed by").size(12.0).color(muted2()));
+                            ui.hyperlink_to(RichText::new(DEV_NAME).size(17.0).strong(), DEV_URL);
+                        });
+                        ui.add_space(18.0);
                         group(ui, "About", |ui| {
                             setrow(ui, &format!("FluxLimiter v{}", env!("CARGO_PKG_VERSION")), "A NetLimiter-like traffic monitor and limiter for Windows, written in Rust.", |ui| {
                                 if cbutton(ui, "GitHub repository", false, false).clicked() {
@@ -1372,37 +1386,6 @@ impl FluxApp {
         self.dev_avatar.clone()
     }
 
-    /// The developer's signature at the foot of the sidebar:
-    /// picture, name, and a link to their GitHub profile.
-    pub(super) fn dev_signature(&mut self, ui: &mut egui::Ui) {
-        let tex = self.dev_avatar_tex(ui.ctx());
-        let r = ui.available_rect_before_wrap();
-        ui.painter().hline(r.x_range(), r.min.y + 4.0, Stroke::new(1.0_f32, pal().row_line));
-        ui.add_space(10.0);
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), egui::Sense::click());
-        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(DEV_URL);
-        if resp.hovered() {
-            ui.painter().rect_filled(rect, 6.0, pal().nav_hov);
-        }
-        let av = egui::Rect::from_center_size(egui::pos2(rect.min.x + 22.0, rect.center().y), Vec2::splat(30.0));
-        match &tex {
-            Some(t) => {
-                egui::Image::new((t.id(), av.size())).rounding(15.0).paint_at(ui, av);
-            }
-            None => {
-                ui.painter().circle_filled(av.center(), 15.0, pal().tile);
-            }
-        }
-        ui.painter().circle_stroke(av.center(), 15.0, Stroke::new(1.0_f32, ctrlb()));
-        let x = av.max.x + 10.0;
-        ui.painter().text(egui::pos2(x, rect.center().y - 8.0), egui::Align2::LEFT_CENTER, "Developed by", egui::FontId::proportional(11.0), muted2());
-        ui.painter().text(egui::pos2(x, rect.center().y + 8.0), egui::Align2::LEFT_CENTER, DEV_NAME, egui::FontId::proportional(13.5), pal().text);
-        icons::paint(ui.painter(), "link", egui::Rect::from_center_size(egui::pos2(rect.max.x - 14.0, rect.center().y), Vec2::splat(14.0)), link_col(), 1.8);
-        if resp.clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(DEV_URL));
-        }
-    }
-
     /// The About window (Help menu, sidebar).
     pub(super) fn about_window(&mut self, ctx: &egui::Context) {
         if !self.show_about {
@@ -1417,7 +1400,6 @@ impl FluxApp {
                 self.logo = Some(ctx.load_texture("fluxlimiter-logo", image, egui::TextureOptions::default()));
             }
         }
-        let avatar = self.dev_avatar_tex(ctx);
         let mut open = true;
         egui::Window::new("About FluxLimiter")
             .open(&mut open)
@@ -1446,17 +1428,6 @@ impl FluxApp {
                 ui.add_space(10.0);
                 ui.label(RichText::new("A NetLimiter-like traffic monitor and limiter for Windows, written in Rust. Limits are enforced by the built-in WinDivert engine while FluxLimiter runs as administrator; blocking applies a Windows Firewall rule.").color(text2()).size(12.5));
                 ui.add_space(12.0);
-                if let Some(t) = &avatar {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Image::new((t.id(), Vec2::splat(36.0))).rounding(18.0));
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.label(RichText::new("Developed by").size(11.5).color(muted2()));
-                            ui.hyperlink_to(RichText::new(DEV_NAME).size(14.0).strong(), DEV_URL);
-                        });
-                    });
-                    ui.add_space(12.0);
-                }
                 if cbutton(ui, "GitHub repository", false, false).clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/mo3gza39/FluxLimiter"));
                 }
@@ -1467,11 +1438,9 @@ impl FluxApp {
     }
 }
 
-/// The developer's signature (sidebar foot, About).
+/// The developer's signature (Options > Data & about).
 pub(super) const DEV_NAME: &str = "mo3gza39";
 pub(super) const DEV_URL: &str = "https://github.com/mo3gza39";
-/// Height the sidebar keeps free for the signature.
-pub(super) const SIGNATURE_H: f32 = 58.0;
 
 /// A concept menu item: a 14 px marker column (check / dot),
 /// the label, and a muted shortcut on the right.

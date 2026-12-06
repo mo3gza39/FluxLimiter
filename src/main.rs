@@ -2392,7 +2392,6 @@ impl eframe::App for FluxApp {
                 let mut clicked: Option<NavTarget> = None;
                 egui::ScrollArea::vertical()
                     .id_salt("sidebar-nav")
-                    .max_height((ui.available_height() - pages::SIGNATURE_H).max(120.0))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let mut rects: Vec<(egui::Rect, usize, usize)> = Vec::new();
@@ -2565,7 +2564,6 @@ impl eframe::App for FluxApp {
                 if let Some(t) = clicked {
                     self.navigate(t, now);
                 }
-                self.dev_signature(ui);
             });
 
         // ---------- main column ----------
