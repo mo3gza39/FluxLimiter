@@ -1101,9 +1101,21 @@ impl FluxApp {
                                 }
                             });
                         });
-                        // The developer's signature, centred.
+                        group(ui, "About", |ui| {
+                            setrow(ui, &format!("FluxLimiter v{}", env!("CARGO_PKG_VERSION")), "A NetLimiter-like traffic monitor and limiter for Windows, written in Rust.", |ui| {
+                                if cbutton(ui, "GitHub repository", false, false).clicked() {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/mo3gza39/FluxLimiter"));
+                                }
+                            });
+                        });
+                        // The developer's signature, centred at the
+                        // foot of the page.
                         let avatar = self.dev_avatar_tex(ui.ctx());
-                        ui.add_space(18.0);
+                        // (Measured against the visible area: inside
+                        // the scroll view the available height is
+                        // unbounded.)
+                        let spare = ui.clip_rect().max.y - ui.cursor().min.y - 170.0;
+                        ui.add_space(if spare.is_finite() { spare.clamp(24.0, 2000.0) } else { 24.0 });
                         ui.vertical_centered(|ui| {
                             if let Some(t) = &avatar {
                                 let (r, _) = ui.allocate_exact_size(Vec2::splat(88.0), egui::Sense::hover());
@@ -1115,13 +1127,6 @@ impl FluxApp {
                             ui.hyperlink_to(RichText::new(DEV_NAME).size(17.0).strong(), DEV_URL);
                         });
                         ui.add_space(18.0);
-                        group(ui, "About", |ui| {
-                            setrow(ui, &format!("FluxLimiter v{}", env!("CARGO_PKG_VERSION")), "A NetLimiter-like traffic monitor and limiter for Windows, written in Rust.", |ui| {
-                                if cbutton(ui, "GitHub repository", false, false).clicked() {
-                                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/mo3gza39/FluxLimiter"));
-                                }
-                            });
-                        });
                     }
                 }
             },
@@ -1400,9 +1405,9 @@ impl FluxApp {
                 self.logo = Some(ctx.load_texture("fluxlimiter-logo", image, egui::TextureOptions::default()));
             }
         }
-        let mut open = true;
+        let mut open = !ctx.input(|i| i.key_pressed(egui::Key::Escape));
         egui::Window::new("About FluxLimiter")
-            .open(&mut open)
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1416,6 +1421,19 @@ impl FluxApp {
             )
             .show(ctx, |ui| {
                 ui.set_width(340.0);
+                // Header: the title, and a round glass close button.
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("About FluxLimiter").size(14.0).color(pal().muted));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if glass_close(ui).clicked() {
+                            open = false;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                let r = ui.available_rect_before_wrap();
+                ui.painter().hline(r.x_range(), r.min.y, Stroke::new(1.0_f32, pal().row_line));
+                ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     if let Some(t) = &self.logo {
                         ui.add(egui::Image::new((t.id(), Vec2::splat(40.0))));
@@ -1436,6 +1454,41 @@ impl FluxApp {
             self.show_about = false;
         }
     }
+}
+
+/// A round "glass" close button: a translucent disc with a
+/// soft top highlight and a hairline rim; the X turns red on
+/// hover.
+pub(super) fn glass_close(ui: &mut egui::Ui) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Close");
+    let c = r.center();
+    let rad = 14.0;
+    let light = LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed);
+    let hov = resp.hovered();
+    let (base, rim, hi) = if light {
+        (
+            Color32::from_rgba_unmultiplied(0, 0, 0, if hov { 22 } else { 12 }),
+            Color32::from_rgba_unmultiplied(0, 0, 0, 40),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 170),
+        )
+    } else {
+        (
+            Color32::from_rgba_unmultiplied(255, 255, 255, if hov { 34 } else { 18 }),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 60),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 40),
+        )
+    };
+    let p = ui.painter();
+    p.circle_filled(c, rad, base);
+    // The glass sheen: a lighter cap over the top half.
+    p.circle_filled(egui::pos2(c.x, c.y - rad * 0.38), rad * 0.62, hi.gamma_multiply(0.5));
+    p.circle_stroke(c, rad, Stroke::new(1.0_f32, rim));
+    let ink = if hov { danger_text() } else { pal().text };
+    let d = 4.5;
+    p.line_segment([egui::pos2(c.x - d, c.y - d), egui::pos2(c.x + d, c.y + d)], Stroke::new(1.7_f32, ink));
+    p.line_segment([egui::pos2(c.x + d, c.y - d), egui::pos2(c.x - d, c.y + d)], Stroke::new(1.7_f32, ink));
+    resp
 }
 
 /// The developer's signature (Options > Data & about).
