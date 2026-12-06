@@ -60,6 +60,13 @@ pub struct DockShared {
     /// 1 = packets are being held (amber), 2 = packets were
     /// just dropped (pulsing red-amber).
     pub pressure: AtomicU8,
+    /// The speed text's font, set from Options: the face, the
+    /// size as a percentage of half the bar's height, bold
+    /// and italic.
+    pub font_face: Mutex<String>,
+    pub font_pct: AtomicU8,
+    pub font_bold: AtomicBool,
+    pub font_italic: AtomicBool,
     pub action: Arc<Mutex<Option<StripAction>>>,
 }
 
@@ -74,6 +81,10 @@ impl DockShared {
             use_bits: AtomicBool::new(false),
             light: AtomicBool::new(false),
             pressure: AtomicU8::new(0),
+            font_face: Mutex::new("Segoe UI".to_string()),
+            font_pct: AtomicU8::new(56),
+            font_bold: AtomicBool::new(true),
+            font_italic: AtomicBool::new(false),
             action,
         }
     }
@@ -392,23 +403,46 @@ unsafe fn find_tray() -> Option<HWND> {
         .filter(|h| !h.0.is_null())
 }
 
+/// The dock's speed font for a box `box_h` pixels tall, from
+/// the user's Options (face, size, bold, italic). Returns the
+/// font and its (negative, GDI em) height. The caller deletes
+/// the font.
+unsafe fn make_font(shared: Option<&DockShared>, box_h: i32) -> (windows::Win32::Graphics::Gdi::HFONT, i32) {
+    use windows::Win32::Graphics::Gdi::{CreateFontW, FW_BOLD, FW_NORMAL};
+    let (face, pct, bold, italic) = match shared {
+        Some(s) => (
+            s.font_face.lock().map(|f| f.clone()).unwrap_or_default(),
+            s.font_pct.load(Ordering::Relaxed),
+            s.font_bold.load(Ordering::Relaxed),
+            s.font_italic.load(Ordering::Relaxed),
+        ),
+        None => (String::new(), 56, true, false),
+    };
+    let face = if face.trim().is_empty() { "Segoe UI".to_string() } else { face };
+    let pct = pct.clamp(40, 80) as f32 / 100.0;
+    let font_h = -((box_h / 2) as f32 * pct) as i32;
+    let weight = if bold { FW_BOLD.0 } else { FW_NORMAL.0 } as i32;
+    let wface = wide(&face);
+    let font = CreateFontW(
+        font_h, 0, 0, 0, weight, italic as u32, 0, 0, 0, 0, 0, 0, 0,
+        windows::core::PCWSTR(wface.as_ptr()),
+    );
+    (font, font_h)
+}
+
 /// Pixel width of the widest of two text lines in the dock's
-/// font (Segoe UI bold at the given height), measured with
-/// GDI so the dock reserves exactly the room its text needs.
-unsafe fn measure_lines(a: &str, b: &str, font_h: i32) -> i32 {
+/// font, measured with GDI so the dock reserves exactly the
+/// room its text needs.
+unsafe fn measure_lines(a: &str, b: &str, shared: Option<&DockShared>, box_h: i32) -> i32 {
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::{
-        CreateFontW, DeleteObject, GetDC, GetTextExtentPoint32W, ReleaseDC, SelectObject, FW_BOLD,
+        DeleteObject, GetDC, GetTextExtentPoint32W, ReleaseDC, SelectObject,
     };
     let dc = GetDC(None);
     if dc.is_invalid() {
         return 0;
     }
-    let face = wide("Segoe UI");
-    let font = CreateFontW(
-        font_h, 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0, 0, 0, 0, 0, 0,
-        windows::core::PCWSTR(face.as_ptr()),
-    );
+    let (font, _) = make_font(shared, box_h);
     let old = SelectObject(dc, font);
     let mut widest = 0;
     for text in [a, b] {
@@ -589,8 +623,7 @@ unsafe fn position(hwnd: HWND, force: bool) {
             )
         })
         .unwrap_or_default();
-    let font_h = -((bar_h / 2) as f32 * 0.56) as i32;
-    let text_w = measure_lines(&format!("\u{2193} {down_s}"), &format!("\u{2191} {up_s}"), font_h);
+    let text_w = measure_lines(&format!("\u{2193} {down_s}"), &format!("\u{2191} {up_s}"), shared_of(hwnd), bar_h);
     // Room for the pressure dot when it is showing.
     let dot_pad = shared_of(hwnd)
         .map(|s| if s.pressure.load(Ordering::Relaxed) > 0 { 8 } else { 0 })
@@ -870,8 +903,8 @@ unsafe fn adjust(hwnd: HWND, shared: &DockShared) {
 unsafe fn paint(hwnd: HWND) {
     use windows::Win32::Foundation::COLORREF;
     use windows::Win32::Graphics::Gdi::{
-        BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FillRect, SelectObject,
-        SetBkMode, SetTextColor, TextOutW, FW_BOLD, PAINTSTRUCT, TRANSPARENT,
+        BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, SelectObject,
+        SetBkMode, SetTextColor, TextOutW, PAINTSTRUCT, TRANSPARENT,
     };
     use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
     let Some(shared) = shared_of(hwnd) else { return };
@@ -905,12 +938,7 @@ unsafe fn paint(hwnd: HWND) {
 
     let down = shared.down.lock().map(|s| s.clone()).unwrap_or_default();
     let up = shared.up.lock().map(|s| s.clone()).unwrap_or_default();
-    let font_h = -((height / 2) as f32 * 0.56) as i32;
-    let face = wide("Segoe UI");
-    let font = CreateFontW(
-        font_h, 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0, 0, 0, 0, 0, 0,
-        windows::core::PCWSTR(face.as_ptr()),
-    );
+    let (font, font_h) = make_font(Some(shared), height);
     let old_font = SelectObject(hdc, font);
     let _ = SetBkMode(hdc, TRANSPARENT);
     // Tight line spacing: the two lines form one block
@@ -960,9 +988,9 @@ unsafe fn paint(hwnd: HWND) {
 unsafe fn render_layered(hwnd: HWND) {
     use windows::Win32::Foundation::{COLORREF, POINT, SIZE};
     use windows::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, GetDC,
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC,
         ReleaseDC, SelectObject, SetBkMode, SetTextColor, TextOutW, BITMAPINFO, BITMAPINFOHEADER,
-        BI_RGB, BLENDFUNCTION, AC_SRC_ALPHA, AC_SRC_OVER, DIB_RGB_COLORS, FW_BOLD, TRANSPARENT,
+        BI_RGB, BLENDFUNCTION, AC_SRC_ALPHA, AC_SRC_OVER, DIB_RGB_COLORS, TRANSPARENT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
     let Some(shared) = shared_of(hwnd) else { return };
@@ -1013,12 +1041,7 @@ unsafe fn render_layered(hwnd: HWND) {
     px.fill(0);
     let old_bmp = SelectObject(mem, dib);
 
-    let font_h = -((h / 2) as f32 * 0.56) as i32;
-    let face = wide("Segoe UI");
-    let font = CreateFontW(
-        font_h, 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0, 0, 0, 0, 0, 0,
-        windows::core::PCWSTR(face.as_ptr()),
-    );
+    let (font, font_h) = make_font(Some(shared), h);
     let old_font = SelectObject(mem, font);
     let _ = SetBkMode(mem, TRANSPARENT);
     let _ = SetTextColor(mem, COLORREF(0x00FFFFFF));

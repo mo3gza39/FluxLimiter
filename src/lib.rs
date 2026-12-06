@@ -1,9 +1,11 @@
 pub mod app_icons;
+pub mod connections;
 pub mod firewall;
 pub mod flow_view;
 pub mod format;
 pub mod monitor;
 pub mod protocol;
+pub mod rdns;
 pub mod rate_limiter;
 pub mod rules;
 pub mod service;

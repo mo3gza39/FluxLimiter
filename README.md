@@ -17,21 +17,23 @@ The app shows only numbers it measures. If it cannot measure a value yet, it say
   </tr>
 </table>
 
-*The dashboard shows live speeds, today's and this month's traffic, the top apps, and a row for each active app with its download and upload totals and limits.*
+*Applications is the home page: a toolbar (Limit, Block, Allow), four live cards, one row per app with its speeds, limits, today's traffic and status, and the selected app's connections underneath.*
 
 ## What it does
 
-- **Live dashboard.** The app shows download and upload speeds, plus daily and monthly use against your quota. It updates every second.
+- **Live overview.** The Applications page shows download and upload speeds, today's use and this month's use against your quota. It updates every second.
 - **Per-app use, measured.** An ETW session reads network events per process and adds the bytes per exe. Each app gets a live rate and a total. Loopback traffic is skipped for IPv4.
 - **History that survives restarts.** The app saves each day's per-app use to disk. The Statistics page ranks apps by the bytes it measured that day.
 - **Sortable table with real icons.** Click a column header to sort. The app reads each process icon, even for protected system processes.
-- **Limits.** You can set download and upload limits in binary KB/s. One rule covers every process of the same exe. The built-in engine (WinDivert) enforces them while FluxLimiter runs as administrator. The status card on the dashboard shows whether enforcement is on. When it is off, limits are saved but not enforced.
+- **Limits.** You can set download and upload limits in binary KB/s. One rule covers every process of the same exe. The built-in engine (WinDivert) enforces them while FluxLimiter runs as administrator. The status bar at the bottom shows whether enforcement is on. When it is off, limits are saved but not enforced.
 - **Firewall blocking.** Block adds Windows Firewall rules in both directions through an elevated `netsh` command. The app then reads the rules back to check them. Block works for normal apps and for the System process.
-- **Flow page.** A river view of your traffic. Each app is a lane, and each limit is a gate. A dashed gate means the engine is offline.
 - **Profiles.** Each profile keeps its own limits and blocks. Activating one applies its set everywhere.
-- **Taskbar dock.** Live speeds sit in the taskbar, next to the tray. Hover to see today's traffic and this month's total. A floating strip replaces the dock when docking is not possible.
-- **Light and dark themes.** Pick one in Settings.
-- **Eight pages.** Dashboard, Applications, Flow, Rules, Profiles, Monthly Usage, Statistics and Settings.
+- **Taskbar dock.** Live speeds sit in the taskbar, next to the tray. Hover to see today's traffic and this month's total. A floating strip replaces the dock when docking is not possible. Options > General sets the dock text's font, size, bold and italic.
+- **Light and dark themes.** Switch with the button at the right of the menu bar, the View menu, or Options.
+- **Eight pages, one sidebar, a menu bar and a status bar.** Applications, Connections, Statistics, Monthly Usage, Rules, Firewall, Profiles and Options, in one sectioned sidebar (Monitor, Status, Control, then Options) with live counts. Profiles is one entry under Control that opens to list the modes. The User / System and Limited / Blocked / Idle rows open Applications already filtered. The menu bar (File, Rules, Profiles, View, Tools, Help) reaches every page and acts on the selected app; the status bar shows what is monitored, the network, the active profile and the engine's real state.
+- **Right-click any app** for Set limit, Add to profile, Open file location, Properties, Copy path and Block.
+- **Connections.** Every open IPv4 and IPv6 TCP and UDP socket, with its owning app, endpoints, TCP state and PID, straight from the Windows socket tables. Remote addresses show the name an app looked up for them, from the Windows DNS cache (no extra traffic), or else their reverse-DNS name, and local ones are tagged This PC or Local network. Windows has no per-tab information, so a browser's connections show the servers it talks to, not its tabs. Windows does not report bytes per socket, so the page does not show any.
+- **Firewall.** Every app blocked through Windows Firewall, the state of its rule, and Unblock.
 
 ## Download and run
 
@@ -52,7 +54,7 @@ The engine holds no WinDivert handles while no limit is set. If the process dies
 ## Known issues
 
 - Per-app rates come from ETW events, and the interface totals come from the network adapter counters. These are different sources, so the sum of the apps can differ from the adapter total. This is under investigation.
-- Enforcement is new and has had little testing on real machines. Check the status card on the dashboard to see if the engine is running.
+- Enforcement is new and has had little testing on real machines. Check the status bar at the bottom to see if the engine is running.
 
 ## Roadmap
 
