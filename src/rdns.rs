@@ -74,7 +74,7 @@ pub fn host_name(ip: IpAddr) -> Option<String> {
     let r = resolver();
     let mut cache = r.cache.lock().ok()?;
     match cache.get(&ip) {
-        Some(Entry::Done(name)) => name.clone(),
+        Some(Entry::Done(name)) => name.as_deref().map(site_of),
         Some(Entry::Pending) => None,
         None => {
             if cache.len() >= MAX_ENTRIES {
@@ -218,6 +218,28 @@ fn read_dns_cache() -> HashMap<IpAddr, String> {
     HashMap::new()
 }
 
+/// The site a reverse-DNS name belongs to: its registrable
+/// domain, so "lb-140-82-112-26-iad.github.com" reads
+/// "github.com" and "ec2-35-1-2-3.us-west-2.compute.
+/// amazonaws.com" reads "amazonaws.com". Country second
+/// levels ("co.uk", "com.eg") keep three labels.
+pub fn site_of(ptr: &str) -> String {
+    let ptr = ptr.trim_end_matches('.');
+    let labels: Vec<&str> = ptr.split('.').filter(|l| !l.is_empty()).collect();
+    if labels.len() <= 2 {
+        return ptr.to_string();
+    }
+    let n = labels.len();
+    let tld = labels[n - 1];
+    let sld = labels[n - 2];
+    let keep = if tld.len() == 2 && matches!(sld, "co" | "com" | "net" | "org" | "gov" | "edu" | "ac" | "ne" | "or") {
+        3
+    } else {
+        2
+    };
+    labels[n - keep.min(n)..].join(".")
+}
+
 /// What kind of address this is when it is not on the
 /// internet: "This PC" (loopback), "Local network" (private,
 /// link-local, unique-local), "Multicast"; empty for public
@@ -304,6 +326,15 @@ fn reverse_lookup(_ip: IpAddr) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sites() {
+        assert_eq!(site_of("lb-140-82-112-26-iad.github.com"), "github.com");
+        assert_eq!(site_of("ec2-35-155-123-136.us-west-2.compute.amazonaws.com"), "amazonaws.com");
+        assert_eq!(site_of("host.example.co.uk"), "example.co.uk");
+        assert_eq!(site_of("a.b.te.com.eg."), "te.com.eg");
+        assert_eq!(site_of("github.com"), "github.com");
+    }
 
     #[test]
     fn scopes() {
