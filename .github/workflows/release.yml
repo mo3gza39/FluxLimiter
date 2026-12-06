@@ -4,10 +4,13 @@ name: Release
 # official release: fluxlimiter.exe, its SHA-256, and the notes
 # for that version from CHANGELOG.md. This release is the one
 # marked "Latest"; the per-commit builds are pre-releases.
+# Running it by hand on main releases the version in Cargo.toml
+# and creates its tag on that commit.
 
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -21,12 +24,17 @@ jobs:
       - name: Install Rust (stable, MSVC)
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Check the tag matches Cargo.toml
+      - name: Version
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}".TrimStart("v")
           $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          if ($tag -ne $ver) { Write-Error "Tag v$tag does not match Cargo.toml version $ver"; exit 1 }
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+            if ($tag.TrimStart("v") -ne $ver) { Write-Error "Tag $tag does not match Cargo.toml version $ver"; exit 1 }
+          } else {
+            $tag = "v$ver"
+          }
+          "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Test
         run: cargo test --release
@@ -37,7 +45,7 @@ jobs:
       - name: Notes and checksum
         shell: pwsh
         run: |
-          $ver = "${{ github.ref_name }}".TrimStart("v")
+          $ver = $env:TAG.TrimStart("v")
           $lines = Get-Content CHANGELOG.md
           $out = @(); $on = $false
           foreach ($l in $lines) {
@@ -56,4 +64,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" target/release/fluxlimiter.exe fluxlimiter.exe.sha256 --title "FluxLimiter ${{ github.ref_name }}" --notes-file notes.md --latest
+          gh release create $env:TAG target/release/fluxlimiter.exe fluxlimiter.exe.sha256 --target "${{ github.sha }}" --title "FluxLimiter $env:TAG" --notes-file notes.md --latest
