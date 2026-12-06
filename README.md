@@ -17,7 +17,7 @@ The app shows only numbers it measures. If it cannot measure a value yet, it say
   </tr>
 </table>
 
-*Applications is the home page: a toolbar (Limit, Block, Allow), four live cards, one row per app with its speeds, limits, today's traffic and status, and the selected app's connections underneath.*
+*Applications is the home page: a toolbar (Limit, Block, Allow), four live cards, one row per app with its speeds, limits, today's traffic and status, and a pane for the selected app underneath that opens to its last minute of traffic against its limits, and its usage today, this week and this month.*
 
 ## What it does
 

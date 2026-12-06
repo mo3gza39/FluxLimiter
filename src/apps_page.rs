@@ -227,8 +227,6 @@ impl FluxApp {
     }
 
     pub(super) fn applications_page(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        self.refresh_connections(&ctx);
         self.apps_toolbar(ui);
         content_frame(ui, |ui| {
             self.apps_banner(ui);
@@ -245,7 +243,7 @@ impl FluxApp {
             {
                 self.selected_app = rows.first().map(|r| app_key(&r.app));
             }
-            let detail_h = 190.0;
+            let detail_h = if self.detail_open { 262.0 } else { 56.0 };
             let table_h = (ui.available_height() - detail_h - 12.0).max(180.0);
             self.apps_table(ui, &rows, table_h);
             ui.add_space(12.0);
@@ -599,158 +597,263 @@ impl FluxApp {
         }
     }
 
-    /// The selected app's open sockets (from the socket
-    /// tables; no per-socket bytes exist there).
-    fn apps_detail(&mut self, ui: &mut egui::Ui) {
-        let sel = self.selected_row_app();
-        let conns: Vec<ConnView> = match (&sel, &self.conn_cache) {
-            (Some(a), Some((_, all))) => all
-                .iter()
-                .filter(|c| {
-                    if a.exe_path.is_empty() {
-                        c.name.eq_ignore_ascii_case(&a.name)
-                    } else {
-                        c.exe.eq_ignore_ascii_case(&a.exe_path)
-                    }
+    /// The selected app's usage today, over the last 7 days and
+    /// this month, from the daily store (cached for 2 s).
+    fn app_usage(&mut self, a: &AppTraffic) -> [u64; 3] {
+        let key = app_key(a);
+        if let Some((k, at, v)) = &self.detail_usage {
+            if *k == key && at.elapsed() < Duration::from_secs(2) {
+                return *v;
+            }
+        }
+        let want = if a.exe_path.is_empty() { a.name.to_lowercase() } else { a.exe_path.to_lowercase() };
+        let pick = |list: Vec<(String, String, u64, u64)>| -> u64 {
+            list.into_iter()
+                .filter(|(path, name, _, _)| {
+                    let k = if path.is_empty() { name.to_lowercase() } else { path.to_lowercase() };
+                    k == want
                 })
-                .cloned()
-                .collect(),
-            _ => Vec::new(),
+                .map(|(_, _, d, u)| d + u)
+                .sum()
         };
-        let mut go_all = false;
+        let v = [pick(self.stats.today_apps()), pick(self.stats.apps_last_days(7)), pick(self.stats.apps_current_month())];
+        self.detail_usage = Some((key, Instant::now(), v));
+        v
+    }
+
+    /// The selected app's pane under the table: a header line
+    /// (status, live speeds, today, Block) that opens into the
+    /// live chart with its limit lines and the app's usage.
+    fn apps_detail(&mut self, ui: &mut egui::Ui) {
+        let Some(a) = self.selected_row_app() else { return };
+        let rule = self.rules.get_or_default(&app_key(&a), &a.name);
+        let enforced = self
+            .engine_view
+            .lock()
+            .ok()
+            .filter(|v| v.connected)
+            .map(|v| v.apps.contains_key(&a.exe_path.to_lowercase()))
+            .unwrap_or(false);
+        let active = a.connections > 0 || a.down_rate > 0.0 || a.up_rate > 0.0;
+        let st = if rule.blocked {
+            RowState::Blocked
+        } else if rule.has_limit() {
+            if enforced { RowState::Limited } else { RowState::Saved }
+        } else if active {
+            RowState::Active
+        } else {
+            RowState::Idle
+        };
+        let usage = self.app_usage(&a);
+        let tex = if a.exe_path.is_empty() { None } else { self.app_icon(ui.ctx(), &a.exe_path) };
+        let hist: Vec<(f32, f32)> = self.app_hist.get(&app_key(&a)).map(|h| h.iter().copied().collect()).unwrap_or_default();
+        let bits = self.use_bits;
+        let etw = self.snap.etw_active;
+        let open = self.detail_open;
+        let mut toggle = false;
         let mut block_toggle = false;
-        Self::card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.set_min_height(ui.available_height().max(120.0) - 32.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(sel.as_ref().map(|a| a.name.as_str()).unwrap_or("No application selected"))
-                        .size(14.0)
-                        .strong()
-                        .color(pal().text),
-                );
-                ui.add_space(12.0);
-                let r = ui.label(RichText::new("Connections").color(tone("blue")).size(13.0));
-                ui.painter().hline(r.rect.x_range(), r.rect.max.y + 2.0, Stroke::new(2.0_f32, tone("blue")));
-                ui.add_space(12.0);
-                if sel.is_some()
-                    && ui
-                        .add(egui::Label::new(RichText::new("All connections \u{2197}").color(link_col()).size(13.0)).sense(egui::Sense::click()))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                {
-                    go_all = true;
-                }
-                // The old side panel's facts, in one concept row:
-                // status, live speeds, session total, the engine's
-                // shaped rate when it is enforcing, and Block.
-                if let Some(a) = &sel {
+        egui::Frame::none()
+            .fill(pal().card)
+            .stroke(Stroke::new(1.0_f32, pal().border))
+            .rounding(8.0)
+            .inner_margin(egui::Margin::symmetric(14.0, 8.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                // Header: chevron + app (click to open / close),
+                // status, live speeds, today, Block.
+                ui.horizontal(|ui| {
+                    ui.set_min_height(38.0);
+                    let (hr, hresp) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), egui::Sense::click());
+                    let c = hr.center();
+                    let pts = if open {
+                        vec![egui::pos2(c.x - 4.5, c.y - 2.0), egui::pos2(c.x, c.y + 2.5), egui::pos2(c.x + 4.5, c.y - 2.0)]
+                    } else {
+                        vec![egui::pos2(c.x - 2.0, c.y - 4.5), egui::pos2(c.x + 2.5, c.y), egui::pos2(c.x - 2.0, c.y + 4.5)]
+                    };
+                    if hresp.hovered() {
+                        ui.painter().rect_filled(hr, 5.0, pal().nav_hov);
+                    }
+                    ui.painter().add(egui::Shape::line(pts, Stroke::new(1.8_f32, text2())));
+                    let tile = ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::hover()).0;
+                    match &tex {
+                        Some(t) => {
+                            ui.painter().image(t.id(), tile, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                        }
+                        None => letter_tile(ui.painter(), tile, &a.name),
+                    }
+                    let nresp = ui
+                        .vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(RichText::new(&a.name).size(14.0).strong().color(pal().text));
+                            if open && !a.exe_path.is_empty() {
+                                ui.add(egui::Label::new(RichText::new(&a.exe_path).size(11.5).color(muted2())).truncate());
+                            }
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if hresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if open { "Hide details" } else { "Show details" }).clicked()
+                        || nresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                    {
+                        toggle = true;
+                    }
+                    ui.add_space(6.0);
+                    let (fill, fg) = st.colors();
+                    super::pages::pill(ui, st.label(), fill, fg);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let rule = self.rules.get_or_default(&app_key(a), &a.name);
                         if !a.exe_path.is_empty() {
                             let (txt, danger) = if rule.blocked { ("Unblock", false) } else { ("Block", true) };
                             if super::pages::cbutton(ui, txt, false, danger).clicked() {
                                 block_toggle = true;
                             }
-                            ui.add_space(6.0);
+                            ui.add_space(8.0);
                         }
-                        let live = self
-                            .engine_view
-                            .lock()
-                            .ok()
-                            .filter(|v| v.connected)
-                            .and_then(|v| v.apps.get(&a.exe_path.to_lowercase()).cloned());
-                        let bits = self.use_bits;
                         let fact = |ui: &mut egui::Ui, label: &str, value: String, col: Color32| {
-                            ui.label(RichText::new(value).size(12.5).strong().color(col));
-                            ui.label(RichText::new(label).size(12.0).color(muted2()));
+                            ui.label(RichText::new(value).size(13.0).strong().color(col));
+                            ui.label(RichText::new(label).size(12.5).color(pal().muted));
                             ui.add_space(10.0);
                         };
-                        if let Some(l) = &live {
-                            fact(
-                                ui,
-                                "Shaped",
-                                format!(
-                                    "\u{2193} {}  \u{2191} {}",
-                                    format_speed(l.down_rate_kbps * 1024.0, bits),
-                                    format_speed(l.up_rate_kbps * 1024.0, bits)
-                                ),
-                                text2(),
-                            );
-                        }
-                        fact(ui, "Total", format_bytes(a.down_bytes + a.up_bytes), text2());
-                        if self.snap.etw_active {
+                        fact(ui, "Today", format_bytes(usage[0]), pal().text);
+                        if etw {
                             fact(ui, "Up", format_speed(a.up_rate, bits), up_text());
                             fact(ui, "Down", format_speed(a.down_rate, bits), down_col());
                         }
-                        let active = a.connections > 0 || a.down_rate > 0.0 || a.up_rate > 0.0;
-                        let st = if rule.blocked {
-                            RowState::Blocked
-                        } else if rule.has_limit() {
-                            if live.is_some() { RowState::Limited } else { RowState::Saved }
-                        } else if active {
-                            RowState::Active
-                        } else {
-                            RowState::Idle
-                        };
-                        let (fill, fg) = st.colors();
-                        super::pages::pill(ui, st.label(), fill, fg);
                     });
+                });
+                if !open {
+                    return;
                 }
+                ui.add_space(6.0);
+                let r = ui.available_rect_before_wrap();
+                ui.painter().hline(r.x_range(), r.min.y, Stroke::new(1.0_f32, pal().row_line));
+                ui.add_space(10.0);
+                // Body: live chart (left), usage (right).
+                let w = ui.available_width();
+                let body_h = 176.0;
+                let (body, _) = ui.allocate_exact_size(Vec2::new(w, body_h), egui::Sense::hover());
+                let gap = 14.0;
+                let left = egui::Rect::from_min_size(body.min, Vec2::new((w - gap) * 0.62, body_h));
+                let right = egui::Rect::from_min_max(egui::pos2(left.max.x + gap, body.min.y), body.max);
+                let lim_d = if rule.blocked { None } else { rule.limit_down_kbps.map(|k| k as f64 * 1024.0) };
+                let lim_u = if rule.blocked { None } else { rule.limit_up_kbps.map(|k| k as f64 * 1024.0) };
+                inset_box(ui, left, |ui, inner| live_chart(ui, inner, &hist, lim_d, lim_u, bits, etw));
+                inset_box(ui, right, |ui, inner| usage_box(ui, inner, usage));
+                ui.add_space(4.0);
             });
-            ui.add_space(6.0);
-            let w = ui.available_width();
-            let cols = [("Remote host", 0.0), ("Local port", 0.42), ("Protocol", 0.58), ("State", 0.72)];
-            let (hdr, _) = ui.allocate_exact_size(Vec2::new(w, 18.0), egui::Sense::hover());
-            for (n, x) in cols {
-                ui.painter().text(egui::pos2(hdr.min.x + x * w, hdr.center().y), egui::Align2::LEFT_CENTER, n, egui::FontId::proportional(12.0), pal().muted);
-            }
-            ui.painter().hline(hdr.x_range(), hdr.max.y + 3.0, Stroke::new(1.0_f32, pal().border));
-            ui.add_space(6.0);
-            if conns.is_empty() {
-                ui.label(RichText::new(if self.conn_cache.is_none() { "Reading the connection table\u{2026}" } else { "No open connections." }).color(pal().muted).size(12.0));
-                return;
-            }
-            egui::ScrollArea::vertical().id_salt("apps-detail").auto_shrink([false, false]).show_rows(ui, 20.0, conns.len(), |ui, range| {
-                for c in &conns[range] {
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 20.0), egui::Sense::hover());
-                    let p = ui.painter();
-                    let cy = r.center().y;
-                    remote_cell(p, egui::pos2(r.min.x, cy), c.row.remote.as_ref(), w * 0.40);
-                    clipped(p, egui::pos2(r.min.x + 0.42 * w, cy), c.row.local.1.to_string(), w * 0.14, egui::FontId::monospace(12.0), text2());
-                    clipped(
-                        p,
-                        egui::pos2(r.min.x + 0.58 * w, cy),
-                        (if c.row.tcp { "TCP" } else { "UDP" }).to_string(),
-                        w * 0.12,
-                        egui::FontId::proportional(12.0),
-                        if c.row.tcp { tone("blue") } else { tone("teal") },
-                    );
-                    let st_col = match c.row.state {
-                        "Established" => ok_text(),
-                        "" | "Listen" => pal().muted,
-                        _ => warn_text(),
-                    };
-                    clipped(p, egui::pos2(r.min.x + 0.72 * w, cy), conn_state_label(c.row.state).to_string(), w * 0.26, egui::FontId::proportional(12.0), st_col);
-                }
-            });
-        });
+        if toggle {
+            self.detail_open = !self.detail_open;
+            self.persist_settings();
+        }
         // Block / Unblock flips only the block flag; the app's
         // saved limits stay as they are.
-        if block_toggle {
-            if let Some(a) = sel.as_ref().filter(|a| !a.exe_path.is_empty()) {
-                let mut r = self.rules.get_or_default(&a.exe_path, &a.name);
-                let prev = r.blocked;
-                r.blocked = !prev;
-                self.commit_rule(r, prev);
-            }
+        if block_toggle && !a.exe_path.is_empty() {
+            let mut r = self.rules.get_or_default(&a.exe_path, &a.name);
+            let prev = r.blocked;
+            r.blocked = !prev;
+            self.commit_rule(r, prev);
         }
-        if go_all {
-            if let Some(a) = sel {
-                self.conn_search = a.name.to_lowercase();
+    }
+}
+
+/// A recessed box inside the detail pane; `paint` draws into
+/// its inner rect.
+fn inset_box(ui: &mut egui::Ui, rect: egui::Rect, paint: impl FnOnce(&mut egui::Ui, egui::Rect)) {
+    ui.painter().rect_filled(rect, 8.0, table_col());
+    ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0_f32, pal().row_line));
+    paint(ui, rect.shrink2(Vec2::new(14.0, 12.0)));
+}
+
+/// "Live · last 60 s": the app's download and upload over the
+/// last minute, with each saved limit as a dashed line in its
+/// series' colour -- the limiter visibly holding the line.
+fn live_chart(ui: &mut egui::Ui, r: egui::Rect, hist: &[(f32, f32)], lim_d: Option<f64>, lim_u: Option<f64>, bits: bool, etw: bool) {
+    let p = ui.painter().clone();
+    // Title and legend.
+    let mut x = r.min.x;
+    let y0 = r.min.y + 8.0;
+    let g = p.text(egui::pos2(x, y0), egui::Align2::LEFT_CENTER, "Live \u{b7} last 60 s", egui::FontId::proportional(12.5), text2());
+    x = g.max.x + 14.0;
+    for (label, col) in [("Download", chart_down()), ("Upload", chart_up())] {
+        p.rect_filled(egui::Rect::from_center_size(egui::pos2(x + 4.0, y0), Vec2::splat(8.0)), 2.0, col);
+        let g = p.text(egui::pos2(x + 12.0, y0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(11.5), pal().muted);
+        x = g.max.x + 12.0;
+    }
+    if lim_d.is_some() || lim_u.is_some() {
+        p.add(egui::Shape::dashed_line(&[egui::pos2(x, y0), egui::pos2(x + 14.0, y0)], Stroke::new(1.5_f32, pal().muted), 3.0, 2.0));
+        p.text(egui::pos2(x + 18.0, y0), egui::Align2::LEFT_CENTER, "Limit", egui::FontId::proportional(11.5), pal().muted);
+    }
+    let plot = egui::Rect::from_min_max(egui::pos2(r.min.x + 58.0, r.min.y + 26.0), egui::pos2(r.max.x, r.max.y - 16.0));
+    if !etw {
+        p.text(plot.center(), egui::Align2::CENTER_CENTER, "Per-app speeds need administrator rights", egui::FontId::proportional(12.5), pal().muted);
+        return;
+    }
+    // Y scale: the peak or the limits, whichever is higher,
+    // rounded up to a 1-2-5 step.
+    let peak = hist.iter().fold(0.0_f64, |m, s| m.max(s.0 as f64).max(s.1 as f64));
+    let want = peak.max(lim_d.unwrap_or(0.0)).max(lim_u.unwrap_or(0.0)).max(1024.0) * 1.15;
+    let mag = 10f64.powf(want.log10().floor());
+    let top = [1.0, 2.0, 5.0, 10.0].iter().map(|m| m * mag).find(|v| *v >= want).unwrap_or(10.0 * mag);
+    let yv = |v: f64| plot.max.y - plot.height() * (v / top).min(1.0) as f32;
+    for f in [0.0, 0.5, 1.0] {
+        let y = yv(top * f);
+        p.hline(plot.x_range(), y, Stroke::new(1.0_f32, pal().row_line));
+        p.text(egui::pos2(plot.min.x - 8.0, y), egui::Align2::RIGHT_CENTER, format_speed(top * f, bits), egui::FontId::proportional(10.5), muted2());
+    }
+    p.text(egui::pos2(plot.min.x, plot.max.y + 9.0), egui::Align2::LEFT_CENTER, "60 s", egui::FontId::proportional(10.5), muted2());
+    p.text(egui::pos2(plot.max.x, plot.max.y + 9.0), egui::Align2::RIGHT_CENTER, "now", egui::FontId::proportional(10.5), muted2());
+    // Limit lines, labelled at the right end.
+    let mut label_y: Vec<f32> = Vec::new();
+    for (lim, col, name) in [(lim_d, chart_down(), "In"), (lim_u, chart_up(), "Out")] {
+        if let Some(v) = lim {
+            let y = yv(v);
+            p.add(egui::Shape::dashed_line(&[egui::pos2(plot.min.x, y), egui::pos2(plot.max.x, y)], Stroke::new(1.5_f32, col), 6.0, 5.0));
+            let mut ly = y - 8.0;
+            if label_y.iter().any(|o| (o - ly).abs() < 12.0) {
+                ly = y + 9.0;
             }
-            let now = ui.ctx().input(|i| i.time);
-            self.navigate(NavTarget::Page(Page::Connections), now);
+            label_y.push(ly);
+            p.text(egui::pos2(plot.max.x - 2.0, ly), egui::Align2::RIGHT_CENTER, format!("{name} limit {}", format_speed(v, bits)), egui::FontId::proportional(10.5), col);
+        }
+    }
+    // The two series, oldest at the left; a short history
+    // starts at the right ("now") and grows leftward.
+    const N: usize = 60;
+    let n = hist.len().min(N);
+    if n >= 2 {
+        let step = plot.width() / (N - 1) as f32;
+        let x0 = plot.max.x - step * (n - 1) as f32;
+        for (idx, col) in [(0usize, chart_down()), (1usize, chart_up())] {
+            let pts: Vec<egui::Pos2> = hist[hist.len() - n..]
+                .iter()
+                .enumerate()
+                .map(|(i, s)| egui::pos2(x0 + i as f32 * step, yv(if idx == 0 { s.0 as f64 } else { s.1 as f64 })))
+                .collect();
+            p.add(egui::Shape::line(pts, Stroke::new(2.0_f32, col)));
+        }
+    } else {
+        p.text(plot.center(), egui::Align2::CENTER_CENTER, "Collecting\u{2026}", egui::FontId::proportional(12.0), pal().muted);
+    }
+}
+
+/// "Usage": this app's traffic today, over the last 7 days and
+/// this month, each with a bar against the month.
+fn usage_box(ui: &mut egui::Ui, r: egui::Rect, v: [u64; 3]) {
+    let p = ui.painter().clone();
+    p.text(egui::pos2(r.min.x, r.min.y + 8.0), egui::Align2::LEFT_CENTER, "Usage", egui::FontId::proportional(12.5), text2());
+    let max = v.iter().copied().max().unwrap_or(0).max(1);
+    let rows = [("Today", v[0]), ("Last 7 days", v[1]), ("This month", v[2])];
+    let top = r.min.y + 40.0;
+    let gap = ((r.max.y - top) / 3.0).max(26.0);
+    for (i, (label, val)) in rows.iter().enumerate() {
+        let y = top + gap * i as f32;
+        p.text(egui::pos2(r.min.x, y), egui::Align2::LEFT_CENTER, *label, egui::FontId::proportional(12.5), pal().muted);
+        p.text(egui::pos2(r.max.x, y), egui::Align2::RIGHT_CENTER, format_bytes(*val), egui::FontId::proportional(13.0), pal().text);
+        let bar = egui::Rect::from_min_max(egui::pos2(r.min.x + 96.0, y - 3.0), egui::pos2(r.max.x - 90.0, y + 3.0));
+        if bar.width() > 20.0 {
+            p.rect_filled(bar, 3.0, pal().bar_track);
+            let fw = bar.width() * (*val as f32 / max as f32);
+            if fw > 0.0 {
+                p.rect_filled(egui::Rect::from_min_size(bar.min, Vec2::new(fw.max(3.0), bar.height())), 3.0, chart_down());
+            }
         }
     }
 }

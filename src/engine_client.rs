@@ -41,7 +41,10 @@ pub struct LiveLimit {
     pub down_kbps: Option<u32>,
     pub up_kbps: Option<u32>,
     /// Live shaped rates (KB/s) over the last poll interval.
+    /// Part of the engine's Status reply; no view shows them now.
+    #[allow(dead_code)]
     pub down_rate_kbps: f64,
+    #[allow(dead_code)]
     pub up_rate_kbps: f64,
     pub queued: u64,
     pub dropped: u64,

@@ -713,6 +713,12 @@ struct FluxApp {
     strip_saved: bool,
     dock_font: DockFont,
     dock_font_saved: DockFont,
+    /// The app pane under the Applications table: open or not,
+    /// each app's last 60 s of (down, up) rates, and the
+    /// selected app's usage (key, when, [today, 7 days, month]).
+    detail_open: bool,
+    app_hist: std::collections::HashMap<String, std::collections::VecDeque<(f32, f32)>>,
+    detail_usage: Option<(String, Instant, [u64; 3])>,
     light_mode: bool,
     light_saved: bool,
     theme_dirty: bool,
@@ -857,6 +863,9 @@ impl Default for FluxApp {
             strip_saved: settings.show_strip,
             dock_font: settings.dock_font.clone(),
             dock_font_saved: settings.dock_font.clone(),
+            detail_open: settings.detail_open,
+            app_hist: std::collections::HashMap::new(),
+            detail_usage: None,
             light_mode: settings.light_mode,
             light_saved: settings.light_mode,
             theme_dirty: true,
@@ -1114,6 +1123,8 @@ struct Settings {
     /// clamped to the month's length when applied).
     cycle_day: u8,
     dock_font: DockFont,
+    /// Whether the Applications page's app pane is open.
+    detail_open: bool,
 }
 
 impl Default for Settings {
@@ -1126,6 +1137,7 @@ impl Default for Settings {
             monthly_limit_gb: 200.0,
             cycle_day: 1,
             dock_font: DockFont::default(),
+            detail_open: false,
         }
     }
 }
@@ -1252,6 +1264,7 @@ impl FluxApp {
             monthly_limit_gb: self.monthly_limit_gb,
             cycle_day: self.cycle_day,
             dock_font: self.dock_font.clone(),
+            detail_open: self.detail_open,
         });
     }
 
@@ -1273,21 +1286,22 @@ impl FluxApp {
         // Writes only when new deltas actually landed.
         self.stats.flush();
         self.history.push((self.snap.down_bps as f32, self.snap.up_bps as f32));
+        // Per-app live history for the app pane's chart (last
+        // 60 polls); apps that left the list drop theirs.
+        let live: std::collections::HashSet<String> = self.snap.apps.iter().map(app_key).collect();
+        self.app_hist.retain(|k, _| live.contains(k));
+        for a in &self.snap.apps {
+            let h = self.app_hist.entry(app_key(a)).or_default();
+            h.push_back((a.down_rate as f32, a.up_rate as f32));
+            while h.len() > 60 {
+                h.pop_front();
+            }
+        }
         if self.history.len() > HISTORY_LEN {
             self.history.remove(0);
         }
         self.last_poll = Instant::now();
         true
-    }
-
-    fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) {
-        egui::Frame::none()
-            .fill(pal().card)
-            .stroke(Stroke::new(1.0_f32, pal().border))
-            .rounding(8.0)
-            .shadow(card_shadow())
-            .inner_margin(16.0)
-            .show(ui, add);
     }
 
     fn divider(ui: &mut egui::Ui) {
