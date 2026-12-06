@@ -190,8 +190,6 @@ enum NavTarget {
     Status(u8),
     /// Open a ready-made profile on the Profiles page.
     Profile(ProfileId),
-    /// The About window.
-    About,
     /// The sidebar's Profiles entry: opens / closes the list
     /// of modes under it.
     ProfilesMenu,
@@ -1892,10 +1890,6 @@ impl FluxApp {
                 self.page = Page::Profiles;
                 self.prof_sel = Some(id);
             }
-            NavTarget::About => {
-                self.show_about = true;
-                return;
-            }
             NavTarget::ProfilesMenu => {
                 self.profiles_open = !self.profiles_open;
                 return;
@@ -2356,7 +2350,6 @@ impl eframe::App for FluxApp {
                         "",
                         vec![
                             row(NavTarget::Page(Page::Settings), "opts", "muted", "Options", String::new(), 0.0),
-                            row(NavTarget::About, "info", "muted", "About", String::new(), 0.0),
                         ],
                     ),
                 ];
@@ -2405,7 +2398,7 @@ impl eframe::App for FluxApp {
                             ui.add_space(if si == 0 { 2.0 } else { 12.0 });
                             if title.is_empty() {
                                 // The concept's bottom group: a rule,
-                                // then Options and About.
+                                // then Options.
                                 let r = ui.available_rect_before_wrap();
                                 let y = ui.cursor().min.y;
                                 ui.painter().hline(r.x_range(), y, Stroke::new(1.0_f32, pal().row_line));

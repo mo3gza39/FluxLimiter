@@ -1101,32 +1101,37 @@ impl FluxApp {
                                 }
                             });
                         });
+                        let avatar = self.dev_avatar_tex(ui.ctx());
                         group(ui, "About", |ui| {
                             setrow(ui, &format!("FluxLimiter v{}", env!("CARGO_PKG_VERSION")), "A NetLimiter-like traffic monitor and limiter for Windows, written in Rust.", |ui| {
                                 if cbutton(ui, "GitHub repository", false, false).clicked() {
                                     ui.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/mo3gza39/FluxLimiter"));
                                 }
                             });
+                            // The developer's signature: a 44 pt round
+                            // picture, then who made it.
+                            egui::Frame::none().inner_margin(egui::Margin::symmetric(16.0, 12.0)).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    if let Some(t) = &avatar {
+                                        let (r, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
+                                        egui::Image::new((t.id(), r.size())).rounding(22.0).paint_at(ui, r);
+                                        ui.painter().circle_stroke(r.center(), 22.0, Stroke::new(1.0_f32, ctrlb()));
+                                        ui.add_space(6.0);
+                                    }
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.label(RichText::new("Developed by").size(12.0).color(pal().muted));
+                                        ui.label(RichText::new(DEV_NAME).strong().size(13.5).color(pal().text));
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if cbutton(ui, "GitHub profile", false, false).clicked() {
+                                            ui.ctx().open_url(egui::OpenUrl::new_tab(DEV_URL));
+                                        }
+                                    });
+                                });
+                            });
                         });
-                        // The developer's signature, centred at the
-                        // foot of the page.
-                        let avatar = self.dev_avatar_tex(ui.ctx());
-                        // (Measured against the visible area: inside
-                        // the scroll view the available height is
-                        // unbounded.)
-                        let spare = ui.clip_rect().max.y - ui.cursor().min.y - 170.0;
-                        ui.add_space(if spare.is_finite() { spare.clamp(24.0, 2000.0) } else { 24.0 });
-                        ui.vertical_centered(|ui| {
-                            if let Some(t) = &avatar {
-                                let (r, _) = ui.allocate_exact_size(Vec2::splat(88.0), egui::Sense::hover());
-                                egui::Image::new((t.id(), r.size())).rounding(44.0).paint_at(ui, r);
-                                ui.painter().circle_stroke(r.center(), 44.0, Stroke::new(1.0_f32, ctrlb()));
-                            }
-                            ui.add_space(8.0);
-                            ui.label(RichText::new("Developed by").size(12.0).color(muted2()));
-                            ui.hyperlink_to(RichText::new(DEV_NAME).size(17.0).strong(), DEV_URL);
-                        });
-                        ui.add_space(18.0);
                     }
                 }
             },
