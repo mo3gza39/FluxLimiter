@@ -259,6 +259,18 @@ impl RulesStore {
     /// A rule as stored under a SPECIFIC profile (the active
     /// one's map when `id` is active) — the context menu's
     /// "Add to profile" reads and writes through these two.
+    /// Every stored rule of one profile (read-only; the active
+    /// profile's live set when `id` is active).
+    pub fn profile_rules(&self, id: ProfileId) -> Vec<Rule> {
+        let mut v: Vec<Rule> = if id == self.active {
+            self.rules.values().cloned().collect()
+        } else {
+            self.sets.get(&id).map(|m| m.values().cloned().collect()).unwrap_or_default()
+        };
+        v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        v
+    }
+
     pub fn get_in_profile(&self, id: ProfileId, exe_path: &str, name: &str) -> Rule {
         let empty = BTreeMap::new();
         let map = if id == self.active {
