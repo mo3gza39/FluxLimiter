@@ -25,6 +25,12 @@ A new interface from top to bottom, built around the Applications page.
 - Vector icon set, refreshed colours for both themes, restyled menus and dialogs, and a new app icon.
 - Test builds are published as pre-releases; versioned releases carry the "Latest" label.
 
+### Fixed
+- The app pane centres the app's name on its header row.
+- Taskbar dock: the two speed lines had almost no space between them and sat a few pixels low; they now have a clear gap and are centred on the bar.
+- Taskbar dock: the text was measured at the full taskbar height but drawn at the Start button's height on Windows 11, so the space it reserved could be the wrong width.
+- Taskbar dock: both drawing paths now put upload above download.
+
 ### Removed
 - The Dashboard and Flow pages, replaced by the Applications page and its app pane.
 

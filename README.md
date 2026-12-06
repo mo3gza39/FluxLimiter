@@ -22,7 +22,8 @@
 </div>
 
 <p align="center">
-  <img src="docs/screenshots/applications-dark.png" alt="The Applications page in the dark theme">
+  <img src="docs/screenshots/applications-dark.png" width="49%" alt="The Applications page in the dark theme">
+  <img src="docs/screenshots/applications-light.png" width="49%" alt="The Applications page in the light theme">
 </p>
 
 FluxLimiter shows which apps use your network, how fast and how much, and lets you cap or block any of them. It is written in Rust, needs no installer and no runtime, and limits traffic with its own built-in engine.

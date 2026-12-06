@@ -430,6 +430,34 @@ unsafe fn make_font(shared: Option<&DockShared>, box_h: i32) -> (windows::Win32:
     (font, font_h)
 }
 
+/// Where the two speed lines sit in a box `h` pixels tall,
+/// for the font selected into `hdc`: the y of the first
+/// line's text cell and the pitch to the second.
+///
+/// GDI's TextOut places the top of the CELL at y, and the
+/// cell starts with the font's internal leading (empty
+/// space above the glyphs). The old layout treated the em
+/// height as the whole cell, which both packed the lines
+/// too tightly (a 1.22 em pitch, about 2 px of air between
+/// the digits) and pushed the block down by the leading.
+/// The block is now centered on the glyphs themselves, with
+/// a real gap between the lines that still fits the bar at
+/// the largest font size.
+unsafe fn line_layout(hdc: windows::Win32::Graphics::Gdi::HDC, h: i32) -> (i32, i32) {
+    use windows::Win32::Graphics::Gdi::{GetTextMetricsW, TEXTMETRICW};
+    let mut tm = TEXTMETRICW::default();
+    let (lead, ink) = if GetTextMetricsW(hdc, &mut tm).as_bool() && tm.tmHeight > 0 {
+        (tm.tmInternalLeading, tm.tmHeight - tm.tmInternalLeading)
+    } else {
+        (0, (h / 3).max(1))
+    };
+    let gap = (ink * 45 / 100).max(3);
+    // Shrink the gap first if the bar is too short for it.
+    let pitch = (ink + gap).min(h - 2 - ink).max(ink);
+    let block = pitch + ink;
+    ((h - block) / 2 - lead, pitch)
+}
+
 /// Pixel width of the widest of two text lines in the dock's
 /// font, measured with GDI so the dock reserves exactly the
 /// room its text needs.
@@ -623,32 +651,11 @@ unsafe fn position(hwnd: HWND, force: bool) {
             )
         })
         .unwrap_or_default();
-    let text_w = measure_lines(&format!("\u{2193} {down_s}"), &format!("\u{2191} {up_s}"), shared_of(hwnd), bar_h);
-    // Room for the pressure dot when it is showing.
-    let dot_pad = shared_of(hwnd)
-        .map(|s| if s.pressure.load(Ordering::Relaxed) > 0 { 8 } else { 0 })
-        .unwrap_or(0);
-    let width = (text_w + 12 + dot_pad).clamp(56, 220);
 
     let (mode, is_popup, tasklist) = RT.with(|rt| {
         let rt = rt.borrow();
         (rt.mode, rt.is_popup, rt.tasklist)
     });
-    let tasklist_w = if mode == Mode::Classical {
-        win_rect(tasklist).map(|r| r.right - r.left).unwrap_or(0)
-    } else {
-        0
-    };
-    let sig = (notify_rect.left, notify_rect.right - notify_rect.left, tasklist_w, width);
-    let need = RT.with(|rt| {
-        let rt = rt.borrow();
-        force || rt.last_sig != sig || !rt.docked
-    });
-    if !need {
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        return;
-    }
-
     // GA_PARENT, not GetParent: for a WS_POPUP window that
     // was SetParent'd (the TrafficMonitor recipe), GetParent
     // returns the OWNER (usually null), not the tree parent.
@@ -666,6 +673,42 @@ unsafe fn position(hwnd: HWND, force: bool) {
             None => return,
         }
     };
+    // The height the dock is drawn at, so the text is measured
+    // in the same font size paint() will use. (It used to be
+    // measured at the whole bar's height while Windows 11
+    // draws it at the Start button's, so the reserved width
+    // was off whenever the two differ.)
+    let start_h = find_child(tray, "Start")
+        .and_then(|h| win_rect(h))
+        .map(|r| r.bottom - r.top)
+        .unwrap_or(bar_h);
+    let box_h = if mode == Mode::Classical {
+        parent_rect.bottom - parent_rect.top
+    } else {
+        start_h
+    };
+    let text_w = measure_lines(&format!("\u{2193} {down_s}"), &format!("\u{2191} {up_s}"), shared_of(hwnd), box_h);
+    // Room for the pressure dot when it is showing.
+    let dot_pad = shared_of(hwnd)
+        .map(|s| if s.pressure.load(Ordering::Relaxed) > 0 { 8 } else { 0 })
+        .unwrap_or(0);
+    let width = (text_w + 12 + dot_pad).clamp(56, 220);
+
+    let tasklist_w = if mode == Mode::Classical {
+        win_rect(tasklist).map(|r| r.right - r.left).unwrap_or(0)
+    } else {
+        0
+    };
+    let sig = (notify_rect.left, notify_rect.right - notify_rect.left, tasklist_w, width);
+    let need = RT.with(|rt| {
+        let rt = rt.borrow();
+        force || rt.last_sig != sig || !rt.docked
+    });
+    if !need {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        return;
+    }
+
     let (x, y, height) = RT.with(|rt| {
         let mut rt = rt.borrow_mut();
         match rt.mode {
@@ -709,10 +752,6 @@ unsafe fn position(hwnd: HWND, force: bool) {
             _ => {
                 // Windows 11: next to the notification area,
                 // vertically centered on the Start button.
-                let start_h = find_child(tray, "Start")
-                    .and_then(|h| win_rect(h))
-                    .map(|r| r.bottom - r.top)
-                    .unwrap_or(bar_h);
                 let h = start_h;
                 if rt.is_popup {
                     let x = notify_rect.left - width + 2;
@@ -938,16 +977,12 @@ unsafe fn paint(hwnd: HWND) {
 
     let down = shared.down.lock().map(|s| s.clone()).unwrap_or_default();
     let up = shared.up.lock().map(|s| s.clone()).unwrap_or_default();
-    let (font, font_h) = make_font(Some(shared), height);
+    let (font, _) = make_font(Some(shared), height);
     let old_font = SelectObject(hdc, font);
     let _ = SetBkMode(hdc, TRANSPARENT);
-    // Tight line spacing: the two lines form one block
-    // centered in the bar (splitting the height in half
-    // spread them uncomfortably far apart).
-    let fh = -font_h;
-    let step = (fh as f32 * 1.22) as i32;
-    let block_top = (height - step * 2) / 2;
-    let ty = |slot: i32| block_top + slot * step + (step - fh) / 2;
+    // The two lines form one block centered in the bar.
+    let (first_y, pitch) = line_layout(hdc, height);
+    let ty = |slot: i32| first_y + slot * pitch;
     // Pressure dot (6 px) at the left edge; the text shifts right.
     let pressure = shared.pressure.load(Ordering::Relaxed);
     let text_x: i32 = if pressure > 0 { 14 } else { 6 };
@@ -1041,17 +1076,16 @@ unsafe fn render_layered(hwnd: HWND) {
     px.fill(0);
     let old_bmp = SelectObject(mem, dib);
 
-    let (font, font_h) = make_font(Some(shared), h);
+    let (font, _) = make_font(Some(shared), h);
     let old_font = SelectObject(mem, font);
     let _ = SetBkMode(mem, TRANSPARENT);
     let _ = SetTextColor(mem, COLORREF(0x00FFFFFF));
-    let fh = -font_h;
-    let step = (fh as f32 * 1.22) as i32;
-    let block_top = (h - step * 2) / 2;
-    let ty = |slot: i32| block_top + slot * step + (step - fh) / 2;
+    let (first_y, pitch) = line_layout(mem, h);
+    let ty = |slot: i32| first_y + slot * pitch;
     let pressure = shared.pressure.load(Ordering::Relaxed);
     let text_x: i32 = if pressure > 0 { 14 } else { 6 };
-    for (slot, text) in [(0, format!("\u{2193} {down}")), (1, format!("\u{2191} {up}"))] {
+    // Same order as paint(): upload on top, download below.
+    for (slot, text) in [(0, format!("\u{2191} {up}")), (1, format!("\u{2193} {down}"))] {
         let wtext = wide(&text);
         let _ = TextOutW(mem, text_x, ty(slot), &wtext[..wtext.len().saturating_sub(1)]);
     }
