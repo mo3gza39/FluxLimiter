@@ -681,16 +681,25 @@ impl FluxApp {
                         }
                         None => letter_tile(ui.painter(), tile, &a.name),
                     }
-                    let nresp = ui
-                        .vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.label(RichText::new(&a.name).size(14.0).strong().color(pal().text));
-                            if open && !a.exe_path.is_empty() {
-                                ui.add(egui::Label::new(RichText::new(&a.exe_path).size(11.5).color(muted2())).truncate());
-                            }
-                        })
-                        .response
-                        .interact(egui::Sense::click());
+                    // Name (and, when open, the path under it), laid
+                    // out by hand so the block sits on the row's
+                    // centre line like the icon and the pill.
+                    let name_g = ui.painter().layout_no_wrap(a.name.clone(), egui::FontId::proportional(14.0), pal().text);
+                    let path_g = (open && !a.exe_path.is_empty()).then(|| {
+                        let mut job = egui::text::LayoutJob::simple_singleline(a.exe_path.clone(), egui::FontId::proportional(11.5), muted2());
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(360.0);
+                        ui.painter().layout_job(job)
+                    });
+                    let gap_y = 2.0;
+                    let text_w = name_g.size().x.max(path_g.as_ref().map_or(0.0, |g| g.size().x));
+                    let text_h = name_g.size().y + path_g.as_ref().map_or(0.0, |g| g.size().y + gap_y);
+                    let (nr, nresp) = ui.allocate_exact_size(Vec2::new(text_w, 38.0), egui::Sense::click());
+                    let top = nr.center().y - text_h / 2.0;
+                    let name_h = name_g.size().y;
+                    ui.painter().galley(egui::pos2(nr.min.x, top), name_g, pal().text);
+                    if let Some(g) = path_g {
+                        ui.painter().galley(egui::pos2(nr.min.x, top + name_h + gap_y), g, muted2());
+                    }
                     if hresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if open { "Hide details" } else { "Show details" }).clicked()
                         || nresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
                     {
