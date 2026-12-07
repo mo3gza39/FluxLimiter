@@ -16,4 +16,4 @@ description = "Per-application bandwidth limiting engine for FluxLimiter (WinDiv
 # which the high-level crate's handle wrapper does not allow.
 [dependencies]
 sysinfo = "0.32"
-windows = { version = "0.48", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock"] }
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock"] }
