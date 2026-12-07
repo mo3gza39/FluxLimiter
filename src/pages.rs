@@ -1712,34 +1712,15 @@ impl FluxApp {
 /// soft top highlight and a hairline rim; the X turns red on
 /// hover.
 pub(super) fn glass_close(ui: &mut egui::Ui) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::click());
+    // Same look as the table's gear button: a 28 px rounded
+    // square on the inner card tone with the control border.
+    let (r, resp) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Close");
-    let c = r.center();
-    let rad = 14.0;
-    let light = LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed);
     let hov = resp.hovered();
-    let (base, rim, hi) = if light {
-        (
-            Color32::from_rgba_unmultiplied(0, 0, 0, if hov { 22 } else { 12 }),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 40),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 170),
-        )
-    } else {
-        (
-            Color32::from_rgba_unmultiplied(255, 255, 255, if hov { 34 } else { 18 }),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 60),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 40),
-        )
-    };
     let p = ui.painter();
-    p.circle_filled(c, rad, base);
-    // The glass sheen: a lighter cap over the top half.
-    p.circle_filled(egui::pos2(c.x, c.y - rad * 0.38), rad * 0.62, hi.gamma_multiply(0.5));
-    p.circle_stroke(c, rad, Stroke::new(1.0_f32, rim));
-    let ink = if hov { danger_text() } else { pal().text };
-    let d = 4.5;
-    p.line_segment([egui::pos2(c.x - d, c.y - d), egui::pos2(c.x + d, c.y + d)], Stroke::new(1.7_f32, ink));
-    p.line_segment([egui::pos2(c.x + d, c.y - d), egui::pos2(c.x - d, c.y + d)], Stroke::new(1.7_f32, ink));
+    p.rect_filled(r, 6.0, if hov { pal().tile } else { pal().card_inner });
+    p.rect_stroke(r, 6.0, Stroke::new(1.0_f32, ctrlb()));
+    icons::paint(p, "close", r.shrink(8.0), if hov { danger_text() } else { text2() }, 2.0);
     resp
 }
 

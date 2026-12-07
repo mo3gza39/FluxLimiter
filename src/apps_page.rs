@@ -543,28 +543,19 @@ impl FluxApp {
                     egui::AboveOrBelow::Below,
                     egui::PopupCloseBehavior::CloseOnClickOutside,
                     |ui| {
-                        ui.set_min_width(210.0);
+                        ui.set_min_width(220.0);
                         menu_item_style(ui);
-                        ui.label(RichText::new("COLUMNS").size(11.0).color(muted2()));
+                        ui.label(RichText::new("Columns").size(11.5).color(pal().muted));
                         ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            let mut on = true;
-                            ui.add_enabled(false, egui::Checkbox::new(&mut on, "Application"));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(RichText::new("always").size(11.0).color(pal().muted));
-                            });
-                        });
+                        col_row(ui, "Application", true, false, "Always");
                         for (name, _) in COLS {
-                            let mut on = !self.hidden_cols.iter().any(|h| h == name);
-                            if ui.checkbox(&mut on, name).changed() {
+                            let on = !self.hidden_cols.iter().any(|h| h == name);
+                            if col_row(ui, name, on, true, "") {
                                 flip_col = Some(name);
                             }
                         }
                         menu_divider(ui);
-                        if ui.add(egui::Label::new(RichText::new("Reset to default").color(link_col())).sense(egui::Sense::click()))
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
+                        if super::pages::menu_row_k(ui, "", "Reset to default", "", false, !self.hidden_cols.is_empty()) {
                             reset_cols = true;
                         }
                     },
@@ -838,13 +829,7 @@ impl FluxApp {
                         clipped(ui.painter(), egui::pos2(tr.min.x, tr.min.y + 9.0), a.name.clone(), tr.width(), egui::FontId::proportional(15.0), pal().text);
                         let kind = format!("{} application", app_category(&a));
                         clipped(ui.painter(), egui::pos2(tr.min.x, tr.min.y + 27.0), kind, tr.width(), egui::FontId::proportional(12.0), pal().muted);
-                        let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
-                        let cresp = cresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Close panel");
-                        if cresp.hovered() {
-                            ui.painter().rect_filled(cr, 6.0, pal().tile);
-                        }
-                        ui.painter().rect_stroke(cr, 6.0, Stroke::new(1.0_f32, ctrlb()));
-                        icons::paint(ui.painter(), "close", cr.shrink(8.0), text2(), 1.8);
+                        let cresp = super::pages::glass_close(ui).on_hover_text("Close panel");
                         if cresp.clicked() {
                             close = true;
                         }
@@ -983,6 +968,33 @@ impl FluxApp {
             _ => {}
         }
     }
+}
+
+/// A column-chooser row in the app's menu style: a check box
+/// in the marker column, the label, an optional note at the
+/// right. Returns true when clicked.
+fn col_row(ui: &mut egui::Ui, text: &str, on: bool, enabled: bool, key: &str) -> bool {
+    let w = ui.available_width().max(220.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let p = ui.painter();
+    if enabled && resp.hovered() {
+        p.rect_filled(rect, 5.0, pal().nav_sel);
+    }
+    let bx = egui::Rect::from_center_size(egui::pos2(rect.min.x + 15.0, rect.center().y), Vec2::splat(14.0));
+    let blue = tone("blue");
+    if on {
+        let fill = if enabled { blue } else { blue.gamma_multiply(0.45) };
+        p.rect_filled(bx, 4.0, fill);
+        icons::paint(p, "check", bx.shrink(2.0), Color32::WHITE, 3.0);
+    } else {
+        p.rect_stroke(bx, 4.0, Stroke::new(1.2_f32, ctrlb()));
+    }
+    let fg = if enabled { pal().text } else { pal().muted };
+    p.text(egui::pos2(rect.min.x + 30.0, rect.center().y), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(13.0), fg);
+    if !key.is_empty() {
+        p.text(egui::pos2(rect.max.x - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, key, egui::FontId::proportional(11.0), muted2());
+    }
+    enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// A 34 px action button in the app panel: icon + label.

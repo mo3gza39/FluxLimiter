@@ -66,20 +66,51 @@ pub fn paint(p: &egui::Painter, name: &str, rect: egui::Rect, color: Color32, wi
     let w = (width * k).max(1.0);
     let stroke = Stroke::new(w, color);
     for poly in polys {
-        let pts: Vec<Pos2> = poly.iter().map(|q| o + egui::vec2(q.x * k, q.y * k)).collect();
+        // Drop near-duplicate points: overlapping anti-aliased
+        // edges of tiny segments are what made curves look
+        // jagged at small sizes.
+        let mut pts: Vec<Pos2> = Vec::with_capacity(poly.len());
+        for q in poly {
+            let v = o + egui::vec2(q.x * k, q.y * k);
+            if pts.last().map_or(true, |l: &Pos2| l.distance(v) > 0.15) {
+                pts.push(v);
+            }
+        }
         if pts.len() < 2 {
+            if let Some(q) = poly.first() {
+                // "h.01" style dot.
+                p.circle_filled(o + egui::vec2(q.x * k, q.y * k), w * 0.6, color);
+            }
             continue;
         }
-        let len: f32 = pts.windows(2).map(|s| s[0].distance(s[1])).sum();
-        if len < 0.5 {
-            // "h.01" style dot.
-            p.circle_filled(pts[0], w * 0.6, color);
-            continue;
+        let first = pts[0];
+        let last = *pts.last().unwrap();
+        let closed = pts.len() > 2 && first.distance(last) < 0.3;
+        if closed {
+            pts.pop();
+            p.add(egui::Shape::Path(egui::epaint::PathShape::closed_line(pts.clone(), stroke)));
+        } else {
+            p.add(egui::Shape::Path(egui::epaint::PathShape::line(pts.clone(), stroke)));
+            // Round caps at the two ends only.
+            p.circle_filled(first, w * 0.5, color);
+            p.circle_filled(last, w * 0.5, color);
         }
-        p.add(egui::Shape::line(pts.clone(), stroke));
-        // Round caps / joins.
-        for q in &pts {
-            p.circle_filled(*q, w * 0.5, color);
+        // Round joins only where the path really turns (a
+        // circle on every curve sample doubled the AA fringe).
+        let n = pts.len();
+        for i in 0..n {
+            let (prev, next) = if closed {
+                (pts[(i + n - 1) % n], pts[(i + 1) % n])
+            } else if i == 0 || i == n - 1 {
+                continue;
+            } else {
+                (pts[i - 1], pts[i + 1])
+            };
+            let a = (pts[i] - prev).normalized();
+            let b = (next - pts[i]).normalized();
+            if a.dot(b) < 0.8 {
+                p.circle_filled(pts[i], w * 0.5, color);
+            }
         }
     }
 }
