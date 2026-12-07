@@ -18,4 +18,4 @@ description = "Standalone per-app bandwidth-limit test tool (WinDivert 2.2), bui
 [dependencies]
 ctrlc = "3"
 flux-engine = { path = "../flux-engine" }
-sysinfo = "0.32"
+sysinfo = "0.40"

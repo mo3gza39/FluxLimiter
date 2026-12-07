@@ -24,7 +24,7 @@ publish = false
 eframe = "0.29"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sysinfo = "0.32"
+sysinfo = "0.40"
 
 [target.'cfg(windows)'.dependencies]
 # The limiting engine, hosted in-process since the single-file
