@@ -1079,7 +1079,7 @@ impl FluxApp {
             ("General", "opts", "blue"),
             ("Monthly quota", "quota", "orange"),
             ("Appearance", "sun", "purple"),
-            ("Data & about", "info", "teal"),
+            ("About", "info", "teal"),
         ];
         let mut pick = None;
         let tab = self.opt_tab.min(3) as usize;
@@ -1143,6 +1143,7 @@ impl FluxApp {
                                 }
                             });
                         });
+                        self.general_startup_groups(ui);
                     }
                     1 => {
                         group(ui, "Monthly quota", |ui| {
@@ -1168,42 +1169,12 @@ impl FluxApp {
                         });
                     }
                     _ => {
+                        self.about_section(ui);
                         group(ui, "Data", |ui| {
                             setrow(ui, "Data folder", &format!("Rules and usage statistics: {}", self.data_dir.display()), |ui| {
                                 if cbutton(ui, "Open folder", false, false).clicked() {
                                     fluxlimiter::shell_actions::open_folder(&self.data_dir);
                                 }
-                            });
-                        });
-                        let avatar = self.dev_avatar_tex(ui.ctx());
-                        group(ui, "About", |ui| {
-                            setrow(ui, &format!("FluxLimiter v{}", env!("CARGO_PKG_VERSION")), "A NetLimiter-like traffic monitor and limiter for Windows, written in Rust.", |ui| {
-                                if cbutton(ui, "GitHub repository", false, false).clicked() {
-                                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/mo3gza39/FluxLimiter"));
-                                }
-                            });
-                            // The developer's signature: a 44 pt round
-                            // picture, then who made it.
-                            egui::Frame::none().inner_margin(egui::Margin::symmetric(16.0, 12.0)).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    if let Some(t) = &avatar {
-                                        let (r, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                                        egui::Image::new((t.id(), r.size())).rounding(22.0).paint_at(ui, r);
-                                        ui.painter().circle_stroke(r.center(), 22.0, Stroke::new(1.0_f32, ctrlb()));
-                                        ui.add_space(6.0);
-                                    }
-                                    ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 2.0;
-                                        ui.label(RichText::new("Developed by").size(12.0).color(pal().muted));
-                                        ui.label(RichText::new(DEV_NAME).strong().size(13.5).color(pal().text));
-                                    });
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if cbutton(ui, "GitHub profile", false, false).clicked() {
-                                            ui.ctx().open_url(egui::OpenUrl::new_tab(DEV_URL));
-                                        }
-                                    });
-                                });
                             });
                         });
                     }
@@ -1284,11 +1255,12 @@ impl FluxApp {
                             ui.close_menu();
                         }
                         if self.snap.etw_error == Some(5) && menu_row_k(ui, "", "Restart as administrator", "", false, true) && fluxlimiter::shell_actions::relaunch_elevated() {
+                            tray::remove();
                             std::process::exit(0);
                         }
                         menu_divider(ui);
-                        if menu_row_k(ui, "", "Exit", "Alt+F4", false, true) {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        if menu_row_k(ui, "", "Exit", "", false, true) {
+                            self.quit(ctx);
                         }
                     });
                     ui.menu_button("Rules", |ui| {
@@ -1402,7 +1374,8 @@ impl FluxApp {
                         }
                         menu_divider(ui);
                         if menu_row_k(ui, "", "About FluxLimiter", "", false, true) {
-                            self.show_about = true;
+                            self.page = Page::Settings;
+                            self.opt_tab = 3;
                             ui.close_menu();
                         }
                     });
@@ -1597,7 +1570,12 @@ impl FluxApp {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        if now.saturating_sub(self.last_update_check) >= 24 * 3600 {
+        // Automatic checks (Options > General): about a minute
+        // after start, then once a day.
+        if self.auto_update
+            && self.app_started.elapsed() >= Duration::from_secs(60)
+            && now.saturating_sub(self.last_update_check) >= 24 * 3600
+        {
             self.last_update_check = now;
             self.persist_settings();
             self.upd_manual = false;
@@ -1608,6 +1586,15 @@ impl FluxApp {
             if let updater::Phase::Available(r) = &*self.upd.lock().unwrap() {
                 if r.version != self.skip_version && !self.upd_seen {
                     self.upd_popup = true;
+                    // Hidden in the tray: say so with a Windows
+                    // notification (once per version).
+                    if self.notify_update && self.upd_notified != r.version && tray::main_minimized() {
+                        self.upd_notified = r.version.clone();
+                        tray::notify(
+                            &format!("FluxLimiter {} is available", r.version),
+                            "Click to see what's new and update.",
+                        );
+                    }
                 }
             }
         }
@@ -1787,7 +1774,7 @@ impl FluxApp {
                 open = false;
             }
             (Some("restart"), _) => match updater::restart_now() {
-                Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Ok(()) => self.quit(ctx),
                 Err(e) => *self.upd.lock().unwrap() = updater::Phase::Failed(format!("Couldn't install the update ({e})")),
             },
             _ => {}
@@ -1816,8 +1803,8 @@ pub(super) fn glass_close(ui: &mut egui::Ui) -> egui::Response {
 }
 
 /// The developer's signature (Options > Data & about).
-pub(super) const DEV_NAME: &str = "mo3gza39";
-pub(super) const DEV_URL: &str = "https://github.com/mo3gza39";
+pub(crate) const DEV_NAME: &str = "mo3gza39";
+pub(crate) const DEV_URL: &str = "https://github.com/mo3gza39";
 
 /// A concept menu item: a 14 px marker column (check / dot),
 /// the label, and a muted shortcut on the right.

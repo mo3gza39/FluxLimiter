@@ -33,6 +33,12 @@ mod pages;
 mod taskbar_dock;
 mod updater;
 mod net_usage;
+#[cfg(windows)]
+mod winsvc;
+#[cfg(windows)]
+mod tray;
+#[cfg(windows)]
+mod about_page;
 
 /// Decode base85 text (the project's sync channel carries text
 /// only, so binary assets travel as base85).
@@ -641,6 +647,30 @@ fn main() -> eframe::Result<()> {
         }
         std::process::exit(fluxlimiter::etw_spike::run());
     }
+    // The service parts of this same exe (see winsvc.rs).
+    #[cfg(windows)]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.iter().any(|a| a == "--service") {
+            winsvc::run_dispatcher();
+            return Ok(());
+        }
+        if args.iter().any(|a| a == "--install-service") {
+            std::process::exit(winsvc::install());
+        }
+        if args.iter().any(|a| a == "--uninstall-service") {
+            std::process::exit(winsvc::uninstall());
+        }
+        // One window at a time: a second start (the Run entry,
+        // a double-click) brings the running one forward.
+        // A relaunch (after an update, or as administrator)
+        // waits for the old window to close first.
+        let after_update = args.iter().any(|a| a == "--after-update" || a == "--takeover");
+        if !tray::claim_single_instance(after_update) {
+            tray::show_existing_window();
+            return Ok(());
+        }
+    }
     // An update staged for "on next start" installs here and
     // relaunches the new version.
     if updater::on_startup() {
@@ -853,6 +883,36 @@ struct FluxApp {
     net_import: Arc<Mutex<Option<Vec<net_usage::WinRow>>>>,
     net_import_at: Option<Instant>,
     quota_net: String,
+    /// Options > General: updates, tray and start-up.
+    auto_update: bool,
+    notify_update: bool,
+    close_to_tray: bool,
+    start_minimized: bool,
+    /// The per-user Run entry exists (read from the registry).
+    autostart: bool,
+    /// When this run started (the first automatic update
+    /// check waits about a minute).
+    app_started: Instant,
+    /// Tray icon: its click requests, whether it was started,
+    /// and the version a notification was already shown for.
+    tray_action: Arc<Mutex<Option<tray::TrayAction>>>,
+    tray_started: bool,
+    upd_notified: String,
+    /// Quit for real (tray Exit, About's Exit) instead of
+    /// closing to the tray.
+    really_quit: bool,
+    /// Opened with --minimized (the Run entry): hide to the
+    /// tray once the window exists.
+    hide_pending: bool,
+    /// The FluxLimiter service: last known state, its version
+    /// (when it answers), when it was last asked, and the
+    /// install / remove job running behind a UAC prompt.
+    svc_state: winsvc::SvcState,
+    svc_version: Option<String>,
+    svc_checked: Option<Instant>,
+    svc_job: Arc<Mutex<Option<Result<i32, String>>>>,
+    svc_busy: bool,
+    svc_note: Option<(String, bool)>,
 }
 
 impl Default for FluxApp {
@@ -952,6 +1012,23 @@ impl Default for FluxApp {
             opt_tab: 0,
             show_about: false,
             profiles_open: false,
+            auto_update: settings.auto_update,
+            notify_update: settings.notify_update,
+            close_to_tray: settings.close_to_tray,
+            start_minimized: settings.start_minimized,
+            autostart: tray::autostart_enabled(),
+            app_started: Instant::now(),
+            tray_action: Arc::new(Mutex::new(None)),
+            tray_started: false,
+            upd_notified: String::new(),
+            really_quit: false,
+            hide_pending: std::env::args().any(|a| a == "--minimized"),
+            svc_state: winsvc::query(),
+            svc_version: None,
+            svc_checked: None,
+            svc_job: Arc::new(Mutex::new(None)),
+            svc_busy: false,
+            svc_note: None,
         }
     }
 }
@@ -1184,6 +1261,11 @@ struct Settings {
     hidden_cols: Vec<String>,
     skip_version: String,
     last_update_check: u64,
+    /// Options > General (since 1.2.0).
+    auto_update: bool,
+    notify_update: bool,
+    close_to_tray: bool,
+    start_minimized: bool,
 }
 
 impl Default for Settings {
@@ -1199,6 +1281,10 @@ impl Default for Settings {
             hidden_cols: Vec::new(),
             skip_version: String::new(),
             last_update_check: 0,
+            auto_update: true,
+            notify_update: true,
+            close_to_tray: true,
+            start_minimized: true,
         }
     }
 }
@@ -1328,6 +1414,10 @@ impl FluxApp {
             hidden_cols: self.hidden_cols.clone(),
             skip_version: self.skip_version.clone(),
             last_update_check: self.last_update_check,
+            auto_update: self.auto_update,
+            notify_update: self.notify_update,
+            close_to_tray: self.close_to_tray,
+            start_minimized: self.start_minimized,
         });
     }
 
@@ -1392,9 +1482,9 @@ impl FluxApp {
             .map(|v| v.error.is_some() && !v.running)
             .unwrap_or(false);
         if has_limit && engine_err {
-            ("Limit saved, but not enforced: run FluxLimiter as administrator.", true)
+            ("Limit saved, but not enforced: install the FluxLimiter service (Options) or run as administrator.", true)
         } else if has_limit {
-            ("Limits are enforced by the engine while FluxLimiter runs as administrator.", false)
+            ("Limits are enforced by the engine (the FluxLimiter service, or this window run as administrator).", false)
         } else {
             ("Blocked by a Windows Firewall rule.", false)
         }
@@ -2033,7 +2123,18 @@ fn queue_firewall(
         m.insert(exe.clone(), FwState::Pending);
     }
     std::thread::spawn(move || {
-        let result = fluxlimiter::firewall::set_blocked(&exe, blocked);
+        // The service (SYSTEM) applies it without a prompt
+        // when it runs; otherwise netsh with a UAC prompt.
+        #[cfg(windows)]
+        let via_service = fluxlimiter::svc_link::call("SetBlocked", serde_json::json!({ "exe": exe, "blocked": blocked }))
+            .map(|r| if r.ok {
+                Ok(r.body.get("exe").and_then(|v| v.as_str()).unwrap_or(&exe).to_string())
+            } else {
+                Err(r.error.unwrap_or_else(|| "the service refused".to_string()))
+            });
+        #[cfg(not(windows))]
+        let via_service: Option<Result<String, String>> = None;
+        let result = via_service.unwrap_or_else(|| fluxlimiter::firewall::set_blocked(&exe, blocked));
         let note = match &result {
             Ok(path) => (
                 if blocked {
@@ -2224,6 +2325,8 @@ fn app_context_menu(
 impl eframe::App for FluxApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.ctx_handle = ctx.clone();
+        self.tray_tick(ctx);
+        self.service_tick();
         // Apply a theme change (or the saved theme at
         // startup): flip the palette static and hand egui
         // its matching widget colours. Applying is not
@@ -2300,6 +2403,9 @@ impl eframe::App for FluxApp {
             self.persist_settings();
         }
         let polled = self.poll_if_due();
+        if polled {
+            self.tray_tip();
+        }
         ctx.request_repaint_after(Duration::from_millis(250));
         // Sync the taskbar dock on a poll (its speed
         // strings change then) or when a preference it
@@ -2324,9 +2430,7 @@ impl eframe::App for FluxApp {
                 }
                 StripAction::ToggleBits => self.use_bits = !self.use_bits,
                 StripAction::HideStrip => self.show_strip = false,
-                StripAction::Exit => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
+                StripAction::Exit => self.quit(ctx),
             }
         }
         self.taskbar_strip(ctx);

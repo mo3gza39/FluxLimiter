@@ -305,7 +305,7 @@ impl FluxApp {
             return;
         }
         let (text, restart) = match self.snap.etw_error {
-            Some(5) => ("Per-app speeds are off: FluxLimiter must run as administrator to measure them.".to_string(), true),
+            Some(5) => ("Per-app speeds are off: install the FluxLimiter service in Options (one approval, then never again), or run as administrator.".to_string(), true),
             Some(code) => (format!("Per-app speeds are off: the measurement engine failed to start (Windows error {code})."), false),
             None => ("Per-app speeds are starting\u{2026}".to_string(), false),
         };
@@ -321,6 +321,7 @@ impl FluxApp {
                     icons::paint(ui.painter(), "info", ir, warn_text(), 2.0);
                     ui.label(RichText::new(text).color(warn_text()).size(12.5));
                     if restart && super::pages::cbutton(ui, "Restart as administrator", false, false).clicked() && fluxlimiter::shell_actions::relaunch_elevated() {
+                        super::tray::remove();
                         std::process::exit(0);
                     }
                 });
@@ -695,7 +696,7 @@ impl FluxApp {
                                         clipped(&p, egui::pos2(pill.min.x + ((pw - tw) / 2.0).max(2.0), cy), label.to_string(), pw - 4.0, pf, fg);
                                         if row.state == RowState::Saved {
                                             ui.interact(pill, ui.id().with(("saved", &key)), egui::Sense::hover()).on_hover_text(
-                                                "The limit is saved but not enforced: the limiting engine needs FluxLimiter to run as administrator (or the FluxLimiter service).",
+                                                "The limit is saved but not enforced: install the FluxLimiter service (Options), or run FluxLimiter as administrator.",
                                             );
                                         }
                                     }

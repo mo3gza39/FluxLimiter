@@ -207,6 +207,13 @@ fn run_netsh(params: &str, ignore_exit: bool) -> Result<(), String> {
         "/c netsh {params} > \"{}\" 2>&1",
         out_file.to_string_lossy()
     );
+    // Already elevated (the service, or the window run as
+    // administrator): run it directly, no approval prompt.
+    if unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() } {
+        let result = run_direct(&command, &out_file, ignore_exit);
+        let _ = std::fs::remove_file(&out_file);
+        return result;
+    }
     let file: Vec<u16> = "cmd.exe".encode_utf16().chain(std::iter::once(0)).collect();
     let args: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
     let mut info = SHELLEXECUTEINFOW {
@@ -234,25 +241,7 @@ fn run_netsh(params: &str, ignore_exit: bool) -> Result<(), String> {
             if code == 0 || ignore_exit {
                 Ok(())
             } else {
-                // netsh's own explanation, first meaningful lines.
-                let text = std::fs::read(&out_file)
-                    .map(|b| String::from_utf8_lossy(&b).into_owned())
-                    .unwrap_or_default();
-                let snippet: String = text
-                    .lines()
-                    .map(|l| l.trim())
-                    .filter(|l| !l.is_empty())
-                    .take(2)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .chars()
-                    .take(160)
-                    .collect();
-                if snippet.is_empty() {
-                    Err(format!("netsh failed (exit {code})"))
-                } else {
-                    Err(format!("netsh: {snippet}"))
-                }
+                Err(netsh_failure(&out_file, code))
             }
         } else {
             Err("netsh did not finish in time".to_string())
@@ -263,4 +252,60 @@ fn run_netsh(params: &str, ignore_exit: bool) -> Result<(), String> {
     }
     let _ = std::fs::remove_file(&out_file);
     result
+}
+
+#[cfg(windows)]
+/// netsh's own explanation of a failure, first meaningful lines.
+fn netsh_failure(out_file: &std::path::Path, code: u32) -> String {
+    let text = std::fs::read(out_file)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let snippet: String = text
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(160)
+        .collect();
+    if snippet.is_empty() {
+        format!("netsh failed (exit {code})")
+    } else {
+        format!("netsh: {snippet}")
+    }
+}
+
+#[cfg(windows)]
+/// Run the netsh command line in this (elevated) process's
+/// own context, hidden, and wait up to 30 s.
+fn run_direct(command: &str, out_file: &std::path::Path, ignore_exit: bool) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut child = std::process::Command::new("cmd.exe")
+        .raw_arg(command)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|_| "could not start netsh".to_string())?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let code = status.code().unwrap_or(-1) as u32;
+                return if code == 0 || ignore_exit {
+                    Ok(())
+                } else {
+                    Err(netsh_failure(out_file, code))
+                };
+            }
+            Ok(None) if started.elapsed() < std::time::Duration::from_secs(30) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                return Err("netsh did not finish in time".to_string());
+            }
+        }
+    }
 }

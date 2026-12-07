@@ -175,6 +175,12 @@ impl EtwEngine {
     /// Start the engine on its own thread. Returns at once;
     /// poll `status()` / `is_running()` for the outcome.
     pub fn start() -> Self {
+        Self::start_named(SESSION_NAME)
+    }
+
+    /// The same, under another session name (the service uses
+    /// its own, so the window's session never stops it).
+    pub fn start_named(name: &'static str) -> Self {
         let state = Arc::new(State {
             totals: Mutex::new(HashMap::new()),
             status: Mutex::new(EtwStatus::Starting),
@@ -183,7 +189,7 @@ impl EtwEngine {
             loopback_skipped: AtomicU64::new(0),
         });
         let thread_state = state.clone();
-        std::thread::spawn(move || run_session(thread_state));
+        std::thread::spawn(move || run_session(thread_state, name));
         Self { state }
     }
 
@@ -212,8 +218,8 @@ impl Drop for EtwEngine {
     }
 }
 
-fn run_session(state: Arc<State>) {
-    let name_w = wide(SESSION_NAME);
+fn run_session(state: Arc<State>, name: &str) {
+    let name_w = wide(name);
     unsafe {
         // Stop a leftover session from a crashed run.
         {

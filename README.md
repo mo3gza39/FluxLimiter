@@ -43,15 +43,15 @@ It is one small exe: no installer, nothing extra to set up.
 
 ## Getting started
 
-1. Download `fluxlimiter.exe` from the [latest release](https://github.com/mo3gza39/FluxLimiter/releases/latest).
-2. Run it **as administrator**. Measuring and limiting apps need it; without it the app still opens and tells you what is turned off.
+1. Download `fluxlimiter.exe` from the [latest release](https://github.com/mo3gza39/FluxLimiter/releases/latest) and run it.
+2. Open **Options › General** and press **Install service**. Windows asks for administrator approval once. From then on the FluxLimiter service applies your limits from start-up, and the window runs without administrator rights.
 3. Pick an app and press **Limit** or **Block**.
 
-The status bar at the bottom always tells you whether your limits are active.
+The status bar at the bottom always tells you whether your limits are active. FluxLimiter can start with Windows and wait in the tray (Options › General).
 
-> Versioned releases (`v1.1.0`, …) are the stable downloads. The `build-N` pre-releases are test builds.
+> Versioned releases (`v1.2.0`, …) are the stable downloads. The `build-N` pre-releases are test builds.
 
-**Requirements:** Windows 10 or 11 (64-bit) and administrator rights.
+**Requirements:** Windows 10 or 11 (64-bit). Installing the service needs administrator approval once. Without the service, run FluxLimiter as administrator to measure and limit apps.
 
 Your rules, profiles and usage history stay on your PC. FluxLimiter does not send them anywhere.
 
@@ -74,6 +74,10 @@ The app ends up in `target\release\fluxlimiter.exe`.
 ## Contributing
 
 Bug reports and ideas are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first, and report security issues as described in [SECURITY.md](SECURITY.md).
+
+## Code signing
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). See the [code signing policy](CODE_SIGNING_POLICY.md).
 
 ## License
 

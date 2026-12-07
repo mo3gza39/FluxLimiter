@@ -8,7 +8,7 @@ resolver = "2"
 
 [package]
 name = "fluxlimiter"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Network monitor and per-app speed limiter for Windows"
 authors = ["mo3gza39"]
@@ -53,6 +53,7 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
+    "Win32_System_Services",
     "Win32_UI_Controls",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

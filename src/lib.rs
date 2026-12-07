@@ -16,6 +16,9 @@ pub mod stats;
 pub mod etw;
 
 #[cfg(windows)]
+pub mod svc_link;
+
+#[cfg(windows)]
 pub mod etw_spike;
 
 #[cfg(windows)]

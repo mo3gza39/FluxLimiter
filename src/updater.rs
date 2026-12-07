@@ -242,7 +242,7 @@ fn clear_staged() {
 /// this window afterwards.
 pub fn restart_now() -> Result<(), String> {
     let exe = swap_in()?;
-    std::process::Command::new(exe).spawn().map_err(|e| e.to_string())?;
+    std::process::Command::new(exe).arg("--after-update").spawn().map_err(|e| e.to_string())?;
     Ok(())
 }
 

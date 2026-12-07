@@ -96,10 +96,20 @@ fn worker(rx: Receiver<DesiredLimits>, view: Arc<Mutex<EngineView>>) {
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
             }
-            // Single-file mode first: with limits to enforce,
-            // try the built-in engine before the service pipe.
-            // Success hands the worker over to the local
-            // session for the rest of the process lifetime.
+            // The service first: when it is installed it owns
+            // the engine (one engine per machine), and the
+            // window needs no administrator rights.
+            if let Ok(f) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(ENGINE_PIPE_NAME)
+            {
+                break f;
+            }
+            // No service: with limits to enforce, try the
+            // built-in engine (works when this app is
+            // elevated). Success hands the worker over to the
+            // local session for the rest of the process.
             if !desired.is_empty() && local_failed_for.as_ref() != Some(&desired) {
                 match start_local_engine(&desired) {
                     Ok(engine) => {
@@ -114,29 +124,34 @@ fn worker(rx: Receiver<DesiredLimits>, view: Arc<Mutex<EngineView>>) {
                     }
                 }
             }
-            match std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(ENGINE_PIPE_NAME)
-            {
-                Ok(f) => break f,
-                Err(_) => {
-                    if let Ok(mut v) = view.lock() {
-                        v.connected = false;
-                        v.local = false;
-                        v.running = false;
-                        v.apps.clear();
-                    }
-                    std::thread::sleep(Duration::from_secs(2));
-                }
+            if let Ok(mut v) = view.lock() {
+                v.connected = false;
+                v.local = false;
+                v.running = false;
+                v.apps.clear();
             }
+            std::thread::sleep(Duration::from_secs(2));
         };
         if let Ok(mut v) = view.lock() {
             v.connected = true;
             v.local = false;
         }
         let mut client = Client { file: &mut file, next_id: 1 };
+        // Start from what the service already holds (it keeps
+        // limits across restarts), so limits this window no
+        // longer wants are cleared, not left behind.
         let mut sent: DesiredLimits = BTreeMap::new();
+        if let Some(resp) = client.call("ListLimits", json!({})) {
+            if resp.ok {
+                let list = resp.body.get("limits").and_then(Value::as_array).cloned().unwrap_or_default();
+                for l in list {
+                    if let Some(exe) = l.get("exe").and_then(Value::as_str) {
+                        let lim = |k: &str| l.get(k).and_then(Value::as_u64).map(|n| n as u32);
+                        sent.insert(exe.to_string(), (lim("down_kbps"), lim("up_kbps")));
+                    }
+                }
+            }
+        }
         // Connected session: push diffs, poll Status on the
         // same ~1 s cadence the channel wait provides.
         'session: loop {
@@ -283,7 +298,7 @@ impl Client<'_> {
 /// loader at them. Files are rewritten only when their
 /// contents differ, so a running driver is never disturbed
 /// by a redundant write.
-fn ensure_driver_files() -> Result<(), String> {
+pub(crate) fn ensure_driver_files() -> Result<(), String> {
     let dir = fluxlimiter::rules::user_data_dir().join("windivert");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create the driver folder: {e}"))?;
     write_if_changed(

@@ -6,7 +6,17 @@ All notable changes to FluxLimiter are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-07
+
+No more administrator prompts: a small background service does the work, and FluxLimiter can start with Windows and wait in the tray.
+
 ### New
+- **FluxLimiter service.** Install it once from Options › General (one administrator approval). It starts with Windows, applies your limits even before you sign in, measures each app's traffic and applies blocks, so the window itself no longer needs to run as administrator. You can remove it from the same place.
+- **Tray icon.** Left-click opens FluxLimiter; right-click offers Open, Check for updates and Exit. Hover it to see your current speeds. The close button now keeps FluxLimiter running in the tray (you can turn this off).
+- **Start with Windows**, hidden in the tray if you like (Options › General).
+- **Updates in Options.** Turn the automatic check on or off, and get a Windows notification when a new version is out while FluxLimiter is in the tray.
+- A new **About** page with the app's details, what's new, and links to the project and the developer.
+- Opening FluxLimiter a second time brings the running window forward instead of starting a second copy.
 - FluxLimiter checks for updates once a day. When a new version is out, it offers to download it, shows what's new, and installs it when you restart. You can also check any time from Help.
 - Choose which columns the apps table shows with the gear at the end of the header.
 - Your computer's name now sits at the top left of the menu bar.
@@ -55,6 +65,7 @@ A fresh new look, built around one main page that shows all your apps.
 - FluxLimiter becomes a single exe with nothing extra to install.
 - Live traffic for every app, daily history, blocking, profiles, a monthly data quota and the speeds next to the clock.
 
-[Unreleased]: https://github.com/mo3gza39/FluxLimiter/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/mo3gza39/FluxLimiter/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/mo3gza39/FluxLimiter/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/mo3gza39/FluxLimiter/compare/v1.0.8...v1.1.0
 [1.0.8]: https://github.com/mo3gza39/FluxLimiter/releases/tag/v1.0.8

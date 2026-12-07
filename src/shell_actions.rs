@@ -31,7 +31,7 @@ pub fn relaunch_elevated() -> bool {
                 HWND(std::ptr::null_mut()),
                 w!("runas"),
                 PCWSTR(file.as_ptr()),
-                PCWSTR::null(),
+                w!("--takeover"),
                 PCWSTR::null(),
                 windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
             )

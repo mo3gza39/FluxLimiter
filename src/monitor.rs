@@ -86,6 +86,16 @@ pub struct NetworkMonitor {
     pub up_history: Vec<f64>,
     #[cfg(windows)]
     etw: Option<crate::etw::EtwEngine>,
+    /// The service's ETW session, read over its pipe: the
+    /// source when the service is installed (the window then
+    /// runs without administrator rights).
+    #[cfg(windows)]
+    remote: crate::svc_link::RemoteEtw,
+    /// Which totals the per-PID state was last built from
+    /// (service generation, or 0 for the local session). A
+    /// change means the totals started over: re-baseline.
+    #[cfg(windows)]
+    source: Option<u64>,
     /// pid -> (exe path, creation time) cache for ETW
     /// attribution. The creation time guards against PID
     /// reuse: when a recycled PID belongs to a different
@@ -195,6 +205,10 @@ impl NetworkMonitor {
             up_history: Vec::new(),
             #[cfg(windows)]
             etw: Some(crate::etw::EtwEngine::start()),
+            #[cfg(windows)]
+            remote: crate::svc_link::RemoteEtw::start(),
+            #[cfg(windows)]
+            source: None,
             pid_paths: HashMap::new(),
             pid_offsets: HashMap::new(),
             current_day: crate::stats::today_string(),
@@ -269,9 +283,14 @@ impl NetworkMonitor {
             Some(e) => e,
             None => return,
         };
-        snap.etw_active = etw.is_running();
-        if let crate::etw::EtwStatus::Failed(code) = etw.status() {
-            snap.etw_error = Some(code);
+        // The service measures for the window when it runs;
+        // otherwise this process's own session (elevated only).
+        let remote_on = self.remote.is_running();
+        snap.etw_active = remote_on || etw.is_running();
+        if !remote_on {
+            if let crate::etw::EtwStatus::Failed(code) = etw.status() {
+                snap.etw_error = Some(code);
+            }
         }
         if !snap.etw_active {
             // No live measurement, but the day's stored
@@ -294,8 +313,27 @@ impl NetworkMonitor {
         // Resolve each PID to its exe path (lowercased key; PIDs
         // 0/4 and unresolvable PIDs land on the empty path, the
         // System row's key) and collect offset-adjusted samples.
+        let (source, totals) = if remote_on {
+            (self.remote.generation().max(1), self.remote.totals())
+        } else {
+            (0, etw.totals())
+        };
+        if self.source != Some(source) {
+            // A new source (or a restarted service): its PID
+            // totals have a different zero. Count only what
+            // grows from here on, never the history before it.
+            let first = self.source.is_none();
+            self.source = Some(source);
+            self.pid_prev.clear();
+            self.pid_offsets.clear();
+            if !first || remote_on {
+                for (pid, t) in &totals {
+                    self.pid_offsets.insert(*pid, *t);
+                }
+            }
+        }
         let mut samples: Vec<(u32, String, u64, u64)> = Vec::new();
-        for (pid, (down, up)) in etw.totals() {
+        for (pid, (down, up)) in totals {
             let path = if pid <= 4 {
                 String::new()
             } else {
@@ -319,7 +357,10 @@ impl NetworkMonitor {
                             self.pid_offsets.insert(pid, (down, up));
                         }
                     }
-                    let p = crate::win_tables::pid_path(pid);
+                    let mut p = crate::win_tables::pid_path(pid);
+                    if p.is_empty() && remote_on {
+                        p = self.remote.path(pid).unwrap_or_default();
+                    }
                     if p.is_empty() {
                         // Never cache a failure: the process
                         // may only be briefly unqueryable.
