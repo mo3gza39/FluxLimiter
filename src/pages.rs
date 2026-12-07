@@ -972,7 +972,7 @@ impl FluxApp {
                     ui.painter().image(t.id(), tile, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
                 }
                 cell(ui, x(0) + 26.0, rect, x(1) - x(0) - 34.0, r.name.clone(), pal().text, 13.0);
-                cell(ui, x(1), rect, x(2) - x(1) - 8.0, r.exe_path.clone(), pal().muted, 12.0);
+                cell(ui, x(1), rect, x(2) - x(1) - 8.0, private_path(&r.exe_path), pal().muted, 12.0);
                 let (t, f, c) = match states.get(&r.exe_path) {
                     Some(FwState::Applied) => ("Rule active", pal().tile_green.0, ok_text()),
                     Some(FwState::Pending) => ("Applying\u{2026}", warn_bg(), warn_text()),
@@ -1171,7 +1171,7 @@ impl FluxApp {
                     _ => {
                         self.about_section(ui);
                         group(ui, "Data", |ui| {
-                            setrow(ui, "Data folder", &format!("Rules and usage statistics: {}", private_path(&self.data_dir)), |ui| {
+                            setrow(ui, "Data folder", &format!("Rules and usage statistics: {}", private_path(&self.data_dir.display().to_string())), |ui| {
                                 if cbutton(ui, "Open folder", false, false).clicked() {
                                     fluxlimiter::shell_actions::open_folder(&self.data_dir);
                                 }

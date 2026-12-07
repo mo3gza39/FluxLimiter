@@ -6,6 +6,13 @@ All notable changes to FluxLimiter are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-07
+
+### Improved
+- File paths in the app list, the app panel, Rules and Options show your own folders as `%LOCALAPPDATA%`, `%APPDATA%` or `%USERPROFILE%`, so your Windows user name doesn't appear in screenshots.
+- The About page's text wraps before its buttons instead of running under them.
+- The links under Tools in the app panel no longer break in the middle.
+
 ## [1.2.0] - 2026-12-07
 
 No more administrator prompts: a small background service does the work, and FluxLimiter can start with Windows and wait in the tray.
@@ -65,7 +72,8 @@ A fresh new look, built around one main page that shows all your apps.
 - FluxLimiter becomes a single exe with nothing extra to install.
 - Live traffic for every app, daily history, blocking, profiles, a monthly data quota and the speeds next to the clock.
 
-[Unreleased]: https://github.com/mo3gza39/FluxLimiter/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/mo3gza39/FluxLimiter/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/mo3gza39/FluxLimiter/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/mo3gza39/FluxLimiter/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/mo3gza39/FluxLimiter/compare/v1.0.8...v1.1.0
 [1.0.8]: https://github.com/mo3gza39/FluxLimiter/releases/tag/v1.0.8

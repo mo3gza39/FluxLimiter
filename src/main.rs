@@ -1211,8 +1211,7 @@ fn set_titlebar_theme(dark: bool) -> bool {
 /// A path for display, with this user's own folders written
 /// as %APPDATA% / %USERPROFILE%, so the Windows user name does
 /// not show (e.g. in screenshots).
-fn private_path(path: &std::path::Path) -> String {
-    let text = path.display().to_string();
+fn private_path(text: &str) -> String {
     for var in ["APPDATA", "LOCALAPPDATA", "USERPROFILE"] {
         if let Some(base) = std::env::var_os(var) {
             let base = base.to_string_lossy().to_string();
@@ -1221,7 +1220,7 @@ fn private_path(path: &std::path::Path) -> String {
             }
         }
     }
-    text
+    text.to_string()
 }
 
 /// The taskbar speed text's font (Options > General).

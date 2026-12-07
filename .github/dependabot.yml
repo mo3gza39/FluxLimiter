@@ -9,3 +9,10 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 5
+    ignore:
+      # These need code changes to upgrade (breaking APIs);
+      # they are upgraded by hand, not by automatic PRs.
+      - dependency-name: "eframe"
+      - dependency-name: "egui"
+      - dependency-name: "windows"
+      - dependency-name: "sysinfo"

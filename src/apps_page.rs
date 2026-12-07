@@ -609,7 +609,7 @@ impl FluxApp {
                             let tx = x0 + z.ico + 10.0;
                             let name_w = app_w - z.ico - 10.0;
                             clipped(&p, egui::pos2(tx, cy - 8.0), a.name.clone(), name_w, egui::FontId::proportional(z.fs + 0.5), pal().text);
-                            let sub = if has_path { a.exe_path.clone() } else { "Protected system process".to_string() };
+                            let sub = if has_path { super::private_path(&a.exe_path) } else { "Protected system process".to_string() };
                             clipped(&p, egui::pos2(tx, cy + 9.0), sub, name_w, egui::FontId::proportional(z.path), muted2());
                             let speed = |v: f64| if etw { format_speed(v, bits) } else { "\u{2014}".to_string() };
                             for (k, &ci) in vis.iter().enumerate() {
@@ -835,7 +835,7 @@ impl FluxApp {
                             close = true;
                         }
                     });
-                    let path = if has_path { a.exe_path.clone() } else { "Protected system process".to_string() };
+                    let path = if has_path { super::private_path(&a.exe_path) } else { "Protected system process".to_string() };
                     ui.add(egui::Label::new(RichText::new(path).size(11.0).color(muted2())).wrap());
                     // Status and live speeds.
                     ui.horizontal(|ui| {
@@ -923,7 +923,7 @@ impl FluxApp {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(14.0, 6.0);
                         let link = |ui: &mut egui::Ui, t: &str| {
-                            ui.add(egui::Label::new(RichText::new(t).size(12.0).color(link_col())).sense(egui::Sense::click()))
+                            ui.add(egui::Label::new(RichText::new(t).size(12.0).color(link_col())).extend().sense(egui::Sense::click()))
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                         };
