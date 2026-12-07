@@ -32,6 +32,7 @@ mod icons;
 mod pages;
 mod taskbar_dock;
 mod updater;
+mod net_usage;
 
 /// Decode base85 text (the project's sync channel carries text
 /// only, so binary assets travel as base85).
@@ -843,6 +844,15 @@ struct FluxApp {
     /// for the background workers.
     upd_seen: bool,
     ctx_handle: egui::Context,
+    /// Usage per network, Windows' own per-network record
+    /// being read in the background, when it was last read
+    /// (the first read covers 31 days, later ones two), and
+    /// the network the quota card shows ("" = the connected
+    /// one, "*" = all networks).
+    net_usage: net_usage::NetUsage,
+    net_import: Arc<Mutex<Option<Vec<net_usage::WinRow>>>>,
+    net_import_at: Option<Instant>,
+    quota_net: String,
 }
 
 impl Default for FluxApp {
@@ -888,6 +898,10 @@ impl Default for FluxApp {
             last_update_check: settings.last_update_check,
             upd_manual: false,
             upd_seen: false,
+            net_usage: net_usage::NetUsage::load_default(),
+            net_import: Arc::new(Mutex::new(None)),
+            net_import_at: None,
+            quota_net: String::new(),
             ctx_handle: egui::Context::default(),
             app_hist: std::collections::HashMap::new(),
             detail_usage: None,
@@ -1325,6 +1339,11 @@ impl FluxApp {
         }
         self.snap = self.monitor.poll();
         self.stats.add(self.snap.down_delta, self.snap.up_delta);
+        // The same bytes, on the connected network's account.
+        if let Some((name, true)) = self.net_info.lock().ok().and_then(|g| g.clone()) {
+            self.net_usage.add(&name, self.snap.down_delta, self.snap.up_delta);
+        }
+        self.net_usage.flush(false);
         // Step 4: fold this poll's measured per-app
         // deltas into the persistent daily store, so
         // per-app totals survive restarts.
@@ -2316,6 +2335,7 @@ impl eframe::App for FluxApp {
 
         self.about_window(ctx);
         self.update_tick();
+        self.net_import_tick();
         self.update_window(ctx);
 
         // ---------- concept chrome: menu bar + status bar ----------

@@ -10,6 +10,7 @@ All notable changes to FluxLimiter are listed here. The format follows
 - FluxLimiter checks for updates once a day. When a new version is out, it offers to download it, shows what's new, and installs it when you restart. You can also check any time from Help.
 - Choose which columns the apps table shows with the gear at the end of the header.
 - Your computer's name now sits at the top left of the menu bar.
+- The monthly quota can be shown per network. It follows the network you're connected to, and you can switch to any other Wi-Fi network or to all networks. Days when FluxLimiter wasn't running are filled in from Windows' own record (it keeps about the last 30 days).
 - Each profile has its own icon: a gamepad for Gaming, a briefcase for Work, scales for Balanced and an infinity sign for Unrestricted.
 
 ### Improved

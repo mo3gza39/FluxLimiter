@@ -436,6 +436,27 @@ fn days_in_month(y: i32, m: u32) -> u32 {
     }
 }
 
+/// The quota card's network switch: Wi-Fi icon, the
+/// network's name and a chevron, at button height.
+fn net_picker_button(ui: &mut egui::Ui, name: &str) -> egui::Response {
+    let font = egui::FontId::proportional(13.0);
+    let tw = ui.ctx().fonts(|f| f.layout_no_wrap(name.to_string(), font.clone(), Color32::WHITE).size().x);
+    let w = (tw + 60.0).clamp(130.0, 260.0);
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Show the quota for another network");
+    let p = ui.painter();
+    p.rect_filled(r, 6.0, if resp.hovered() { pal().tile } else { pal().card_inner });
+    p.rect_stroke(r, 6.0, Stroke::new(1.0_f32, ctrlb()));
+    icons::paint(p, "wifi", egui::Rect::from_center_size(egui::pos2(r.min.x + 16.0, r.center().y), Vec2::splat(15.0)), tone("blue"), 2.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font, pal().text);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(w - 56.0);
+    let g = ui.ctx().fonts(|f| f.layout_job(job));
+    p.galley(egui::pos2(r.min.x + 30.0, r.center().y - g.size().y / 2.0), g, pal().text);
+    let c = egui::pos2(r.max.x - 13.0, r.center().y);
+    p.add(egui::Shape::line(vec![egui::pos2(c.x - 4.0, c.y - 2.0), egui::pos2(c.x, c.y + 2.0), egui::pos2(c.x + 4.0, c.y - 2.0)], Stroke::new(1.6_f32, pal().muted)));
+    resp
+}
+
 /// A plain card with a bold 14 px title.
 fn titled_card(ui: &mut egui::Ui, title: &str, right: impl FnOnce(&mut egui::Ui), add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none()
@@ -500,7 +521,21 @@ impl FluxApp {
         let apps = if cur == 0 { self.stats.apps_current_month() } else { self.stats.apps_last_days(n as i64) };
         // The monthly quota (what the Monthly Usage page used to
         // show): used / left / cap of the current cycle.
-        let used = self.cycle_month_total();
+        // Which network the quota card counts: the connected
+        // one by default, any network the user picks, or all.
+        let cycle_from = self.cycle_start().unwrap_or_default();
+        let per_net = self.net_usage.totals_since(&cycle_from);
+        let connected = self.net_info.lock().ok().and_then(|g| g.clone()).filter(|n| n.1).map(|n| n.0);
+        let shown_net: Option<String> = match self.quota_net.as_str() {
+            "*" => None,
+            "" => connected.clone(),
+            n => Some(n.to_string()),
+        };
+        let used = match &shown_net {
+            Some(n) => per_net.iter().find(|(k, _)| k == n).map(|(_, b)| *b).unwrap_or(0),
+            None => self.cycle_month_total(),
+        };
+        let mut pick_net: Option<String> = None;
         let quota = (self.monthly_limit_gb * 1024.0 * 1024.0 * 1024.0) as u64;
         let frac = if quota > 0 { used as f64 / quota as f64 } else { 0.0 };
         let next_reset = self.next_reset();
@@ -523,6 +558,36 @@ impl FluxApp {
                             if cbutton(ui, "Edit quota\u{2026}", false, false).clicked() {
                                 edit = true;
                             }
+                            ui.add_space(8.0);
+                            let label = shown_net.clone().unwrap_or_else(|| "All networks".to_string());
+                            let resp = net_picker_button(ui, &label);
+                            let pid = ui.id().with("quota-net-pop");
+                            if resp.clicked() {
+                                ui.memory_mut(|m| m.toggle_popup(pid));
+                            }
+                            egui::popup::popup_above_or_below_widget(ui, pid, &resp, egui::AboveOrBelow::Below, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+                                ui.set_min_width(260.0);
+                                menu_item_style(ui);
+                                ui.label(RichText::new("Network \u{00b7} this cycle").size(11.5).color(pal().muted));
+                                ui.add_space(2.0);
+                                let total = self.cycle_month_total();
+                                if menu_row_i(ui, "all", "blue", "All networks", &format_bytes(total), false, true) {
+                                    pick_net = Some("*".to_string());
+                                }
+                                menu_divider(ui);
+                                if per_net.is_empty() {
+                                    menu_row_k(ui, "", "No network usage yet", "", false, false);
+                                }
+                                for (n, b) in &per_net {
+                                    let on_now = connected.as_deref() == Some(n.as_str());
+                                    let text = if on_now { format!("{n}  \u{00b7}  connected") } else { n.clone() };
+                                    if menu_row_i(ui, "wifi", if on_now { "green" } else { "muted" }, &text, &format_bytes(*b), false, true) {
+                                        // The connected network is the default:
+                                        // picking it follows whatever is connected.
+                                        pick_net = Some(if on_now { String::new() } else { n.clone() });
+                                    }
+                                }
+                            });
                         });
                     },
                     |ui| {
@@ -571,6 +636,9 @@ impl FluxApp {
         });
         if edit {
             self.open_monthly_edit();
+        }
+        if let Some(n) = pick_net {
+            self.quota_net = n;
         }
     }
 
@@ -1543,6 +1611,29 @@ impl FluxApp {
                 }
             }
         }
+    }
+
+    /// Read Windows' per-network record in the background: 31
+    /// days at startup, then today and yesterday every hour.
+    pub(super) fn net_import_tick(&mut self) {
+        if let Some(rows) = self.net_import.lock().ok().and_then(|mut j| j.take()) {
+            self.net_usage.merge_windows(rows);
+        }
+        let due = self.net_import_at.map_or(true, |t| t.elapsed() >= Duration::from_secs(3600));
+        if !due {
+            return;
+        }
+        let days = if self.net_import_at.is_none() { 31 } else { 2 };
+        self.net_import_at = Some(Instant::now());
+        let slot = self.net_import.clone();
+        let ctx = self.ctx_handle.clone();
+        std::thread::spawn(move || {
+            let rows = net_usage::read_windows(&net_usage::last_dates(days));
+            if let Ok(mut j) = slot.lock() {
+                *j = Some(rows);
+            }
+            ctx.request_repaint();
+        });
     }
 
     pub(super) fn update_window(&mut self, ctx: &egui::Context) {
