@@ -855,7 +855,6 @@ struct FluxApp {
     prof_sel: Option<ProfileId>,
     /// The Options page's tab.
     opt_tab: u8,
-    show_about: bool,
     /// Whether the sidebar's Profiles entry is expanded.
     profiles_open: bool,
     /// Applications-table columns the user hid (gear menu).
@@ -1010,7 +1009,6 @@ impl Default for FluxApp {
             rules_sel: None,
             prof_sel: None,
             opt_tab: 0,
-            show_about: false,
             profiles_open: false,
             auto_update: settings.auto_update,
             notify_update: settings.notify_update,
@@ -1208,6 +1206,22 @@ fn set_titlebar_theme(dark: bool) -> bool {
         DwmSetWindowAttribute(h, 36, &textc as *const u32 as *const std::ffi::c_void, 4)
     };
     true
+}
+
+/// A path for display, with this user's own folders written
+/// as %APPDATA% / %USERPROFILE%, so the Windows user name does
+/// not show (e.g. in screenshots).
+fn private_path(path: &std::path::Path) -> String {
+    let text = path.display().to_string();
+    for var in ["APPDATA", "LOCALAPPDATA", "USERPROFILE"] {
+        if let Some(base) = std::env::var_os(var) {
+            let base = base.to_string_lossy().to_string();
+            if !base.is_empty() && text.to_ascii_lowercase().starts_with(&base.to_ascii_lowercase()) {
+                return format!("%{var}%{}", &text[base.len()..]);
+            }
+        }
+    }
+    text
 }
 
 /// The taskbar speed text's font (Options > General).
@@ -2437,7 +2451,6 @@ impl eframe::App for FluxApp {
         self.quick_limit_window(ctx);
         self.monthly_edit_window(ctx);
 
-        self.about_window(ctx);
         self.update_tick();
         self.net_import_tick();
         self.update_window(ctx);

@@ -83,4 +83,4 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 
 [MIT](LICENSE) © mo3gza39
 
-Includes third-party components under their own licenses: WinDivert (LGPLv3 or GPLv2, see `assets/windivert-license.txt`) and the Inter font (SIL Open Font License, see `assets/Inter-LICENSE.txt`).
+Includes third-party components under their own licenses: WinDivert 2.2 (LGPLv3 or GPLv2, see `assets/windivert-license.txt`) and the Inter font (SIL Open Font License, see `assets/Inter-LICENSE.txt`).

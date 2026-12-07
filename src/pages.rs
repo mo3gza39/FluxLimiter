@@ -1171,7 +1171,7 @@ impl FluxApp {
                     _ => {
                         self.about_section(ui);
                         group(ui, "Data", |ui| {
-                            setrow(ui, "Data folder", &format!("Rules and usage statistics: {}", self.data_dir.display()), |ui| {
+                            setrow(ui, "Data folder", &format!("Rules and usage statistics: {}", private_path(&self.data_dir)), |ui| {
                                 if cbutton(ui, "Open folder", false, false).clicked() {
                                     fluxlimiter::shell_actions::open_folder(&self.data_dir);
                                 }
@@ -1476,70 +1476,6 @@ impl FluxApp {
             }
         }
         self.dev_avatar.clone()
-    }
-
-    /// The About window (Help menu, sidebar).
-    pub(super) fn about_window(&mut self, ctx: &egui::Context) {
-        if !self.show_about {
-            return;
-        }
-        // The real app icon, loaded once as a texture (the same
-        // RGBA bytes as the window icon).
-        if self.logo.is_none() {
-            let rgba = b85_decode(include_str!("../assets/icon_rgba.b85"));
-            if rgba.len() == 64 * 64 * 4 {
-                let image = egui::ColorImage::from_rgba_unmultiplied([64, 64], &rgba);
-                self.logo = Some(ctx.load_texture("fluxlimiter-logo", image, egui::TextureOptions::default()));
-            }
-        }
-        let mut open = !ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        egui::Window::new("About FluxLimiter")
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .frame(
-                egui::Frame::none()
-                    .fill(menu_col())
-                    .stroke(Stroke::new(1.0_f32, ctrlb()))
-                    .rounding(10.0)
-                    .shadow(card_shadow())
-                    .inner_margin(egui::Margin::same(20.0)),
-            )
-            .show(ctx, |ui| {
-                ui.set_width(340.0);
-                // Header: the title, and a round glass close button.
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("About FluxLimiter").size(14.0).color(pal().muted));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if glass_close(ui).clicked() {
-                            open = false;
-                        }
-                    });
-                });
-                ui.add_space(6.0);
-                let r = ui.available_rect_before_wrap();
-                ui.painter().hline(r.x_range(), r.min.y, Stroke::new(1.0_f32, pal().row_line));
-                ui.add_space(14.0);
-                ui.horizontal(|ui| {
-                    if let Some(t) = &self.logo {
-                        ui.add(egui::Image::new((t.id(), Vec2::splat(40.0))));
-                    }
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("FluxLimiter").size(18.0).strong().color(pal().text));
-                        ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(pal().muted));
-                    });
-                });
-                ui.add_space(10.0);
-                ui.label(RichText::new("A NetLimiter-like traffic monitor and limiter for Windows, written in Rust. Limits are enforced by the built-in WinDivert engine while FluxLimiter runs as administrator; blocking applies a Windows Firewall rule.").color(text2()).size(12.5));
-                ui.add_space(12.0);
-                if cbutton(ui, "GitHub repository", false, false).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/mo3gza39/FluxLimiter"));
-                }
-            });
-        if !open {
-            self.show_about = false;
-        }
     }
 }
 

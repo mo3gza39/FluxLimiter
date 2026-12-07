@@ -305,7 +305,13 @@ impl FluxApp {
                         egui::Image::new((t.id(), lr.size())).paint_at(ui, lr);
                     }
                     ui.add_space(14.0);
-                    ui.vertical(|ui| {
+                    // The text column stops short of the buttons
+                    // and wraps, so a long line never runs under
+                    // them (the window can be narrow).
+                    let buttons_w = 280.0;
+                    let text_w = (ui.available_width() - buttons_w).max(220.0);
+                    ui.allocate_ui_with_layout(Vec2::new(text_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_max_width(text_w);
                         ui.spacing_mut().item_spacing.y = 4.0;
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("FluxLimiter").size(23.0).strong().color(pal().text));
@@ -313,10 +319,10 @@ impl FluxApp {
                             let channel = if ver.contains('-') { "Pre-release" } else { "Stable" };
                             ui.label(RichText::new(format!("{ver} \u{00b7} {channel}")).size(13.5).color(pal().muted));
                         });
-                        ui.label(RichText::new("See and limit what every app does with your connection.").size(13.5).color(pal().text));
+                        ui.add(egui::Label::new(RichText::new("See and limit what every app does with your connection.").size(13.5).color(pal().text)).wrap());
                         let mode = if self.svc_state == winsvc::SvcState::Running {
                             if is_elevated() {
-                                "Running as administrator. The FluxLimiter service is running and applies limits, blocks and measuring."
+                                "Running as administrator. The FluxLimiter service is running and applies limits and blocks."
                             } else {
                                 "Running as a standard user. The FluxLimiter service is running and carries out everything that needs administrator rights."
                             }
@@ -325,7 +331,7 @@ impl FluxApp {
                         } else {
                             "Running as a standard user. Install the service in Options \u{203a} General so limits work without administrator rights."
                         };
-                        ui.label(RichText::new(mode).size(12.5).color(pal().muted));
+                        ui.add(egui::Label::new(RichText::new(mode).size(12.5).color(pal().muted)).wrap());
                         ui.label(RichText::new("\u{00a9} 2026 FluxLimiter contributors \u{00b7} MIT License").size(12.0).color(pal().muted));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
