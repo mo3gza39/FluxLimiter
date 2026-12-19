@@ -179,7 +179,7 @@ impl FluxApp {
         }
     }
 
-    fn run_svc_job(&mut self, arg: &'static str) {
+    pub(super) fn run_svc_job(&mut self, arg: &'static str) {
         self.svc_busy = true;
         self.svc_note = None;
         let slot = self.svc_job.clone();

@@ -1508,15 +1508,37 @@ impl FluxApp {
             .unwrap_or(0);
         // Automatic checks (Options > General): about a minute
         // after start, then once a day.
+        // A staged update that couldn't be installed at start-up.
+        if let Some(e) = updater::take_startup_error() {
+            *self.upd.lock().unwrap() = updater::Phase::Failed(e);
+            self.upd_popup = true;
+            self.upd_manual = true;
+        }
+        // A failed check (offline, GitHub down) is retried after
+        // an hour; only a check that got an answer counts for
+        // the day.
         if self.auto_update
             && self.app_started.elapsed() >= Duration::from_secs(60)
             && now.saturating_sub(self.last_update_check) >= 24 * 3600
+            && self.upd_try.map_or(true, |t| t.elapsed() >= Duration::from_secs(3600))
         {
-            self.last_update_check = now;
-            self.persist_settings();
+            self.upd_try = Some(Instant::now());
+            self.upd_auto_pending = true;
             self.upd_manual = false;
             let ctx = self.ctx_handle.clone();
             updater::check(&self.upd, move || ctx.request_repaint());
+        }
+        if self.upd_auto_pending {
+            let phase = self.upd.lock().unwrap().clone();
+            match phase {
+                updater::Phase::Checking => {}
+                updater::Phase::Failed(_) => self.upd_auto_pending = false,
+                _ => {
+                    self.upd_auto_pending = false;
+                    self.last_update_check = now;
+                    self.persist_settings();
+                }
+            }
         }
         if !self.upd_popup && !self.upd_manual {
             if let updater::Phase::Available(r) = &*self.upd.lock().unwrap() {
@@ -1626,6 +1648,9 @@ impl FluxApp {
                             if cbutton(ui, "Try again", true, false).clicked() {
                                 act = Some("retry");
                             }
+                            if cbutton(ui, "Open GitHub", false, false).clicked() {
+                                act = Some("page");
+                            }
                             if cbutton(ui, "Close", false, false).clicked() {
                                 open = false;
                             }
@@ -1702,7 +1727,18 @@ impl FluxApp {
             move || c.request_repaint()
         };
         match (act, &phase) {
-            (Some("download"), updater::Phase::Available(r)) => updater::download(&self.upd, r.clone(), repaint),
+            (Some("download"), updater::Phase::Available(r)) => {
+                if updater::can_replace_exe() {
+                    updater::download(&self.upd, r.clone(), repaint)
+                } else {
+                    *self.upd.lock().unwrap() = updater::Phase::Failed(
+                        "FluxLimiter can't replace itself here: your account can't write to its folder (for example Program Files). Download the new version from GitHub, or move fluxlimiter.exe to a folder of yours.".to_string(),
+                    );
+                }
+            }
+            (Some("page"), _) => {
+                ctx.open_url(egui::OpenUrl::new_tab(updater::RELEASES_PAGE));
+            }
             (Some("retry"), _) => updater::check(&self.upd, repaint),
             (Some("skip"), updater::Phase::Available(r)) => {
                 self.skip_version = r.version.clone();

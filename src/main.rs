@@ -872,6 +872,14 @@ struct FluxApp {
     /// daily check doesn't reopen it), and a repaint handle
     /// for the background workers.
     upd_seen: bool,
+    /// When the last automatic check started (this run only):
+    /// a failed check is retried after an hour, not a day.
+    upd_try: Option<Instant>,
+    /// An automatic check is running; record the day only once
+    /// it succeeds.
+    upd_auto_pending: bool,
+    /// The "update the service" banner was put off this run.
+    svc_banner_hidden: bool,
     ctx_handle: egui::Context,
     /// Usage per network, Windows' own per-network record
     /// being read in the background, when it was last read
@@ -957,6 +965,9 @@ impl Default for FluxApp {
             last_update_check: settings.last_update_check,
             upd_manual: false,
             upd_seen: false,
+            upd_try: None,
+            upd_auto_pending: false,
+            svc_banner_hidden: false,
             net_usage: net_usage::NetUsage::load_default(),
             net_import: Arc::new(Mutex::new(None)),
             net_import_at: None,

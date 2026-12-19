@@ -85,6 +85,14 @@ fn fetch_latest() -> Result<Option<Release>, String> {
         .map_err(|e| e.to_string())?
         .into_json()
         .map_err(|e| e.to_string())?;
+    release_from_json(&body)
+}
+
+/// Read GitHub's "latest release" answer. `Ok(None)` means this
+/// build is current; a newer version whose exe or checksum is
+/// missing is an error, not "up to date", so a half-published
+/// release is reported instead of hidden.
+fn release_from_json(body: &serde_json::Value) -> Result<Option<Release>, String> {
     let tag = body["tag_name"].as_str().unwrap_or_default().to_string();
     if !is_newer(&tag) {
         return Ok(None);
@@ -100,15 +108,39 @@ fn fetch_latest() -> Result<Option<Release>, String> {
             sha_url = url;
         }
     }
+    let version = tag.trim_start_matches(['v', 'V']).to_string();
     if exe_url.is_empty() || sha_url.is_empty() {
-        return Ok(None);
+        return Err(format!(
+            "Version {version} is out, but its files are incomplete. Try again later or download it from GitHub"
+        ));
     }
     Ok(Some(Release {
-        version: tag.trim_start_matches(['v', 'V']).to_string(),
+        version,
         notes: short_notes(body["body"].as_str().unwrap_or_default()),
         exe_url,
         sha_url,
     }))
+}
+
+/// GitHub's page for the latest release, for when the update
+/// cannot be installed in place.
+pub const RELEASES_PAGE: &str = "https://github.com/mo3gza39/FluxLimiter/releases/latest";
+
+/// Whether this exe's folder can be written, which an in-place
+/// update needs (it renames the running exe and writes the new
+/// one next to it). False for e.g. Program Files without admin.
+pub fn can_replace_exe() -> bool {
+    let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) else {
+        return false;
+    };
+    let probe = dir.join(format!(".fluxlimiter-write-test-{}", std::process::id()));
+    match std::fs::File::create(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 /// Start a background check; `on_done` repaints the UI.
@@ -125,6 +157,7 @@ pub fn check(state: &Shared, on_done: impl Fn() + Send + 'static) {
         let next = match fetch_latest() {
             Ok(Some(r)) => Phase::Available(r),
             Ok(None) => Phase::UpToDate,
+            Err(e) if e.starts_with("Version ") => Phase::Failed(e),
             Err(e) => Phase::Failed(format!("Couldn't reach GitHub ({e})")),
         };
         *state.lock().unwrap() = next;
@@ -256,7 +289,25 @@ pub fn on_startup() -> bool {
     if !staged_marker().exists() {
         return false;
     }
-    restart_now().is_ok()
+    match restart_now() {
+        Ok(()) => true,
+        Err(e) => {
+            // Drop the staged update so a swap that cannot work
+            // (no write access, file in use) is not retried on
+            // every start; tell the user once instead.
+            clear_staged();
+            *STARTUP_ERROR.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some(format!("The downloaded update couldn't be installed ({e}). Download it again from GitHub."));
+            false
+        }
+    }
+}
+
+static STARTUP_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+/// The error from installing a staged update at startup, once.
+pub fn take_startup_error() -> Option<String> {
+    STARTUP_ERROR.lock().unwrap_or_else(|p| p.into_inner()).take()
 }
 
 #[cfg(test)]
@@ -268,6 +319,18 @@ mod tests {
         assert!(parse_ver("v1.10.0") > parse_ver("1.9.3"));
         assert_eq!(parse_ver("v1.2.0-beta"), vec![1, 2, 0]);
         assert!(!is_newer("garbage"));
+    }
+
+    #[test]
+    fn incomplete_release_is_an_error() {
+        let asset = |n: &str| serde_json::json!({ "name": n, "browser_download_url": format!("https://x/{n}") });
+        let newer = serde_json::json!({ "tag_name": "v999.0.0", "body": "- new", "assets": [asset("fluxlimiter.exe")] });
+        assert!(release_from_json(&newer).unwrap_err().contains("999.0.0"));
+        let full = serde_json::json!({ "tag_name": "v999.0.0", "body": "- new",
+            "assets": [asset("FluxLimiter.exe"), asset("fluxlimiter.exe.sha256")] });
+        assert_eq!(release_from_json(&full).unwrap().unwrap().version, "999.0.0");
+        let same = serde_json::json!({ "tag_name": format!("v{}", current()), "assets": [] });
+        assert!(release_from_json(&same).unwrap().is_none());
     }
 
     #[test]

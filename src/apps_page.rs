@@ -301,6 +301,7 @@ impl FluxApp {
     /// The honest measurement note (per-app numbers need the
     /// ETW session, which needs administrator rights).
     fn apps_banner(&mut self, ui: &mut egui::Ui) {
+        self.service_update_banner(ui);
         if self.snap.etw_active {
             return;
         }
@@ -324,6 +325,46 @@ impl FluxApp {
                         super::tray::remove();
                         std::process::exit(0);
                     }
+                });
+            });
+        ui.add_space(12.0);
+    }
+
+    /// After the app updates itself, the background service is
+    /// still the old exe: offer to update it (one approval).
+    fn service_update_banner(&mut self, ui: &mut egui::Ui) {
+        let own = env!("CARGO_PKG_VERSION");
+        let Some(v) = self.svc_version.clone().filter(|v| v != own) else {
+            return;
+        };
+        if self.svc_banner_hidden {
+            return;
+        }
+        egui::Frame::none()
+            .fill(tone("blue").gamma_multiply(0.10))
+            .stroke(Stroke::new(1.0_f32, tone("blue").gamma_multiply(0.35)))
+            .rounding(8.0)
+            .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+                    icons::paint(ui.painter(), "update", ir, tone("blue"), 1.8);
+                    ui.label(
+                        RichText::new(format!("The background service is version {v}; this window is {own}. Update the service so both match."))
+                            .color(pal().text)
+                            .size(12.5),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if super::pages::cbutton(ui, "Later", false, false).clicked() {
+                            self.svc_banner_hidden = true;
+                        }
+                        if self.svc_busy {
+                            ui.add(egui::Spinner::new().size(16.0));
+                        } else if super::pages::cbutton(ui, "Update service", true, false).clicked() {
+                            self.run_svc_job("--install-service");
+                        }
+                    });
                 });
             });
         ui.add_space(12.0);
