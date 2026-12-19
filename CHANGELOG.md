@@ -95,4 +95,4 @@ A fresh new look, built around one main page that shows all your apps.
 [1.2.1]: https://github.com/mo3gza39/FluxLimiter/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/mo3gza39/FluxLimiter/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/mo3gza39/FluxLimiter/compare/v1.0.8...v1.1.0
-[1.0.8]: https://github.com/mo3gza39/FluxLimiter/releases/tag/v1.0.8
+[1.0.8]: https://github.com/mo3gza39/FluxLimiter/tree/v1.0.8
