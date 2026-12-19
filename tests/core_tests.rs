@@ -113,3 +113,27 @@ fn stats_store_days_and_month() {
     assert_eq!(s2.month("2026-10"), (10_000, 4_000));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn service_guard_protects_windows_and_defender() {
+    use fluxlimiter::guard::{pipe_client_allowed, ProtectedRoots};
+    let roots = ProtectedRoots {
+        windir: r"C:\Windows".into(),
+        program_data: r"C:\ProgramData".into(),
+        program_files: r"C:\Program Files".into(),
+        own_dir: r"C:\Program Files\FluxLimiter\".into(),
+    };
+    assert!(roots.contains(r"C:\Windows\System32\svchost.exe"));
+    assert!(roots.contains(r"c:\programdata\Microsoft\Windows Defender\Platform\4.18\MsMpEng.exe"));
+    assert!(roots.contains(r"C:\Program Files\Windows Defender\MpCmdRun.exe"));
+    assert!(roots.contains("C:/Program Files/FluxLimiter/FluxLimiterService.exe"));
+    assert!(!roots.contains(r"C:\WindowsApps\game.exe"));
+    assert!(!roots.contains(r"C:\Program Files\Mozilla Firefox\firefox.exe"));
+    assert!(!roots.contains(r"C:\ProgramData\Microsoft\Windows Defenderx\evil.exe"));
+
+    assert!(pipe_client_allowed(r"C:\Users\me\Downloads\fluxlimiter.exe"));
+    assert!(pipe_client_allowed(r"C:\Tools\FluxLimiter (1).exe"));
+    assert!(pipe_client_allowed(r"C:\Program Files\FluxLimiter\FluxLimiterService.exe"));
+    assert!(!pipe_client_allowed(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"));
+    assert!(!pipe_client_allowed(""));
+}

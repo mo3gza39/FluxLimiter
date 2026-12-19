@@ -64,6 +64,7 @@ pub struct Snapshot {
     pub app_deltas: Vec<(String, u64, u64)>,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct NetworkMonitor {
     networks: Networks,
     /// Per-adapter (received, transmitted) counters at the

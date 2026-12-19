@@ -18,6 +18,7 @@
 /// backslashes) that netsh's parser can trip on — an `add rule`
 /// for brave.exe was seen failing with exit 1 while deletes of
 /// the same-named rules worked.
+#[cfg(windows)]
 fn path_hash(exe_path: &str) -> String {
     let mut h: u32 = 5381;
     for b in exe_path.to_ascii_lowercase().bytes() {
@@ -26,11 +27,13 @@ fn path_hash(exe_path: &str) -> String {
     format!("{h:08x}")
 }
 
+#[cfg(windows)]
 fn rule_name(exe_path: &str, dir: &str) -> String {
     format!("FluxLimiter Block {dir} {}", path_hash(exe_path))
 }
 
 /// The name scheme used by the first builds (path embedded).
+#[cfg(windows)]
 fn legacy_rule_name(exe_path: &str, dir: &str) -> String {
     format!("FluxLimiter Block {dir} | {exe_path}")
 }
@@ -131,6 +134,7 @@ pub fn set_blocked(exe_path: &str, blocked: bool) -> Result<String, String> {
     }
 }
 
+#[cfg(windows)]
 fn add_params(name: &str, dir: &str, exe_path: &str) -> String {
     format!(
         "advfirewall firewall add rule name=\"{name}\" dir={dir} action=block program=\"{exe_path}\" enable=yes profile=any"
