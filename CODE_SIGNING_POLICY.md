@@ -1,10 +1,10 @@
 # Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+> **Status: planned, not active yet.** Current releases of FluxLimiter are **not code-signed**, so Windows SmartScreen may warn about an unknown publisher. Each release lists the exe's SHA-256 so you can check your download. This page describes how signing will work once it is set up with [SignPath.io](https://about.signpath.io) (certificate by [SignPath Foundation](https://signpath.org)).
 
 ## What is signed
 
-Only the official Windows release file of FluxLimiter, `fluxlimiter.exe`, published on the [Releases](https://github.com/mo3gza39/FluxLimiter/releases) page of this repository. The `build-N` test builds are not signed.
+Only the official Windows release file of FluxLimiter will be signed:, `fluxlimiter.exe`, as published on the [Releases](https://github.com/mo3gza39/FluxLimiter/releases) page of this repository. The `nightly` test builds will not be signed.
 
 Every signed file is built from the source code in this repository by GitHub Actions (`.github/workflows/release.yml`). Nothing is built or signed on a personal computer, and no file from outside this repository is signed.
 
