@@ -6,6 +6,24 @@ All notable changes to FluxLimiter are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-19
+
+Safer service, a tidier apps table, and a quiet animation in the empty corners.
+
+### New
+- **Sort by Today.** Click the Today header to see the apps that used the most data today first; click again for the least, and once more for the usual order. Download, Upload and Conn. also start with the largest first.
+- **Background animation.** The empty space under Options and the gap in the toolbar show faint demo numbers, words and icons on a light grid. They are decoration, not measurements. Turn it off or pick the grid style (Halo, Dots, Faint lines) in Options › Appearance. It stops when Windows animations are off.
+- After FluxLimiter updates itself, a banner offers to **update the background service** too, so both run the same version.
+
+### Improved
+- The apps table's columns are spaced more evenly. Numbers line up on the right, and the limit and status pills sit in the middle of their columns.
+- Updates: if FluxLimiter sits in a folder your account can't write to (such as Program Files), the update window says so and links to the download page instead of failing on restart. A check that fails because you're offline is tried again an hour later, not the next day. A release that's missing its files is reported instead of showing "You're up to date".
+
+### Security
+- Only users signed in at the computer can talk to the background service, and the service checks that it is talking to FluxLimiter.
+- The service refuses to block Microsoft Defender, as it already refused Windows itself.
+
+
 ## [1.2.1] - 2026-12-07
 
 ### Improved
@@ -65,14 +83,15 @@ A fresh new look, built around one main page that shows all your apps.
 ## [1.0.8] - 2026-11-28
 
 ### Fixed
-- A build problem in 1.0.7.
+- Version 1.0.7 was never published because its build failed; 1.0.8 is the same release, built correctly.
 
-## 1.0.0 - 1.0.7
+## 1.0.0 - 1.0.6
 
 - FluxLimiter becomes a single exe with nothing extra to install.
 - Live traffic for every app, daily history, blocking, profiles, a monthly data quota and the speeds next to the clock.
 
-[Unreleased]: https://github.com/mo3gza39/FluxLimiter/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/mo3gza39/FluxLimiter/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/mo3gza39/FluxLimiter/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/mo3gza39/FluxLimiter/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/mo3gza39/FluxLimiter/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/mo3gza39/FluxLimiter/compare/v1.0.8...v1.1.0
