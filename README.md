@@ -110,7 +110,7 @@ Off Windows, `cargo test --lib` runs the core tests (formats, rules, statistics,
 
 ## Contributing
 
-Bug reports and ideas are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first, and report security issues as described in [SECURITY.md](SECURITY.md).
+Bug reports and ideas are welcome: use the [issue forms](https://github.com/mo3gza39/FluxLimiter/issues/new/choose). Please read [CONTRIBUTING.md](CONTRIBUTING.md) first, follow the [Code of Conduct](CODE_OF_CONDUCT.md), and report security issues privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
