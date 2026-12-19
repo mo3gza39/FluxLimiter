@@ -236,7 +236,9 @@ impl FluxApp {
         let sel = self.selected_row_app().filter(|a| !a.exe_path.is_empty());
         let sel_rule = sel.as_ref().map(|a| self.rules.get_or_default(&a.exe_path, &a.name));
         let can = sel.is_some();
-        page_bar(ui, |ui| {
+        let mut gap: Option<(f32, f32)> = None;
+        let mut fw_rect = egui::Rect::NOTHING;
+        let bar = page_bar(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let who = sel.as_ref().map(|a| a.name.clone()).unwrap_or_default();
             let hint = |r: egui::Response, what: &str| {
@@ -265,16 +267,37 @@ impl FluxApp {
             if tool_button(ui, "stats", "yellow", "Statistics", true).clicked() {
                 self.navigate(NavTarget::Page(Page::Statistics), now);
             }
-            if tool_button(ui, "fw", "green", "Firewall", true).clicked() {
+            let fw = tool_button(ui, "fw", "green", "Firewall", true);
+            fw_rect = fw.rect;
+            if fw.clicked() {
                 self.navigate(NavTarget::Page(Page::Firewall), now);
             }
             let net = self.net_info.lock().ok().and_then(|g| g.clone());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 search_box(ui, &mut self.search, "Filter apps\u{2026}", 240.0);
                 ui.add_space(8.0);
-                net_chip(ui, net.as_ref());
+                let chip = net_chip(ui, net.as_ref());
+                gap = Some((fw_rect.max.x + 14.0, chip.min.x - 14.0));
             });
         });
+        // The idle decor in the gap between Firewall and the
+        // network chip: two rows of cells, fading at both ends.
+        if let Some((x0, x1)) = gap {
+            let r = egui::Rect::from_min_max(egui::pos2(x0, bar.min.y + 1.0), egui::pos2(x1, bar.max.y - 1.0));
+            let spec = super::decor::Spec {
+                id: "bar",
+                rect: r,
+                cell: (r.height() / 2.0).floor(),
+                rows: Some(2),
+                skip_top: 0,
+                max: 4,
+                base: 10.0,
+                word_fs: 8.5,
+                fade: super::decor::Fade { top: 0.0, bottom: 0.0, left: 56.0, right: 56.0 },
+            };
+            let now = ui.ctx().input(|i| i.time);
+            self.paint_decor(ui.painter(), &spec, now);
+        }
     }
 
     pub(super) fn applications_page(&mut self, ui: &mut egui::Ui) {
@@ -1248,7 +1271,7 @@ pub(super) fn remote_cell(p: &egui::Painter, pos: egui::Pos2, e: Option<&(std::n
 /// The connected network beside the search box: a Wi-Fi
 /// icon, the network's name and a state dot, at the search
 /// box's height.
-fn net_chip(ui: &mut egui::Ui, net: Option<&(String, bool)>) {
+fn net_chip(ui: &mut egui::Ui, net: Option<&(String, bool)>) -> egui::Rect {
     let (name, up) = match net {
         Some((n, up)) => (n.clone(), *up),
         None => ("Checking network\u{2026}".to_string(), false),
@@ -1265,11 +1288,12 @@ fn net_chip(ui: &mut egui::Ui, net: Option<&(String, bool)>) {
     clipped(p, egui::pos2(r.min.x + 34.0, r.center().y), name.clone(), w - 58.0, font, if up { pal().text } else { pal().muted });
     p.circle_filled(egui::pos2(r.max.x - 13.0, r.center().y), 3.5, if up { ok_text() } else { warn_text() });
     resp.on_hover_text(if up { format!("Connected to {name}") } else if net.is_some() { format!("{name}: not connected") } else { "Reading the network name\u{2026}".to_string() });
+    r
 }
 
 /// The full-width bar at the top of a page (the concept's
 /// .toolbar / .head): bar tone, bottom line, 8x12 padding.
-pub(super) fn page_bar(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn page_bar(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> egui::Rect {
     let r = egui::Frame::none()
         .fill(bar_col())
         .inner_margin(egui::Margin::symmetric(12.0, 8.0))
@@ -1282,6 +1306,7 @@ pub(super) fn page_bar(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         });
     let rect = r.response.rect;
     ui.painter().hline(rect.x_range(), rect.max.y, Stroke::new(1.0_f32, pal().border));
+    rect
 }
 
 /// Page content area under the bar (the concept's .main

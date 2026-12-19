@@ -1167,6 +1167,21 @@ impl FluxApp {
                                 }
                             });
                         });
+                        group(ui, "Background animation", |ui| {
+                            setrow(ui, "Idle animation", "Faint demo numbers, words and icons on a grid in the empty part of the sidebar and the toolbar. Decoration only, not measurements. Stops when Windows animations are off.", |ui| {
+                                if super::about_page::onoff(ui, &mut self.decor_on) {
+                                    self.persist_settings();
+                                }
+                            });
+                            setrow(ui, "Grid", "Halo shows the grid only around each element", |ui| {
+                                let cur = super::decor::GridStyle::ALL.iter().position(|g| *g == self.decor_grid).unwrap_or(0);
+                                let labels: Vec<&str> = super::decor::GridStyle::ALL.iter().map(|g| g.label()).collect();
+                                if let Some(i) = segmented(ui, &labels, cur, true) {
+                                    self.decor_grid = super::decor::GridStyle::ALL[i];
+                                    self.persist_settings();
+                                }
+                            });
+                        });
                     }
                     _ => {
                         self.about_section(ui);

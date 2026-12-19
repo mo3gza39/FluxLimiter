@@ -13,7 +13,7 @@ fn is_elevated() -> bool {
 
 /// A toggle with its "On" / "Off" word on the left (for a
 /// right-to-left row). Returns true when it flipped.
-fn onoff(ui: &mut egui::Ui, on: &mut bool) -> bool {
+pub(super) fn onoff(ui: &mut egui::Ui, on: &mut bool) -> bool {
     let changed = FluxApp::toggle_switch(ui, on).changed();
     ui.label(RichText::new(if *on { "On" } else { "Off" }).color(pal().muted).size(12.5));
     changed

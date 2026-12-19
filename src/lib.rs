@@ -4,6 +4,7 @@ pub mod firewall;
 pub mod pressure;
 pub mod format;
 pub mod guard;
+pub mod idle_decor;
 pub mod monitor;
 pub mod protocol;
 pub mod rdns;

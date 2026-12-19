@@ -39,6 +39,7 @@ mod winsvc;
 mod tray;
 #[cfg(windows)]
 mod about_page;
+mod decor;
 
 /// Decode base85 text (the project's sync channel carries text
 /// only, so binary assets travel as base85).
@@ -896,6 +897,10 @@ struct FluxApp {
     notify_update: bool,
     close_to_tray: bool,
     start_minimized: bool,
+    /// Options > Appearance: the idle background decor.
+    decor_on: bool,
+    decor_grid: decor::GridStyle,
+    decor: decor::Decor,
     /// The per-user Run entry exists (read from the registry).
     autostart: bool,
     /// When this run started (the first automatic update
@@ -1026,6 +1031,9 @@ impl Default for FluxApp {
             notify_update: settings.notify_update,
             close_to_tray: settings.close_to_tray,
             start_minimized: settings.start_minimized,
+            decor_on: settings.decor_on,
+            decor_grid: settings.decor_grid,
+            decor: decor::Decor::default(),
             autostart: tray::autostart_enabled(),
             app_started: Instant::now(),
             tray_action: Arc::new(Mutex::new(None)),
@@ -1291,6 +1299,9 @@ struct Settings {
     notify_update: bool,
     close_to_tray: bool,
     start_minimized: bool,
+    /// Options > Appearance (since 1.3.0).
+    decor_on: bool,
+    decor_grid: decor::GridStyle,
 }
 
 impl Default for Settings {
@@ -1310,6 +1321,8 @@ impl Default for Settings {
             notify_update: true,
             close_to_tray: true,
             start_minimized: true,
+            decor_on: true,
+            decor_grid: decor::GridStyle::Halo,
         }
     }
 }
@@ -1443,6 +1456,8 @@ impl FluxApp {
             notify_update: self.notify_update,
             close_to_tray: self.close_to_tray,
             start_minimized: self.start_minimized,
+            decor_on: self.decor_on,
+            decor_grid: self.decor_grid,
         });
     }
 
@@ -2597,6 +2612,7 @@ impl eframe::App for FluxApp {
 
                 const ROW_H: f32 = 30.0;
                 let mut clicked: Option<NavTarget> = None;
+                let mut decor_zone: Option<egui::Rect> = None;
                 egui::ScrollArea::vertical()
                     .id_salt("sidebar-nav")
                     .auto_shrink([false, false])
@@ -2767,9 +2783,31 @@ impl eframe::App for FluxApp {
                             }
                             painter.galley(pos, galley, fg);
                         }
+                        // The empty space under Options, for the
+                        // idle decor (painted below, outside the
+                        // list so it never takes a click).
+                        let top = ui.cursor().min.y + 14.0;
+                        let clip = ui.clip_rect();
+                        if clip.max.y - top > 64.0 {
+                            decor_zone = Some(egui::Rect::from_min_max(egui::pos2(clip.min.x, top), clip.max));
+                        }
                     });
                 if let Some(t) = clicked {
                     self.navigate(t, now);
+                }
+                if let Some(zone) = decor_zone {
+                    let spec = decor::Spec {
+                        id: "side",
+                        rect: zone,
+                        cell: 36.0,
+                        rows: None,
+                        skip_top: 0,
+                        max: 6,
+                        base: 11.0,
+                        word_fs: 9.0,
+                        fade: decor::Fade { top: 48.0, bottom: 64.0, left: 0.0, right: 0.0 },
+                    };
+                    self.paint_decor(ui.painter(), &spec, now);
                 }
             });
 
