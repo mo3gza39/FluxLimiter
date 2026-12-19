@@ -10,18 +10,30 @@
 use super::*;
 
 /// The table's optional columns: label and width weight (the
-/// Application column takes 2.4 and is always shown). The
+/// Application column takes 2.8 and is always shown). The
 /// gear at the end of the header hides or shows the rest.
+/// Numbers get the widest share; the short pills less.
 const COLS: [(&str, f32); 7] = [
     ("Download", 1.0),
     ("Upload", 1.0),
-    ("Limit In", 1.0),
-    ("Limit Out", 1.0),
+    ("Limit In", 0.8),
+    ("Limit Out", 0.8),
     ("Today", 1.0),
-    ("Conn.", 0.6),
-    ("Status", 0.95),
+    ("Conn.", 0.55),
+    ("Status", 0.85),
 ];
-const APP_W: f32 = 2.4;
+const APP_W: f32 = 2.8;
+/// Space between the last column and the gear column.
+const END_PAD: f32 = 22.0;
+
+/// How a column lines up, in its header and its cells: numbers
+/// to the right (so digits stack), pills in the middle.
+fn col_align(i: usize) -> egui::Align {
+    match i {
+        0 | 1 | 4 | 5 => egui::Align::Max,
+        _ => egui::Align::Center,
+    }
+}
 const GEAR_W: f32 = 36.0;
 /// The app panel's width (right side, under the toolbar).
 const PANEL_W: f32 = 340.0;
@@ -125,10 +137,21 @@ fn letter_tile(p: &egui::Painter, rect: egui::Rect, name: &str) {
 
 /// Text truncated to `max_w`, left-aligned at `pos` (vertical centre).
 fn clipped(p: &egui::Painter, pos: egui::Pos2, text: String, max_w: f32, font: egui::FontId, col: Color32) -> egui::Rect {
+    clipped_at(p, pos, text, max_w, font, col, egui::Align::Min)
+}
+
+/// `clipped`, with `pos.x` as the text's left edge (`Min`),
+/// middle (`Center`) or right edge (`Max`).
+fn clipped_at(p: &egui::Painter, pos: egui::Pos2, text: String, max_w: f32, font: egui::FontId, col: Color32, align: egui::Align) -> egui::Rect {
     let mut job = egui::text::LayoutJob::simple_singleline(text, font, col);
     job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(10.0));
     let g = p.ctx().fonts(|f| f.layout_job(job));
-    let r = egui::Rect::from_min_size(egui::pos2(pos.x, pos.y - g.size().y / 2.0), g.size());
+    let left = match align {
+        egui::Align::Min => pos.x,
+        egui::Align::Center => pos.x - g.size().x / 2.0,
+        egui::Align::Max => pos.x - g.size().x,
+    };
+    let r = egui::Rect::from_min_size(egui::pos2(left, pos.y - g.size().y / 2.0), g.size());
     p.galley(r.min, g, col);
     r
 }
@@ -461,6 +484,10 @@ impl FluxApp {
             Some(SortCol::Connections) => rows.sort_by(|a, b| dir(a.app.connections.cmp(&b.app.connections))),
             Some(SortCol::Down) => rows.sort_by(|a, b| dir(a.app.down_rate.total_cmp(&b.app.down_rate))),
             Some(SortCol::Up) => rows.sort_by(|a, b| dir(a.app.up_rate.total_cmp(&b.app.up_rate))),
+            Some(SortCol::Today) => rows.sort_by(|a, b| {
+                dir(a.today.unwrap_or(0).cmp(&b.today.unwrap_or(0)))
+                    .then_with(|| a.app.name.to_lowercase().cmp(&b.app.name.to_lowercase()))
+            }),
             None => rows.sort_by(|a, b| {
                 (b.app.down_rate + b.app.up_rate)
                     .total_cmp(&(a.app.down_rate + a.app.up_rate))
@@ -497,7 +524,7 @@ impl FluxApp {
                 // One column grid for the header and every row.
                 let geo = |left: f32| -> (f32, Vec<(f32, f32)>) {
                     let x0 = left + 16.0;
-                    let x1 = left + w - 6.0 - GEAR_W;
+                    let x1 = left + w - 6.0 - GEAR_W - END_PAD;
                     let total: f32 = APP_W + vis.iter().map(|&i| COLS[i].1).sum::<f32>();
                     let avail = (x1 - x0 - z.gap * vis.len() as f32).max(10.0);
                     let app_w = avail * APP_W / total;
@@ -514,25 +541,36 @@ impl FluxApp {
                 ui.painter().rect_filled(hdr, egui::Rounding { nw: 8.0, ne: 8.0, sw: 0.0, se: 0.0 }, th_col());
                 ui.painter().hline(hdr.x_range(), hdr.max.y - 0.5, Stroke::new(1.0_f32, pal().border));
                 let (app_w, cols) = geo(hdr.min.x);
-                let mut heads: Vec<(&str, f32, f32, Option<SortCol>)> = vec![("Application", hdr.min.x + 16.0, app_w, Some(SortCol::Name))];
+                let mut heads: Vec<(&str, f32, f32, Option<SortCol>, egui::Align)> =
+                    vec![("Application", hdr.min.x + 16.0, app_w, Some(SortCol::Name), egui::Align::Min)];
                 for (k, &i) in vis.iter().enumerate() {
                     let sort = match i {
                         0 => Some(SortCol::Down),
                         1 => Some(SortCol::Up),
+                        4 => Some(SortCol::Today),
                         5 => Some(SortCol::Connections),
                         _ => None,
                     };
-                    heads.push((COLS[i].0, cols[k].0, cols[k].1, sort));
+                    heads.push((COLS[i].0, cols[k].0, cols[k].1, sort, col_align(i)));
                 }
-                for (hi, (name, x, cw, sort)) in heads.into_iter().enumerate() {
+                for (hi, (name, x, cw, sort, align)) in heads.into_iter().enumerate() {
                     let active = sort.is_some() && sort == self.sort_col;
-                    let r = clipped(
+                    // Room for the arrow after the label: a
+                    // right-aligned label moves left to make it.
+                    let arrow = if active { 14.0 } else { 0.0 };
+                    let ax = match align {
+                        egui::Align::Max => x + cw - arrow,
+                        egui::Align::Center => x + (cw - arrow) / 2.0,
+                        egui::Align::Min => x,
+                    };
+                    let r = clipped_at(
                         ui.painter(),
-                        egui::pos2(x, hdr.center().y),
+                        egui::pos2(ax, hdr.center().y),
                         name.to_string(),
-                        if active { cw - 14.0 } else { cw },
+                        cw - arrow,
                         egui::FontId::proportional(z.th),
                         if active { pal().text } else { text2() },
+                        align,
                     );
                     // Sort arrow, drawn (the UI font has no
                     // triangle glyphs).
@@ -658,10 +696,10 @@ impl FluxApp {
                                 let font = egui::FontId::proportional(z.fs);
                                 match ci {
                                     0 => {
-                                        clipped(&p, egui::pos2(cx, cy), speed(a.down_rate), cw, font, down_col());
+                                        clipped_at(&p, egui::pos2(cx + cw, cy), speed(a.down_rate), cw, font, down_col(), egui::Align::Max);
                                     }
                                     1 => {
-                                        clipped(&p, egui::pos2(cx, cy), speed(a.up_rate), cw, font, up_text());
+                                        clipped_at(&p, egui::pos2(cx + cw, cy), speed(a.up_rate), cw, font, up_text(), egui::Align::Max);
                                     }
                                     2 | 3 => {
                                         let is_down = ci == 2;
@@ -670,12 +708,12 @@ impl FluxApp {
                                         let text = if !has_path { "\u{2014}".to_string() } else if on { limit_label(v) } else { "Off".to_string() };
                                         let pf = egui::FontId::proportional(z.pill);
                                         if !has_path {
-                                            p.text(egui::pos2(cx, cy), egui::Align2::LEFT_CENTER, &text, font, pal().muted);
+                                            p.text(egui::pos2(cx + cw / 2.0, cy), egui::Align2::CENTER_CENTER, &text, font, pal().muted);
                                             continue;
                                         }
                                         let tw = ui.ctx().fonts(|f| f.layout_no_wrap(text.clone(), pf.clone(), Color32::WHITE).size().x);
                                         let pw = (tw + 2.0 * z.pill_x).min(cw);
-                                        let pill = egui::Rect::from_min_size(egui::pos2(cx, cy - 11.0), Vec2::new(pw, 22.0));
+                                        let pill = egui::Rect::from_min_size(egui::pos2(cx + (cw - pw) / 2.0, cy - 11.0), Vec2::new(pw, 22.0));
                                         let presp = ui.interact(pill, ui.id().with(("lim", &key, is_down)), egui::Sense::click());
                                         let (fill, line, fg) = if on {
                                             (warn_bg(), warn_line(), warn_text())
@@ -721,10 +759,10 @@ impl FluxApp {
                                     }
                                     4 => {
                                         let today = row.today.map(format_bytes).unwrap_or_else(|| "\u{2014}".to_string());
-                                        clipped(&p, egui::pos2(cx, cy), today, cw, font, text2());
+                                        clipped_at(&p, egui::pos2(cx + cw, cy), today, cw, font, text2(), egui::Align::Max);
                                     }
                                     5 => {
-                                        clipped(&p, egui::pos2(cx, cy), a.connections.to_string(), cw, font, text2());
+                                        clipped_at(&p, egui::pos2(cx + cw, cy), a.connections.to_string(), cw, font, text2(), egui::Align::Max);
                                     }
                                     _ => {
                                         let (fill, fg) = row.state.colors();
@@ -732,7 +770,7 @@ impl FluxApp {
                                         let label = row.state.label();
                                         let tw = ui.ctx().fonts(|f| f.layout_no_wrap(label.to_string(), pf.clone(), fg).size().x);
                                         let pw = (tw + 2.0 * (z.pill_x - 1.0)).min(cw);
-                                        let pill = egui::Rect::from_min_size(egui::pos2(cx, cy - 10.0), Vec2::new(pw, 20.0));
+                                        let pill = egui::Rect::from_min_size(egui::pos2(cx + (cw - pw) / 2.0, cy - 10.0), Vec2::new(pw, 20.0));
                                         p.rect_filled(pill, 10.0, fill);
                                         clipped(&p, egui::pos2(pill.min.x + ((pw - tw) / 2.0).max(2.0), cy), label.to_string(), pw - 4.0, pf, fg);
                                         if row.state == RowState::Saved {
@@ -756,15 +794,19 @@ impl FluxApp {
                     });
             });
         if let Some(sc) = new_sort {
+            // Names start A to Z; numbers start with the largest
+            // (most used today, fastest now). The second click
+            // flips, the third goes back to the default order.
+            let first_asc = sc == SortCol::Name;
             if self.sort_col == Some(sc) {
-                if self.sort_asc {
-                    self.sort_asc = false;
+                if self.sort_asc == first_asc {
+                    self.sort_asc = !first_asc;
                 } else {
                     self.sort_col = None;
                 }
             } else {
                 self.sort_col = Some(sc);
-                self.sort_asc = true;
+                self.sort_asc = first_asc;
             }
         }
         if let Some(name) = flip_col {

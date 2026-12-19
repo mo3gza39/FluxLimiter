@@ -94,6 +94,7 @@ enum SortCol {
     Connections,
     Down,
     Up,
+    Today,
 }
 
 /// One clickable apps-table header cell. Returns true when
