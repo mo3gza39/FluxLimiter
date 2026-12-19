@@ -36,42 +36,41 @@ jobs:
 
       - name: Install Rust (stable, MSVC)
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Clippy
+        run: cargo clippy --release --locked --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --release 2>&1 | Tee-Object -FilePath cargo-test.log
+        run: cargo test --release --locked
 
       - name: Build release
-        run: cargo build --release 2>&1 | Tee-Object -FilePath cargo-build.log
+        run: cargo build --release --locked
 
       # Delivery goes to a GitHub Release, NOT to Actions artifacts:
       # release assets do not count against the Actions storage quota,
       # so a stuck storage meter can never block a build again.
-      # Each run publishes tag build-<run number> as a PRE-release, so
-      # test builds never take "Latest" from a versioned release
-      # (release.yml); re-running the same run replaces the exe in the
-      # same release (--clobber).
-      - name: Publish exe to Releases
+      # Every push to main replaces the exe in ONE rolling pre-release,
+      # "nightly", so test builds never pile up on the Releases page
+      # or take "Latest" from a versioned release (release.yml).
+      # Pull requests only build and test. A failed build's log stays
+      # in the run's own output.
+      - name: Publish exe to the nightly pre-release
+        if: github.event_name != 'pull_request'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "build-${{ github.run_number }}"
+          $tag = "nightly"
+          $notes = "Latest test build of main (run ${{ github.run_number }}, commit ${{ github.sha }}). For everyday use, take the latest versioned release instead."
           gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --prerelease --latest=false --title "FluxLimiter build ${{ github.run_number }}" --notes "Test build of commit ${{ github.sha }} on ${{ github.ref_name }}. For everyday use, take the latest versioned release instead."
+            gh release create $tag --prerelease --latest=false --target "${{ github.sha }}" --title "FluxLimiter nightly (test build)" --notes $notes
+          } else {
+            gh release edit $tag --prerelease --latest=false --notes $notes
           }
+          # Move the tag to this commit so the release matches its exe.
+          gh api -X PATCH "repos/${{ github.repository }}/git/refs/tags/$tag" -f sha="${{ github.sha }}" -F force=true | Out-Null
           gh release upload $tag target/release/fluxlimiter.exe --clobber
           if ($LASTEXITCODE -ne 0) { exit 1 }
-
-      - name: Publish logs to Releases on failure
-        if: failure()
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $tag = "build-${{ github.run_number }}"
-          gh release view $tag 2>$null | Out-Null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --prerelease --latest=false --title "FluxLimiter build ${{ github.run_number }} (failed)" --notes "Build failed - logs attached."
-          }
-          gh release upload $tag cargo-test.log cargo-build.log --clobber

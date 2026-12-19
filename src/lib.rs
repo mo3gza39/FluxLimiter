@@ -3,6 +3,8 @@ pub mod connections;
 pub mod firewall;
 pub mod pressure;
 pub mod format;
+pub mod guard;
+pub mod idle_decor;
 pub mod monitor;
 pub mod protocol;
 pub mod rdns;
@@ -23,3 +25,13 @@ pub mod etw_spike;
 
 #[cfg(windows)]
 pub mod win_tables;
+
+// The app only runs on Windows, but its core logic (formats,
+// rules, stats, protocol, guards) is plain Rust. Off Windows,
+// `cargo test --lib` runs the same core tests without building
+// the Windows-only window and service.
+#[cfg(all(test, not(windows)))]
+extern crate self as fluxlimiter;
+#[cfg(all(test, not(windows)))]
+#[path = "../tests/core_tests.rs"]
+mod core_tests;

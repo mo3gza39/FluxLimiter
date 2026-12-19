@@ -36,10 +36,15 @@ jobs:
       # windivert-sys needs the WinDivert import library at
       # build time (WINDIVERT_PATH); the same package
       # provides the DLL/SYS/LICENSE shipped in the bundle.
+      # The SHA-256 is pinned: a changed or tampered download
+      # stops the build. (The same files are embedded in the
+      # app as assets/windivert_*.b85 and match this zip.)
       - name: Download WinDivert 2.2.2
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://reqrypt.org/download/WinDivert-2.2.2-A.zip" -OutFile wd.zip
+          Invoke-WebRequest -Uri "https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip" -OutFile wd.zip
+          $hash = (Get-FileHash wd.zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15") { Write-Error "WinDivert zip checksum mismatch: $hash"; exit 1 }
           Expand-Archive wd.zip -DestinationPath windivert-pkg
           $x64 = (Get-ChildItem -Recurse -Directory windivert-pkg | Where-Object Name -eq 'x64').FullName
           "WINDIVERT_PATH=$x64" | Out-File -FilePath $env:GITHUB_ENV -Append
@@ -50,7 +55,7 @@ jobs:
           cargo clippy -p flux-service --no-deps --target x86_64-pc-windows-msvc -- -D warnings
 
       - name: Build release
-        run: cargo build --release -p fluxlimiter -p flux-service -p engine-probe --target x86_64-pc-windows-msvc
+        run: cargo build --release --locked -p fluxlimiter -p flux-service -p engine-probe --target x86_64-pc-windows-msvc
 
       - name: Stage artifact
         shell: pwsh
@@ -67,13 +72,23 @@ jobs:
 
       # Delivery is a GitHub Release, NOT an Actions
       # artifact: this account's artifact storage quota
-      # is exhausted (the same reason the main app's
-      # workflow publishes Releases since build-96).
+      # is exhausted. One rolling pre-release, replaced on
+      # every run, instead of a new release per build.
       - name: Publish to Releases
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           Compress-Archive -Path dist/* -DestinationPath fluxlimiter-engine.zip
-          $tag = "engine-probe-build-${{ github.run_number }}"
-          gh release create $tag fluxlimiter-engine.zip --prerelease --latest=false --title "FluxLimiter engine build ${{ github.run_number }}" --notes "GUI + service + engine-probe with the WinDivert engine integrated, plus the WinDivert 2.2 runtime files and license. Unzip into one folder, run fluxlimiter-service.exe as Administrator, then fluxlimiter.exe - see README_ENGINE.md inside."
+          $tag = "engine-nightly"
+          $notes = "Latest engine test build (run ${{ github.run_number }}, commit ${{ github.sha }}): GUI + service + engine-probe with the WinDivert engine, plus the WinDivert 2.2 runtime files and license. Unzip into one folder, run fluxlimiter-service.exe as Administrator, then fluxlimiter.exe - see README_ENGINE.md inside. For everyday use, take the latest versioned release."
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --prerelease --latest=false --target "${{ github.sha }}" --title "FluxLimiter engine (test build)" --notes $notes
+          } else {
+            gh release edit $tag --prerelease --latest=false --notes $notes
+          }
+          # Move the tag to this commit so the release matches its files.
+          gh api -X PATCH "repos/${{ github.repository }}/git/refs/tags/$tag" -f sha="${{ github.sha }}" -F force=true | Out-Null
+          gh release upload $tag fluxlimiter-engine.zip --clobber
+          if ($LASTEXITCODE -ne 0) { exit 1 }

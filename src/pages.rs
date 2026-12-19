@@ -647,7 +647,7 @@ impl FluxApp {
     // -----------------------------------------------------------
     pub(super) fn rules_page(&mut self, ui: &mut egui::Ui) {
         let mut rules = self.rules.all();
-        rules.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        rules.sort_by_key(|a| a.name.to_lowercase());
         let profile = self.rules.active_profile().label();
         let mut new_for: Option<AppTraffic> = None;
         let candidates: Vec<AppTraffic> = self
@@ -946,7 +946,7 @@ impl FluxApp {
             ui.label(RichText::new("Apps blocked through Windows Firewall rules.").color(pal().muted));
         });
         let mut blocked: Vec<Rule> = self.rules.all().into_iter().filter(|r| r.blocked).collect();
-        blocked.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        blocked.sort_by_key(|a| a.name.to_lowercase());
         let states = self.fw_states.lock().map(|m| m.clone()).unwrap_or_default();
         let count = |s: FwState| blocked.iter().filter(|r| states.get(&r.exe_path) == Some(&s)).count();
         let (applied, pending, failed) = (count(FwState::Applied), count(FwState::Pending), count(FwState::Failed));
@@ -1164,6 +1164,21 @@ impl FluxApp {
                                 if let Some(i) = segmented(ui, &["Light", "Dark"], if self.light_mode { 0 } else { 1 }, true) {
                                     self.light_mode = i == 0;
                                     self.theme_dirty = true;
+                                }
+                            });
+                        });
+                        group(ui, "Background animation", |ui| {
+                            setrow(ui, "Idle animation", "Faint demo numbers, words and icons on a grid in the empty part of the sidebar and the toolbar. Decoration only, not measurements. Stops when Windows animations are off.", |ui| {
+                                if super::about_page::onoff(ui, &mut self.decor_on) {
+                                    self.persist_settings();
+                                }
+                            });
+                            setrow(ui, "Grid", "Halo shows the grid only around each element", |ui| {
+                                let cur = super::decor::GridStyle::ALL.iter().position(|g| *g == self.decor_grid).unwrap_or(0);
+                                let labels: Vec<&str> = super::decor::GridStyle::ALL.iter().map(|g| g.label()).collect();
+                                if let Some(i) = segmented(ui, &labels, cur, true) {
+                                    self.decor_grid = super::decor::GridStyle::ALL[i];
+                                    self.persist_settings();
                                 }
                             });
                         });
@@ -1411,7 +1426,7 @@ impl FluxApp {
     pub(super) fn statusbar(&mut self, ctx: &egui::Context) {
         // The network name comes from a short-lived background
         // query, refreshed at most every 20 s.
-        if self.net_info_at.map_or(true, |t| t.elapsed() > std::time::Duration::from_secs(20)) {
+        if self.net_info_at.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(20)) {
             self.net_info_at = Some(Instant::now());
             spawn_net_info_refresh(&self.net_info);
         }
@@ -1508,15 +1523,37 @@ impl FluxApp {
             .unwrap_or(0);
         // Automatic checks (Options > General): about a minute
         // after start, then once a day.
+        // A staged update that couldn't be installed at start-up.
+        if let Some(e) = updater::take_startup_error() {
+            *self.upd.lock().unwrap() = updater::Phase::Failed(e);
+            self.upd_popup = true;
+            self.upd_manual = true;
+        }
+        // A failed check (offline, GitHub down) is retried after
+        // an hour; only a check that got an answer counts for
+        // the day.
         if self.auto_update
             && self.app_started.elapsed() >= Duration::from_secs(60)
             && now.saturating_sub(self.last_update_check) >= 24 * 3600
+            && self.upd_try.is_none_or(|t| t.elapsed() >= Duration::from_secs(3600))
         {
-            self.last_update_check = now;
-            self.persist_settings();
+            self.upd_try = Some(Instant::now());
+            self.upd_auto_pending = true;
             self.upd_manual = false;
             let ctx = self.ctx_handle.clone();
             updater::check(&self.upd, move || ctx.request_repaint());
+        }
+        if self.upd_auto_pending {
+            let phase = self.upd.lock().unwrap().clone();
+            match phase {
+                updater::Phase::Checking => {}
+                updater::Phase::Failed(_) => self.upd_auto_pending = false,
+                _ => {
+                    self.upd_auto_pending = false;
+                    self.last_update_check = now;
+                    self.persist_settings();
+                }
+            }
         }
         if !self.upd_popup && !self.upd_manual {
             if let updater::Phase::Available(r) = &*self.upd.lock().unwrap() {
@@ -1542,7 +1579,7 @@ impl FluxApp {
         if let Some(rows) = self.net_import.lock().ok().and_then(|mut j| j.take()) {
             self.net_usage.merge_windows(rows);
         }
-        let due = self.net_import_at.map_or(true, |t| t.elapsed() >= Duration::from_secs(3600));
+        let due = self.net_import_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(3600));
         if !due {
             return;
         }
@@ -1626,6 +1663,9 @@ impl FluxApp {
                             if cbutton(ui, "Try again", true, false).clicked() {
                                 act = Some("retry");
                             }
+                            if cbutton(ui, "Open GitHub", false, false).clicked() {
+                                act = Some("page");
+                            }
                             if cbutton(ui, "Close", false, false).clicked() {
                                 open = false;
                             }
@@ -1702,7 +1742,18 @@ impl FluxApp {
             move || c.request_repaint()
         };
         match (act, &phase) {
-            (Some("download"), updater::Phase::Available(r)) => updater::download(&self.upd, r.clone(), repaint),
+            (Some("download"), updater::Phase::Available(r)) => {
+                if updater::can_replace_exe() {
+                    updater::download(&self.upd, r.clone(), repaint)
+                } else {
+                    *self.upd.lock().unwrap() = updater::Phase::Failed(
+                        "FluxLimiter can't replace itself here: your account can't write to its folder (for example Program Files). Download the new version from GitHub, or move fluxlimiter.exe to a folder of yours.".to_string(),
+                    );
+                }
+            }
+            (Some("page"), _) => {
+                ctx.open_url(egui::OpenUrl::new_tab(updater::RELEASES_PAGE));
+            }
             (Some("retry"), _) => updater::check(&self.upd, repaint),
             (Some("skip"), updater::Phase::Available(r)) => {
                 self.skip_version = r.version.clone();

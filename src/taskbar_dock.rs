@@ -772,7 +772,7 @@ unsafe fn position(hwnd: HWND, force: bool) {
         use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE};
         let _ = SetWindowPos(
             hwnd,
-            HWND(-1 as isize as *mut std::ffi::c_void),
+            HWND(-1_isize as *mut std::ffi::c_void),
             x,
             y,
             width,
@@ -893,7 +893,7 @@ unsafe fn adjust(hwnd: HWND, shared: &DockShared) {
         };
         let _ = SetWindowPos(
             hwnd,
-            HWND(-1 as isize as *mut std::ffi::c_void),
+            HWND(-1_isize as *mut std::ffi::c_void),
             0,
             0,
             0,
@@ -987,7 +987,7 @@ unsafe fn paint(hwnd: HWND) {
     let pressure = shared.pressure.load(Ordering::Relaxed);
     let text_x: i32 = if pressure > 0 { 14 } else { 6 };
     if pressure > 0 {
-        let pulse = (windows::Win32::System::SystemInformation::GetTickCount64() / 500) % 2 == 0;
+        let pulse = (windows::Win32::System::SystemInformation::GetTickCount64() / 500).is_multiple_of(2);
         let dot_col = if pressure >= 2 && pulse {
             COLORREF(0x0071_71F8) // red-amber, BGR
         } else {
@@ -1112,7 +1112,7 @@ unsafe fn render_layered(hwnd: HWND) {
     // Pressure dot, drawn AFTER the alpha conversion above (that
     // pass derives alpha from the glyph luminance and would erase it).
     if pressure > 0 {
-        let pulse = (windows::Win32::System::SystemInformation::GetTickCount64() / 500) % 2 == 0;
+        let pulse = (windows::Win32::System::SystemInformation::GetTickCount64() / 500).is_multiple_of(2);
         let (dr, dg, db): (u32, u32, u32) = if pressure >= 2 && pulse {
             (248, 113, 113)
         } else {

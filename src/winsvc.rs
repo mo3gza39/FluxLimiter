@@ -402,7 +402,7 @@ impl Host {
             })),
             "EtwTotals" => {
                 let totals = self.etw.totals();
-                let mut paths = self.paths.lock().unwrap();
+                let mut paths = self.paths.lock().unwrap_or_else(|e| e.into_inner());
                 paths.retain(|pid, _| totals.contains_key(pid));
                 let rows: Vec<Value> = totals
                     .iter()
@@ -429,21 +429,17 @@ impl Host {
                 if exe.is_empty() {
                     return err("no executable given".to_string());
                 }
-                // Never block Windows itself or FluxLimiter.
-                let lower = exe.to_ascii_lowercase();
-                let windir = std::env::var("SystemRoot")
-                    .unwrap_or_else(|_| "C:\\Windows".into())
-                    .to_ascii_lowercase();
-                let own = install_dir().to_string_lossy().to_ascii_lowercase();
-                if blocked && (lower.starts_with(&format!("{windir}\\")) || lower.starts_with(&format!("{own}\\"))) {
-                    return err("refused: Windows and FluxLimiter itself cannot be blocked".to_string());
+                // Never block Windows, Microsoft Defender or FluxLimiter.
+                let roots = fluxlimiter::guard::ProtectedRoots::from_env(&install_dir().to_string_lossy());
+                if blocked && roots.contains(exe) {
+                    return err("refused: Windows, Microsoft Defender and FluxLimiter cannot be blocked".to_string());
                 }
                 match fluxlimiter::firewall::set_blocked(exe, blocked) {
                     Ok(path) => ok(json!({ "exe": path })),
                     Err(e) => err(e),
                 }
             }
-            _ => self.engine.lock().unwrap().handle(req),
+            _ => self.engine.lock().unwrap_or_else(|e| e.into_inner()).handle(req),
         }
     }
 }
@@ -463,9 +459,10 @@ fn serve(host: Arc<Host>) {
     };
 
     // No network access; full control for SYSTEM and
-    // administrators; read/write for local users (the window
-    // runs unprivileged).
-    let sddl = wide("D:P(D;;FA;;;NU)(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGW;;;BU)");
+    // administrators; read/write only for users signed in at
+    // the machine (IU: the window runs unprivileged). Services,
+    // batch jobs and remote logons get nothing.
+    let sddl = wide("D:P(D;;FA;;;NU)(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGW;;;IU)");
     let mut sd = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
     let sd_ok = unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()), SDDL_REVISION_1, &mut sd, None)
@@ -507,6 +504,13 @@ fn serve(host: Arc<Host>) {
                 continue;
             }
         }
+        if !client_is_fluxlimiter(pipe) {
+            unsafe {
+                let _ = windows::Win32::System::Pipes::DisconnectNamedPipe(pipe);
+                let _ = CloseHandle(pipe);
+            }
+            continue;
+        }
         let host = host.clone();
         let raw = pipe.0 as isize;
         std::thread::spawn(move || {
@@ -518,6 +522,16 @@ fn serve(host: Arc<Host>) {
             }
         });
     }
+}
+
+/// Accept only FluxLimiter itself on the other end of the
+/// pipe (see `guard::pipe_client_allowed`).
+fn client_is_fluxlimiter(pipe: windows::Win32::Foundation::HANDLE) -> bool {
+    let mut pid = 0u32;
+    if unsafe { windows::Win32::System::Pipes::GetNamedPipeClientProcessId(pipe, &mut pid) }.is_err() {
+        return false;
+    }
+    fluxlimiter::guard::pipe_client_allowed(&fluxlimiter::win_tables::pid_path(pid))
 }
 
 fn serve_client(host: &Host, pipe: windows::Win32::Foundation::HANDLE) {

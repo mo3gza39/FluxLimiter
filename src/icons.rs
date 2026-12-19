@@ -72,7 +72,7 @@ pub fn paint(p: &egui::Painter, name: &str, rect: egui::Rect, color: Color32, wi
         let mut pts: Vec<Pos2> = Vec::with_capacity(poly.len());
         for q in poly {
             let v = o + egui::vec2(q.x * k, q.y * k);
-            if pts.last().map_or(true, |l: &Pos2| l.distance(v) > 0.15) {
+            if pts.last().is_none_or(|l: &Pos2| l.distance(v) > 0.15) {
                 pts.push(v);
             }
         }
@@ -217,7 +217,7 @@ fn parse(d: &str) -> Vec<Poly> {
                 last_ctrl = None;
             }
             'C' | 'S' => {
-                let smooth = cmd.to_ascii_uppercase() == 'S';
+                let smooth = cmd.eq_ignore_ascii_case(&'S');
                 let c1 = if smooth {
                     match last_ctrl {
                         Some(lc) => pos + (pos - lc),

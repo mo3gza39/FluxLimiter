@@ -37,7 +37,7 @@ pub fn relaunch_elevated() -> bool {
             )
         };
         // ShellExecute returns a pseudo-handle > 32 on success.
-        return result.0 as isize > 32;
+        result.0 as isize > 32
     }
     #[cfg(not(windows))]
     {
@@ -73,7 +73,7 @@ pub fn open_file_location(exe_path: &str) -> bool {
             )
         };
         // ShellExecute returns a pseudo-handle > 32 on success.
-        return result.0 as isize > 32;
+        result.0 as isize > 32
     }
     #[cfg(not(windows))]
     {
@@ -102,7 +102,7 @@ pub fn file_properties(exe_path: &str) -> bool {
             nShow: 1, // SW_SHOWNORMAL
             ..Default::default()
         };
-        return unsafe { ShellExecuteExW(&mut info as *mut SHELLEXECUTEINFOW) }.is_ok();
+        unsafe { ShellExecuteExW(&mut info as *mut SHELLEXECUTEINFOW) }.is_ok()
     }
     #[cfg(not(windows))]
     {
@@ -134,7 +134,7 @@ pub fn open_folder(dir: &std::path::Path) -> bool {
                 windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
             )
         };
-        return result.0 as isize > 32;
+        result.0 as isize > 32
     }
     #[cfg(not(windows))]
     {

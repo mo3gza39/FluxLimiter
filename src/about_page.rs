@@ -13,7 +13,7 @@ fn is_elevated() -> bool {
 
 /// A toggle with its "On" / "Off" word on the left (for a
 /// right-to-left row). Returns true when it flipped.
-fn onoff(ui: &mut egui::Ui, on: &mut bool) -> bool {
+pub(super) fn onoff(ui: &mut egui::Ui, on: &mut bool) -> bool {
     let changed = FluxApp::toggle_switch(ui, on).changed();
     ui.label(RichText::new(if *on { "On" } else { "Off" }).color(pal().muted).size(12.5));
     changed
@@ -166,7 +166,7 @@ impl FluxApp {
                 Err(e) => (e, true),
             });
         }
-        if self.svc_checked.map_or(true, |t| t.elapsed() >= Duration::from_secs(3)) {
+        if self.svc_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) {
             self.svc_checked = Some(Instant::now());
             self.svc_state = winsvc::query();
             if self.svc_state != winsvc::SvcState::Running {
@@ -179,7 +179,7 @@ impl FluxApp {
         }
     }
 
-    fn run_svc_job(&mut self, arg: &'static str) {
+    pub(super) fn run_svc_job(&mut self, arg: &'static str) {
         self.svc_busy = true;
         self.svc_note = None;
         let slot = self.svc_job.clone();

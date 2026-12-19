@@ -4,7 +4,7 @@
 
 # FluxLimiter
 
-**Network monitor and per-app speed limiter for Windows, in one small exe.**
+**Network monitor and per-app speed limiter for Windows. One portable exe, no installer.**
 
 [![Build](https://github.com/mo3gza39/FluxLimiter/actions/workflows/rust-build.yml/badge.svg)](https://github.com/mo3gza39/FluxLimiter/actions/workflows/rust-build.yml)
 [![Latest release](https://img.shields.io/github/v/release/mo3gza39/FluxLimiter?label=release&color=4c9dff)](https://github.com/mo3gza39/FluxLimiter/releases/latest)
@@ -15,6 +15,7 @@
 
 [Download](https://github.com/mo3gza39/FluxLimiter/releases/latest) ·
 [Features](#what-you-can-do) ·
+[What it installs](#what-it-installs) ·
 [Build](#build-from-source) ·
 [Changelog](CHANGELOG.md)
 
@@ -27,7 +28,7 @@
 
 Ever wondered which app is eating your internet? FluxLimiter shows you, live, and lets you do something about it. Slow down a download that is hogging the line, block an app that should not be online at all, and see how much data you used today and this month.
 
-It is one small exe: no installer, nothing extra to set up.
+It is one portable exe: no installer. To limit apps without running as administrator, you install a small background service once from inside the app (see [What it installs](#what-it-installs)).
 
 ## What you can do
 
@@ -49,7 +50,9 @@ It is one small exe: no installer, nothing extra to set up.
 
 The status bar at the bottom always tells you whether your limits are active. FluxLimiter can start with Windows and wait in the tray (Options › General).
 
-> Versioned releases (`v1.2.0`, …) are the stable downloads. The `build-N` pre-releases are test builds.
+> Versioned releases (`v1.3.0`, …) are the stable downloads. The `nightly` pre-release is the latest test build.
+
+> **Windows SmartScreen** may warn that the app is from an unknown publisher, because releases are not code-signed yet. Each release lists the exe's SHA-256 so you can check your download (`certutil -hashfile fluxlimiter.exe SHA256`).
 
 **Requirements:** Windows 10 or 11 (64-bit). Installing the service needs administrator approval once. Without the service, run FluxLimiter as administrator to measure and limit apps.
 
@@ -61,23 +64,53 @@ Your rules, profiles and usage history stay on your PC. FluxLimiter does not sen
 - Speed limits are new and still being tested on more PCs. If something looks off, please [open an issue](https://github.com/mo3gza39/FluxLimiter/issues).
 - A browser shows up as one app, so you will see the sites it connects to, not its individual tabs.
 
+## What it installs
+
+FluxLimiter itself is just `fluxlimiter.exe`, wherever you put it. Depending on what you turn on, it adds:
+
+| What | Where | When |
+|---|---|---|
+| Your rules, profiles, usage history and settings | `%APPDATA%\FluxLimiter` | Always |
+| WinDivert driver files (used to enforce limits) | `%APPDATA%\FluxLimiter\windivert` | When limits are enforced. Windows loads the driver only while limits are active. |
+| The FluxLimiter service (runs as SYSTEM) | `%ProgramFiles%\FluxLimiter` and a Windows service named `FluxLimiter` | Only if you press **Install service** |
+| Windows Firewall rules named `FluxLimiter Block in/out …` | Windows Firewall | One pair per app you block |
+| A start-up entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | Only if you turn on **Start with Windows** |
+
+## Uninstall
+
+1. Press **Allow** on any blocked app (or open the Firewall page) so its firewall rules are removed.
+2. In **Options › General**, turn off **Start with Windows** and press **Remove** next to the service.
+3. Exit FluxLimiter from the tray and delete `fluxlimiter.exe`.
+4. To remove your data too, delete `%APPDATA%\FluxLimiter`.
+
+Left-over block rules can also be removed from an administrator PowerShell:
+
+```powershell
+Get-NetFirewallRule -DisplayName "FluxLimiter Block*" | Remove-NetFirewallRule
+```
+
 ## Build from source
 
-You need Windows and the stable Rust toolchain (MSVC).
+You need Windows and the stable Rust toolchain (MSVC), 1.87 or newer.
 
 ```bat
 cargo build --release
 ```
 
-The app ends up in `target\release\fluxlimiter.exe`.
+The app ends up in `target\release\fluxlimiter.exe`. It already contains the WinDivert files it needs.
+
+The repository is a Cargo workspace. A bare `cargo build` builds only the app; the standalone engine tools need the WinDivert 2.2 SDK:
+
+```bat
+set WINDIVERT_PATH=C:\path\to\WinDivert-2.2.2-A\x64
+cargo build --release -p flux-service -p engine-probe
+```
+
+Off Windows, `cargo test --lib` runs the core tests (formats, rules, statistics, protocol, the service's checks).
 
 ## Contributing
 
 Bug reports and ideas are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first, and report security issues as described in [SECURITY.md](SECURITY.md).
-
-## Code signing
-
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). See the [code signing policy](CODE_SIGNING_POLICY.md).
 
 ## License
 

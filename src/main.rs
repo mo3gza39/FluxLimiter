@@ -39,6 +39,7 @@ mod winsvc;
 mod tray;
 #[cfg(windows)]
 mod about_page;
+mod decor;
 
 /// Decode base85 text (the project's sync channel carries text
 /// only, so binary assets travel as base85).
@@ -94,11 +95,8 @@ enum SortCol {
     Connections,
     Down,
     Up,
+    Today,
 }
-
-/// One clickable apps-table header cell. Returns true when
-/// clicked; the arrow marks the active sort column and its
-/// direction.
 
 /// The sidebar's main pages.
 #[derive(Clone, Copy, PartialEq)]
@@ -565,7 +563,7 @@ fn days_in_month(y: u32, m: u32) -> u32 {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
         2 => {
-            if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) {
+            if y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400)) {
                 29
             } else {
                 28
@@ -872,6 +870,14 @@ struct FluxApp {
     /// daily check doesn't reopen it), and a repaint handle
     /// for the background workers.
     upd_seen: bool,
+    /// When the last automatic check started (this run only):
+    /// a failed check is retried after an hour, not a day.
+    upd_try: Option<Instant>,
+    /// An automatic check is running; record the day only once
+    /// it succeeds.
+    upd_auto_pending: bool,
+    /// The "update the service" banner was put off this run.
+    svc_banner_hidden: bool,
     ctx_handle: egui::Context,
     /// Usage per network, Windows' own per-network record
     /// being read in the background, when it was last read
@@ -887,6 +893,10 @@ struct FluxApp {
     notify_update: bool,
     close_to_tray: bool,
     start_minimized: bool,
+    /// Options > Appearance: the idle background decor.
+    decor_on: bool,
+    decor_grid: decor::GridStyle,
+    decor: decor::Decor,
     /// The per-user Run entry exists (read from the registry).
     autostart: bool,
     /// When this run started (the first automatic update
@@ -957,6 +967,9 @@ impl Default for FluxApp {
             last_update_check: settings.last_update_check,
             upd_manual: false,
             upd_seen: false,
+            upd_try: None,
+            upd_auto_pending: false,
+            svc_banner_hidden: false,
             net_usage: net_usage::NetUsage::load_default(),
             net_import: Arc::new(Mutex::new(None)),
             net_import_at: None,
@@ -1014,6 +1027,9 @@ impl Default for FluxApp {
             notify_update: settings.notify_update,
             close_to_tray: settings.close_to_tray,
             start_minimized: settings.start_minimized,
+            decor_on: settings.decor_on,
+            decor_grid: settings.decor_grid,
+            decor: decor::Decor::default(),
             autostart: tray::autostart_enabled(),
             app_started: Instant::now(),
             tray_action: Arc::new(Mutex::new(None)),
@@ -1279,6 +1295,9 @@ struct Settings {
     notify_update: bool,
     close_to_tray: bool,
     start_minimized: bool,
+    /// Options > Appearance (since 1.3.0).
+    decor_on: bool,
+    decor_grid: decor::GridStyle,
 }
 
 impl Default for Settings {
@@ -1298,6 +1317,8 @@ impl Default for Settings {
             notify_update: true,
             close_to_tray: true,
             start_minimized: true,
+            decor_on: true,
+            decor_grid: decor::GridStyle::Halo,
         }
     }
 }
@@ -1431,6 +1452,8 @@ impl FluxApp {
             notify_update: self.notify_update,
             close_to_tray: self.close_to_tray,
             start_minimized: self.start_minimized,
+            decor_on: self.decor_on,
+            decor_grid: self.decor_grid,
         });
     }
 
@@ -2379,10 +2402,8 @@ impl eframe::App for FluxApp {
                     )
                 })
                 .collect();
-            if desired != self.engine_sent {
-                if self.engine_tx.send(desired.clone()).is_ok() {
-                    self.engine_sent = desired;
-                }
+            if desired != self.engine_sent && self.engine_tx.send(desired.clone()).is_ok() {
+                self.engine_sent = desired;
             }
         }
         // Keep the native title bar in the app's theme
@@ -2585,6 +2606,7 @@ impl eframe::App for FluxApp {
 
                 const ROW_H: f32 = 30.0;
                 let mut clicked: Option<NavTarget> = None;
+                let mut decor_zone: Option<egui::Rect> = None;
                 egui::ScrollArea::vertical()
                     .id_salt("sidebar-nav")
                     .auto_shrink([false, false])
@@ -2755,9 +2777,31 @@ impl eframe::App for FluxApp {
                             }
                             painter.galley(pos, galley, fg);
                         }
+                        // The empty space under Options, for the
+                        // idle decor (painted below, outside the
+                        // list so it never takes a click).
+                        let top = ui.cursor().min.y + 14.0;
+                        let clip = ui.clip_rect();
+                        if clip.max.y - top > 64.0 {
+                            decor_zone = Some(egui::Rect::from_min_max(egui::pos2(clip.min.x, top), clip.max));
+                        }
                     });
                 if let Some(t) = clicked {
                     self.navigate(t, now);
+                }
+                if let Some(zone) = decor_zone {
+                    let spec = decor::Spec {
+                        id: "side",
+                        rect: zone,
+                        cell: 36.0,
+                        rows: None,
+                        skip_top: 0,
+                        max: 6,
+                        base: 11.0,
+                        word_fs: 9.0,
+                        fade: decor::Fade { top: 48.0, bottom: 64.0, left: 0.0, right: 0.0 },
+                    };
+                    self.paint_decor(ui.painter(), &spec, now);
                 }
             });
 

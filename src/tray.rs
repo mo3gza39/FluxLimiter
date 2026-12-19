@@ -286,15 +286,15 @@ fn make_icon() -> HICON {
                 a += pa;
             }
             let o = (y * 32 + x) * 4;
-            if a > 0 {
-                bgra[o] = (b / a) as u8;
-                bgra[o + 1] = (g / a) as u8;
-                bgra[o + 2] = (r / a) as u8;
+            if let (Some(b), Some(g), Some(r)) = (b.checked_div(a), g.checked_div(a), r.checked_div(a)) {
+                bgra[o] = b as u8;
+                bgra[o + 1] = g as u8;
+                bgra[o + 2] = r as u8;
             }
             bgra[o + 3] = (a / 4) as u8;
         }
     }
-    let mask = vec![0u8; 32 * 32 / 8];
+    let mask = [0u8; 32 * 32 / 8];
     unsafe {
         CreateIcon(None, 32, 32, 1, 32, mask.as_ptr(), bgra.as_ptr())
             .unwrap_or_else(|_| LoadIconW(None, IDI_APPLICATION).unwrap_or_default())
