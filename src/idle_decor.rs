@@ -167,7 +167,7 @@ impl Zone {
 
     /// At least two cells from where this element last showed.
     fn far(&self, i: usize, x: f32, y: f32) -> bool {
-        self.elems[i].prev.map_or(true, |(px, py)| (px - x).abs().max((py - y).abs()) >= 2.0 * self.cell)
+        self.elems[i].prev.is_none_or(|(px, py)| (px - x).abs().max((py - y).abs()) >= 2.0 * self.cell)
     }
 
     /// A free cell; numbers, arrows and icons sit dead centre

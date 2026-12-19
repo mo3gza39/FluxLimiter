@@ -166,7 +166,7 @@ impl FluxApp {
                 Err(e) => (e, true),
             });
         }
-        if self.svc_checked.map_or(true, |t| t.elapsed() >= Duration::from_secs(3)) {
+        if self.svc_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) {
             self.svc_checked = Some(Instant::now());
             self.svc_state = winsvc::query();
             if self.svc_state != winsvc::SvcState::Running {

@@ -142,7 +142,7 @@ impl Decor {
     /// Whether elements may move: off when Windows animations
     /// are turned off (re-read every 10 s).
     pub(super) fn motion_allowed(&mut self) -> bool {
-        if self.motion_checked.map_or(true, |t| t.elapsed() >= Duration::from_secs(10)) {
+        if self.motion_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
             self.motion_checked = Some(Instant::now());
             self.motion_on = system_animations_on();
         }

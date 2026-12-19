@@ -267,7 +267,7 @@ impl RulesStore {
         } else {
             self.sets.get(&id).map(|m| m.values().cloned().collect()).unwrap_or_default()
         };
-        v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        v.sort_by_key(|a| a.name.to_lowercase());
         v
     }
 

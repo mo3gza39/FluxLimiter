@@ -10,6 +10,7 @@ resolver = "2"
 name = "fluxlimiter"
 version = "1.2.1"
 edition = "2021"
+rust-version = "1.87"
 description = "Network monitor and per-app speed limiter for Windows"
 authors = ["mo3gza39"]
 license = "MIT"
@@ -66,6 +67,17 @@ windows = { version = "0.58", features = [
     "Foundation_Collections",
     "Networking_Connectivity",
 ] }
+
+# Style lints this codebase does not follow; CI runs clippy with
+# -D warnings, so everything else must stay clean.
+[lints.clippy]
+unnecessary_sort_by = "allow"
+doc_lazy_continuation = "allow"
+len_without_is_empty = "allow"
+field_reassign_with_default = "allow"
+while_let_loop = "allow"
+type_complexity = "allow"
+too_many_arguments = "allow"
 
 [build-dependencies]
 winresource = "0.1"

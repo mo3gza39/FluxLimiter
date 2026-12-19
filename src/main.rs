@@ -98,10 +98,6 @@ enum SortCol {
     Today,
 }
 
-/// One clickable apps-table header cell. Returns true when
-/// clicked; the arrow marks the active sort column and its
-/// direction.
-
 /// The sidebar's main pages.
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -567,7 +563,7 @@ fn days_in_month(y: u32, m: u32) -> u32 {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
         2 => {
-            if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) {
+            if y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400)) {
                 29
             } else {
                 28
@@ -2406,10 +2402,8 @@ impl eframe::App for FluxApp {
                     )
                 })
                 .collect();
-            if desired != self.engine_sent {
-                if self.engine_tx.send(desired.clone()).is_ok() {
-                    self.engine_sent = desired;
-                }
+            if desired != self.engine_sent && self.engine_tx.send(desired.clone()).is_ok() {
+                self.engine_sent = desired;
             }
         }
         // Keep the native title bar in the app's theme

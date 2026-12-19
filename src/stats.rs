@@ -260,9 +260,9 @@ impl StatsStore {
         self.apps_between(&format!("{}-01", &today[..7]), &today)
     }
 
-    /// (Today's stored per-app usage also seeds the monitor
-    /// at startup — see `NetworkMonitor::set_seed`, which
-    /// takes `today_apps` directly.)
+    // (Today's stored per-app usage also seeds the monitor
+    // at startup — see `NetworkMonitor::set_seed`, which
+    // takes `today_apps` directly.)
 
     pub fn day(&self, date: &str) -> (u64, u64) {
         self.file

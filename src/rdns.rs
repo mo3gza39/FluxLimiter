@@ -105,7 +105,7 @@ fn dns_cache_map() -> &'static Mutex<DnsCacheMap> {
 fn cached_lookup_name(ip: IpAddr) -> Option<String> {
     let m = dns_cache_map();
     let mut g = m.lock().ok()?;
-    let stale = g.at.map_or(true, |t| t.elapsed() > std::time::Duration::from_secs(5));
+    let stale = g.at.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(5));
     if stale && !g.busy {
         g.busy = true;
         std::thread::spawn(|| {

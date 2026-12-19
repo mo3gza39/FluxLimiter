@@ -498,6 +498,7 @@ impl NetworkMonitor {
 /// against a 3.3 GB card on 2026-11-27). A PID's first sample
 /// counts from zero (the engine's whole total for it is today's
 /// traffic in this session).
+#[cfg_attr(not(windows), allow(dead_code))]
 fn apply_pid_deltas(
     pid_prev: &mut HashMap<u32, (u64, u64)>,
     path_totals: &mut HashMap<String, (u64, u64)>,
@@ -536,6 +537,17 @@ fn interface_deltas(
         Some(&(pr, ps)) => (dr + r.saturating_sub(pr), ds + s.saturating_sub(ps)),
         None => (dr, ds),
     })
+}
+
+/// Processes with active network connections.
+#[cfg(windows)]
+fn active_apps() -> Vec<AppTraffic> {
+    crate::win_tables::active_apps()
+}
+
+#[cfg(not(windows))]
+fn active_apps() -> Vec<AppTraffic> {
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -602,15 +614,4 @@ mod tests {
         let now = m(&[("a", 15, 4), ("b", 30, 2)]);
         assert_eq!(interface_deltas(&prev, &now), (15, 3));
     }
-}
-
-/// Processes with active network connections.
-#[cfg(windows)]
-fn active_apps() -> Vec<AppTraffic> {
-    crate::win_tables::active_apps()
-}
-
-#[cfg(not(windows))]
-fn active_apps() -> Vec<AppTraffic> {
-    Vec::new()
 }

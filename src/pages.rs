@@ -647,7 +647,7 @@ impl FluxApp {
     // -----------------------------------------------------------
     pub(super) fn rules_page(&mut self, ui: &mut egui::Ui) {
         let mut rules = self.rules.all();
-        rules.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        rules.sort_by_key(|a| a.name.to_lowercase());
         let profile = self.rules.active_profile().label();
         let mut new_for: Option<AppTraffic> = None;
         let candidates: Vec<AppTraffic> = self
@@ -946,7 +946,7 @@ impl FluxApp {
             ui.label(RichText::new("Apps blocked through Windows Firewall rules.").color(pal().muted));
         });
         let mut blocked: Vec<Rule> = self.rules.all().into_iter().filter(|r| r.blocked).collect();
-        blocked.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        blocked.sort_by_key(|a| a.name.to_lowercase());
         let states = self.fw_states.lock().map(|m| m.clone()).unwrap_or_default();
         let count = |s: FwState| blocked.iter().filter(|r| states.get(&r.exe_path) == Some(&s)).count();
         let (applied, pending, failed) = (count(FwState::Applied), count(FwState::Pending), count(FwState::Failed));
@@ -1426,7 +1426,7 @@ impl FluxApp {
     pub(super) fn statusbar(&mut self, ctx: &egui::Context) {
         // The network name comes from a short-lived background
         // query, refreshed at most every 20 s.
-        if self.net_info_at.map_or(true, |t| t.elapsed() > std::time::Duration::from_secs(20)) {
+        if self.net_info_at.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(20)) {
             self.net_info_at = Some(Instant::now());
             spawn_net_info_refresh(&self.net_info);
         }
@@ -1535,7 +1535,7 @@ impl FluxApp {
         if self.auto_update
             && self.app_started.elapsed() >= Duration::from_secs(60)
             && now.saturating_sub(self.last_update_check) >= 24 * 3600
-            && self.upd_try.map_or(true, |t| t.elapsed() >= Duration::from_secs(3600))
+            && self.upd_try.is_none_or(|t| t.elapsed() >= Duration::from_secs(3600))
         {
             self.upd_try = Some(Instant::now());
             self.upd_auto_pending = true;
@@ -1579,7 +1579,7 @@ impl FluxApp {
         if let Some(rows) = self.net_import.lock().ok().and_then(|mut j| j.take()) {
             self.net_usage.merge_windows(rows);
         }
-        let due = self.net_import_at.map_or(true, |t| t.elapsed() >= Duration::from_secs(3600));
+        let due = self.net_import_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(3600));
         if !due {
             return;
         }
