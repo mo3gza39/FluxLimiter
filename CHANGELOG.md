@@ -27,6 +27,7 @@ All notable changes to FluxLimiter are listed here. The format follows
 - The dark title bar is never applied to another window that is also titled FluxLimiter.
 - Offline, the toolbar says "No network" instead of "Checking network…" forever.
 - Stopping the background service, or restarting as administrator, no longer leaves a network tracing session running in Windows.
+- A damaged `network_usage.json` is kept as `network_usage.json.corrupt` instead of being overwritten.
 
 ## [1.3.0] - 2026-12-19
 

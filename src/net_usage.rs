@@ -47,10 +47,7 @@ pub type WinRow = (String, String, u64, u64);
 impl NetUsage {
     pub fn load_default() -> Self {
         let path = fluxlimiter::rules::user_data_dir().join("network_usage.json");
-        let file = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let file = fluxlimiter::json_store::load_or_quarantine(&path);
         NetUsage { path, file, dirty: false, flushed: Instant::now() }
     }
 
