@@ -1,7 +1,7 @@
 //! Core tests - the Rust counterparts of the previous project's
 //! CoreTests / IpcTests semantics.
 
-use fluxlimiter::format::{format_bytes, format_speed, limit_label, parse_limit_kbps};
+use fluxlimiter::format::{format_bytes, format_speed, limit_label, parse_limit, parse_limit_kbps, LimitText, LIMIT_PRESETS_KBPS};
 use fluxlimiter::protocol::{decode_request, encode_frame, encode_request, FrameDecoder, Request};
 use fluxlimiter::rate_limiter::SharedRateLimiter;
 use fluxlimiter::rules::{Rule, RulesStore};
@@ -26,6 +26,32 @@ fn formatting_and_units() {
     assert_eq!(limit_label(Some(512)), "512 KB/s");
     assert_eq!(limit_label(Some(2048)), "2 MB/s");
     assert_eq!(limit_label(None), "Unlimited");
+}
+
+#[test]
+fn a_typed_limit_is_read_or_refused_never_guessed() {
+    use LimitText::{Invalid, Kbps, Unlimited};
+    for (text, want) in [
+        ("", Unlimited),
+        (" unlimited ", Unlimited),
+        ("750", Kbps(750)),
+        ("1.5 MB/s", Kbps(1536)),
+        ("1.5MB", Kbps(1536)),
+        // 2 Mbps is 250,000 bytes a second, not 2 MB/s.
+        ("2 Mbps", Kbps(244)),
+        ("abc", Invalid),
+        ("0", Invalid),
+        ("-5", Invalid),
+        ("1,5 MB", Invalid),
+        ("1.2.3", Invalid),
+        ("5 apples", Invalid),
+        ("99999999999 GB/s", Invalid),
+    ] {
+        assert_eq!(parse_limit(text), want, "{text:?}");
+    }
+    for preset in LIMIT_PRESETS_KBPS {
+        assert_eq!(limit_label(parse_limit_kbps(preset)), preset);
+    }
 }
 
 #[test]

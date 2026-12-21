@@ -15,7 +15,7 @@
 
 use eframe::egui;
 use egui::{Color32, RichText, Stroke, Vec2};
-use fluxlimiter::format::{format_bytes, format_speed, limit_label, parse_limit_kbps, LIMIT_PRESETS_KBPS};
+use fluxlimiter::format::{format_bytes, format_speed, limit_label, parse_limit, parse_limit_kbps, LimitText, LIMIT_PRESETS_KBPS};
 use fluxlimiter::monitor::{AppTraffic, NetworkMonitor, Snapshot};
 use fluxlimiter::connections::{endpoint, ConnRow};
 use fluxlimiter::rules::{ProfileId, Rule, RulesStore};
@@ -1963,6 +1963,13 @@ impl FluxApp {
                                 *text = "Unlimited".to_string();
                             }
                         });
+                        if parse_limit(text) == LimitText::Invalid {
+                            ui.label(
+                                RichText::new("Not a valid limit. Enter a number above 0, or Unlimited.")
+                                    .color(danger_text())
+                                    .size(11.5),
+                            );
+                        }
                         ui.add_space(4.0);
                     }
 
@@ -1997,30 +2004,34 @@ impl FluxApp {
                     // Footer: the concept's Cancel / primary pair.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if pages::cbutton(ui, "Apply", true, false).clicked() {
-                            apply = true;
-                        }
+                        let valid = [&q.down_text, &q.up_text].into_iter().all(|t| parse_limit(t) != LimitText::Invalid);
+                        ui.add_enabled_ui(valid, |ui| {
+                            if pages::cbutton(ui, "Apply", true, false).clicked() {
+                                apply = true;
+                            }
+                        });
                         if pages::cbutton(ui, "Cancel", false, false).clicked() {
                             cancel = true;
                         }
                     });
                 });
             if apply {
+                let (down, up) = (parse_limit_kbps(&q.down_text), parse_limit_kbps(&q.up_text));
                 if let Some(t) = q.target.filter(|t| *t != self.rules.active_profile()) {
                     // "Add to profile" save: lands in that
                     // profile's set only. Its block is NOT
                     // queued — activating the profile applies
                     // it (activation reconciles the firewall).
                     let mut rule = self.rules.get_in_profile(t, &q.exe_path, &q.name);
-                    rule.limit_down_kbps = parse_limit_kbps(&q.down_text);
-                    rule.limit_up_kbps = parse_limit_kbps(&q.up_text);
+                    rule.limit_down_kbps = down;
+                    rule.limit_up_kbps = up;
                     rule.blocked = q.blocked;
                     self.rules.set_in_profile(t, rule);
                 } else {
                     let mut rule = self.rules.get_or_default(&q.exe_path, &q.name);
                     let prev_blocked = rule.blocked;
-                    rule.limit_down_kbps = parse_limit_kbps(&q.down_text);
-                    rule.limit_up_kbps = parse_limit_kbps(&q.up_text);
+                    rule.limit_down_kbps = down;
+                    rule.limit_up_kbps = up;
                     rule.blocked = q.blocked;
                     self.rules.set(rule);
                     if q.blocked != prev_blocked {

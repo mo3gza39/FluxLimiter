@@ -55,48 +55,63 @@ pub fn format_speed(bytes_per_sec: f64, bits: bool) -> String {
     }
 }
 
-/// Parse a limit preset label. Limits are entered in KB/s (binary),
-/// matching the previous project: `None` means unlimited.
+/// What a typed limit means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitText {
+    Unlimited,
+    Kbps(u32),
+    /// Not a limit. The caller must say so and keep the old
+    /// value: reading it as "unlimited" removed the app's limit
+    /// after a typo.
+    Invalid,
+}
+
+/// Read a typed limit. Limits are entered in KB/s (binary),
+/// matching the previous project.
 ///
-/// Bit rates are recognised BEFORE the byte units on
-/// purpose: "2 Mbps" contains "mb", and checking "mb"
-/// first read it as 2 MB/s (2048 KB/s) — sixteen times the
-/// limit the user typed. Mbps/Kbps are decimal, as ISPs
-/// quote them, and convert through bytes (8 bits = 1
-/// byte). A value that rounds to 0 is rejected, like the
-/// service does: a zero limit is not a limit, and storing
-/// one would read as a total block that does not exist.
-pub fn parse_limit_kbps(text: &str) -> Option<u32> {
-    let t = text.trim();
-    if t.eq_ignore_ascii_case("unlimited") || t == "—" || t == "-" || t.is_empty() {
-        return None;
+/// Bit rates are separate units on purpose: "2 Mbps" is an
+/// eighth of 2 MB/s, not the same thing. Mbps/Kbps are decimal, as ISPs quote them, and convert
+/// through bytes (8 bits = 1 byte). A value that rounds to 0 is
+/// invalid, like in the service: a zero limit is not a limit,
+/// and storing one would read as a total block that does not
+/// exist.
+pub fn parse_limit(text: &str) -> LimitText {
+    let t = text.trim().to_ascii_lowercase();
+    if matches!(t.as_str(), "" | "unlimited" | "\u{2014}" | "-") {
+        return LimitText::Unlimited;
     }
-    let num: String = t.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
-    let v: f64 = num.parse().ok()?;
-    let lower = t.to_ascii_lowercase();
-    let kbps = if lower.contains("bps") || lower.contains("bit") {
-        let bits = if lower.contains('g') {
-            v * 1_000_000_000.0
-        } else if lower.contains('m') {
-            v * 1_000_000.0
-        } else if lower.contains('k') {
-            v * 1_000.0
-        } else {
-            v
-        };
-        bits / 8.0 / 1024.0
-    } else if lower.contains("mb") {
-        v * 1024.0
-    } else if lower.contains("gb") {
-        v * 1024.0 * 1024.0
-    } else {
-        v // KB/s by default
+    let split = t.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(t.len());
+    let (num, unit) = t.split_at(split);
+    let Ok(v) = num.parse::<f64>() else {
+        return LimitText::Invalid;
+    };
+    // The whole rest has to be a known unit: "1,5 MB" must not
+    // pass as 1 KB/s.
+    let kbps = match unit.trim() {
+        "" | "k" | "kb" | "kb/s" | "kbs" => v,
+        "m" | "mb" | "mb/s" | "mbs" => v * 1024.0,
+        "g" | "gb" | "gb/s" | "gbs" => v * 1024.0 * 1024.0,
+        "bps" | "bit" | "bit/s" => v / 8.0 / 1024.0,
+        "kbps" | "kbit" | "kbit/s" => v * 1e3 / 8.0 / 1024.0,
+        "mbps" | "mbit" | "mbit/s" => v * 1e6 / 8.0 / 1024.0,
+        "gbps" | "gbit" | "gbit/s" => v * 1e9 / 8.0 / 1024.0,
+        _ => return LimitText::Invalid,
     };
     let rounded = kbps.round();
-    if !rounded.is_finite() || !(1.0..=u32::MAX as f64).contains(&rounded) {
-        None
+    if (1.0..=u32::MAX as f64).contains(&rounded) {
+        LimitText::Kbps(rounded as u32)
     } else {
-        Some(rounded as u32)
+        LimitText::Invalid
+    }
+}
+
+/// The limit in a preset label ("512 KB/s", "Unlimited").
+/// Only for text the app wrote itself: typed text goes through
+/// [`parse_limit`], which can say that it is not a limit.
+pub fn parse_limit_kbps(text: &str) -> Option<u32> {
+    match parse_limit(text) {
+        LimitText::Kbps(v) => Some(v),
+        LimitText::Unlimited | LimitText::Invalid => None,
     }
 }
 

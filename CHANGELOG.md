@@ -15,6 +15,7 @@ All notable changes to FluxLimiter are listed here. The format follows
 - The details next to the taskbar speeds show up every time you point at them, and sooner. Before, moving between the letters could restart the wait. If the taskbar is at the top of the screen, they open below it.
 - The apps table's columns are the same width, and each title sits exactly above its values. A column that needs more room gets it, and the others share the rest equally.
 - Clicking Block and Allow quickly always ends with your last choice.
+- A limit FluxLimiter can't read (such as `abc` or `1,5 MB`) is no longer taken as Unlimited, which removed the limit. The Set limit window tells you, and Apply waits for a valid value.
 
 ## [1.3.0] - 2026-12-19
 
