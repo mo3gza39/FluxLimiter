@@ -74,6 +74,8 @@ pub struct NetworkMonitor {
     /// history into one poll, and one that disappears simply
     /// stops contributing.
     prev_if: HashMap<String, (u64, u64)>,
+    /// The connected hardware adapters, re-read with the list.
+    hardware: HashSet<String>,
     last_list_refresh: Instant,
     /// Today's per-app totals as loaded from the persistent
     /// store at startup (keyed like `path_totals`, the
@@ -199,6 +201,7 @@ impl NetworkMonitor {
         Self {
             networks,
             prev_if,
+            hardware: hardware_adapters(),
             last_list_refresh: Instant::now(),
             seed: HashMap::new(),
             last_time: Instant::now(),
@@ -224,13 +227,14 @@ impl NetworkMonitor {
     pub fn poll(&mut self) -> Snapshot {
         if self.last_list_refresh.elapsed() >= LIST_REFRESH_EVERY {
             self.networks.refresh_list();
+            self.hardware = hardware_adapters();
             self.last_list_refresh = Instant::now();
         } else {
             self.networks.refresh();
         }
         let now_if = interface_counters(&self.networks);
         let dt = self.last_time.elapsed().as_secs_f64().max(0.001);
-        let (d_recv, d_sent) = interface_deltas(&self.prev_if, &now_if);
+        let (d_recv, d_sent) = interface_deltas(&self.prev_if, &now_if, &self.hardware);
         self.prev_if = now_if;
         self.last_time = Instant::now();
 
@@ -529,14 +533,30 @@ fn interface_counters(networks: &Networks) -> HashMap<String, (u64, u64)> {
 /// Sum of per-adapter counter growth between two polls. An
 /// adapter absent from `prev` (just appeared) contributes 0 this
 /// poll; a counter that went down (adapter reset) saturates to 0.
+///
+/// Only `hardware` adapters count when any of them is there: what
+/// goes through a VPN or a Hyper-V switch also goes through the
+/// card under it, and adding both showed it twice.
 fn interface_deltas(
     prev: &HashMap<String, (u64, u64)>,
     now: &HashMap<String, (u64, u64)>,
+    hardware: &HashSet<String>,
 ) -> (u64, u64) {
-    now.iter().fold((0, 0), |(dr, ds), (name, &(r, s))| match prev.get(name) {
+    let any_hardware = now.keys().any(|name| hardware.contains(name));
+    now.iter().filter(|(name, _)| !any_hardware || hardware.contains(*name)).fold((0, 0), |(dr, ds), (name, &(r, s))| match prev.get(name) {
         Some(&(pr, ps)) => (dr + r.saturating_sub(pr), ds + s.saturating_sub(ps)),
         None => (dr, ds),
     })
+}
+
+#[cfg(windows)]
+fn hardware_adapters() -> HashSet<String> {
+    crate::win_tables::hardware_adapters()
+}
+
+#[cfg(not(windows))]
+fn hardware_adapters() -> HashSet<String> {
+    HashSet::new()
 }
 
 /// Processes with active network connections.
@@ -562,14 +582,25 @@ mod tests {
     fn new_adapter_does_not_dump_its_history() {
         let prev = m(&[("eth0", 100, 10)]);
         let now = m(&[("eth0", 150, 12), ("vpn", 9_000_000, 5_000_000)]);
-        assert_eq!(interface_deltas(&prev, &now), (50, 2));
+        assert_eq!(interface_deltas(&prev, &now, &HashSet::new()), (50, 2));
+    }
+
+    #[test]
+    fn vpn_bytes_are_counted_once_on_the_card_below() {
+        let prev = m(&[("Wi-Fi", 1000, 100), ("VPN", 0, 0)]);
+        let now = m(&[("Wi-Fi", 1550, 160), ("VPN", 500, 50)]);
+        let hardware = HashSet::from(["Wi-Fi".to_string()]);
+        assert_eq!(interface_deltas(&prev, &now, &hardware), (550, 60));
+        // Only a virtual adapter is connected: count it.
+        let hardware = HashSet::from(["Ethernet".to_string()]);
+        assert_eq!(interface_deltas(&m(&[("PPP", 0, 0)]), &m(&[("PPP", 7, 3)]), &hardware), (7, 3));
     }
 
     #[test]
     fn counter_reset_saturates_and_removed_adapter_ignored() {
         let prev = m(&[("eth0", 100, 10), ("vpn", 500, 500)]);
         let now = m(&[("eth0", 40, 30)]);
-        assert_eq!(interface_deltas(&prev, &now), (0, 20));
+        assert_eq!(interface_deltas(&prev, &now, &HashSet::new()), (0, 20));
     }
 
     #[test]
@@ -612,6 +643,6 @@ mod tests {
     fn all_adapters_are_summed() {
         let prev = m(&[("a", 10, 1), ("b", 20, 2)]);
         let now = m(&[("a", 15, 4), ("b", 30, 2)]);
-        assert_eq!(interface_deltas(&prev, &now), (15, 3));
+        assert_eq!(interface_deltas(&prev, &now, &HashSet::new()), (15, 3));
     }
 }

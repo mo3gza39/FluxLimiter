@@ -19,6 +19,7 @@ All notable changes to FluxLimiter are listed here. The format follows
 - Installing the background service while FluxLimiter runs as administrator hands your limits to it right away, without a restart.
 - Low upload limits slow uploads down instead of stalling them.
 - Apps in folders such as `C:\WindowsApps` are no longer listed as part of Windows.
+- Traffic through a VPN or a Hyper-V switch is counted once in the totals, not twice.
 
 ## [1.3.0] - 2026-12-19
 

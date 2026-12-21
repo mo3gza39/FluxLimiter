@@ -374,3 +374,30 @@ pub fn connections() -> Vec<crate::connections::ConnRow> {
     }
     out
 }
+
+/// Names of the connected adapters that are real hardware (the
+/// same friendly names sysinfo uses). Empty when none is, or when
+/// Windows cannot be asked.
+pub fn hardware_adapters() -> std::collections::HashSet<String> {
+    use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
+    use windows::Win32::NetworkManagement::Ndis::MediaConnectStateDisconnected;
+    const HARDWARE_INTERFACE: u8 = 1;
+    let mut out = std::collections::HashSet::new();
+    let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    unsafe {
+        if GetIfTable2(&mut table).is_err() || table.is_null() {
+            return out;
+        }
+        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+        for r in rows {
+            if r.InterfaceAndOperStatusFlags._bitfield & HARDWARE_INTERFACE != 0
+                && r.MediaConnectState != MediaConnectStateDisconnected
+            {
+                let len = r.Alias.iter().position(|&c| c == 0).unwrap_or(r.Alias.len());
+                out.insert(String::from_utf16_lossy(&r.Alias[..len]));
+            }
+        }
+        FreeMibTable(table as *const _);
+    }
+    out
+}
