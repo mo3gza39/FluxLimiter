@@ -137,7 +137,7 @@ fn find_main(pid: Option<u32>) -> Option<HWND> {
     s.found
 }
 
-fn own_main() -> Option<HWND> {
+pub fn own_main() -> Option<HWND> {
     find_main(Some(std::process::id()))
 }
 

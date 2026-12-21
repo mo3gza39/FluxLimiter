@@ -1192,8 +1192,6 @@ fn profile_icon(id: ProfileId) -> (&'static str, &'static str) {
 /// can retry on later frames.
 #[cfg(windows)]
 fn set_titlebar_theme(dark: bool) -> bool {
-    use windows::core::PCWSTR;
-    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
     #[link(name = "dwmapi")]
     extern "system" {
         fn DwmSetWindowAttribute(
@@ -1203,10 +1201,11 @@ fn set_titlebar_theme(dark: bool) -> bool {
             sz: u32,
         ) -> i32;
     }
-    let title: Vec<u16> = "FluxLimiter\0".encode_utf16().collect();
-    let hwnd = match unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) } {
-        Ok(h) if !h.0.is_null() => h,
-        _ => return false,
+    // This process's own window, not the first one with our
+    // title: an Explorer window on a "FluxLimiter" folder has the
+    // same title and was tinted instead.
+    let Some(hwnd) = tray::own_main() else {
+        return false;
     };
     let h = hwnd.0 as isize;
     let on: i32 = if dark { 1 } else { 0 };

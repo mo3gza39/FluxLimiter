@@ -24,6 +24,7 @@ All notable changes to FluxLimiter are listed here. The format follows
 - Traffic of programs that run for a moment (such as `curl` or an updater) shows under their own name instead of System.
 - FluxLimiter no longer asks Windows about programs that have ended, once a second each.
 - An update check or download that stops responding ends with an error after 30 seconds instead of hanging.
+- The dark title bar is never applied to another window that is also titled FluxLimiter.
 
 ## [1.3.0] - 2026-12-19
 
