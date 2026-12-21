@@ -70,7 +70,7 @@ pub fn set_blocked(exe_path: &str, blocked: bool) -> Result<String, String> {
         // half-blocked) after the toggle says otherwise.
         for dir in ["out", "in"] {
             let legacy = legacy_rule_name(exe_path, dir);
-            if inspect_rule(&legacy, exe_path).0 {
+            if inspect_rule(&legacy, exe_path)?.0 {
                 let _ = run_netsh(
                     &format!("advfirewall firewall delete rule name=\"{legacy}\""),
                     true,
@@ -79,11 +79,12 @@ pub fn set_blocked(exe_path: &str, blocked: bool) -> Result<String, String> {
         }
         for dir in ["out", "in"] {
             let name = rule_name(exe_path, dir);
-            let (exists, program_ok) = inspect_rule(&name, exe_path);
+            let (exists, blocks) = inspect_rule(&name, exe_path)?;
             if blocked {
-                if exists && !program_ok {
-                    // Stale rule for a different program under our
-                    // name: replace it.
+                if exists && !blocks {
+                    // A rule under our name that does not block
+                    // this program (another path, turned off or
+                    // set to allow): replace it.
                     run_netsh(&format!("advfirewall firewall delete rule name=\"{name}\""), true)?;
                     run_netsh(&add_params(&name, dir, exe_path), false)?;
                 } else if !exists {
@@ -105,8 +106,8 @@ pub fn set_blocked(exe_path: &str, blocked: bool) -> Result<String, String> {
             verify_err = None;
             for dir in ["out", "in"] {
                 let name = rule_name(exe_path, dir);
-                let (exists, program_ok) = inspect_rule(&name, exe_path);
-                if blocked && !(exists && program_ok) {
+                let (exists, blocks) = inspect_rule(&name, exe_path)?;
+                if blocked && !(exists && blocks) {
                     verify_err = Some(format!(
                         "the {dir} rule could not be verified in Windows Firewall"
                     ));
@@ -142,40 +143,43 @@ fn add_params(name: &str, dir: &str, exe_path: &str) -> String {
 }
 
 /// Read a rule back (no elevation needed). Returns whether it
-/// exists and whether its program path matches `exe_path`.
+/// exists and whether it really blocks `exe_path`. An error
+/// means the firewall could not be read, which is not the same
+/// as "no such rule".
+///
+/// This asks the firewall's COM API, not `netsh show rule`:
+/// netsh prints the program only with `verbose` (so no block
+/// could ever be verified), and prints it in the console code
+/// page, which loses letters such as Arabic ones in a path.
 #[cfg(windows)]
-fn inspect_rule(name: &str, exe_path: &str) -> (bool, bool) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let output = std::process::Command::new("netsh")
-        .args(["advfirewall", "firewall", "show", "rule", &format!("name={name}")])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    match output {
-        Ok(out) if out.status.success() => {
-            let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
-            // Compare the `Program:` line's value exactly —
-            // a whole-output substring match can be
-            // satisfied by the path appearing anywhere else
-            // in the dump and report a block that is not
-            // really in place.
-            let want = exe_path.to_lowercase();
-            // netsh prints field names in the Windows display
-            // language ("Programm:", "Programme:", ...), so accept
-            // the value after the first colon of any line; the
-            // rule was looked up by its own name, and only its
-            // Program line can equal the executable path.
-            let program_ok = text.lines().any(|line| {
-                let line = line.trim();
-                line.strip_prefix("program:")
-                    .or_else(|| line.split_once(':').map(|(_, value)| value))
-                    .map(|value| value.trim() == want)
-                    .unwrap_or(false)
-            });
-            (true, program_ok)
-        }
-        _ => (false, false),
+fn inspect_rule(name: &str, exe_path: &str) -> Result<(bool, bool), String> {
+    use windows::core::BSTR;
+    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows::Win32::NetworkManagement::WindowsFirewall::{INetFwPolicy2, NetFwPolicy2, NET_FW_ACTION_BLOCK};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    };
+    let read = || unsafe {
+        let policy: INetFwPolicy2 = CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)?;
+        let rule = match policy.Rules()?.Item(&BSTR::from(name)) {
+            Ok(r) => r,
+            Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => return Ok((false, false)),
+            Err(e) => return Err(e),
+        };
+        let blocks = rule.ApplicationName()?.to_string().to_lowercase() == exe_path.to_lowercase()
+            && rule.Enabled()?.as_bool()
+            && rule.Action()? == NET_FW_ACTION_BLOCK;
+        Ok((true, blocks))
+    };
+    // A failed init means this thread already uses COM in
+    // another mode, which works too; only a successful one is
+    // ours to undo.
+    let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let out: windows::core::Result<(bool, bool)> = read();
+    if init.is_ok() {
+        unsafe { CoUninitialize() };
     }
+    out.map_err(|e| format!("Windows Firewall could not be read ({})", e.message()))
 }
 
 /// Run one netsh command elevated, hidden, and wait for its exit
@@ -309,6 +313,32 @@ fn run_direct(command: &str, out_file: &std::path::Path, ignore_exit: bool) -> R
             _ => {
                 let _ = child.kill();
                 return Err("netsh did not finish in time".to_string());
+            }
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// Adds and removes real firewall rules (for a program that
+    /// does not exist), so it runs only on the CI machine, which
+    /// is elevated and thrown away afterwards.
+    #[test]
+    fn a_block_is_applied_verified_and_removed() {
+        if std::env::var_os("GITHUB_ACTIONS").is_none() {
+            return;
+        }
+        for exe in ["C:\\Program Files\\FluxLimiter test\\app.exe", "C:\\\u{062a}\u{062c}\u{0631}\u{0628}\u{0629}\\app.exe"] {
+            set_blocked(exe, true).unwrap();
+            for dir in ["out", "in"] {
+                assert_eq!(inspect_rule(&rule_name(exe, dir), exe), Ok((true, true)));
+                assert_eq!(inspect_rule(&rule_name(exe, dir), "C:\\other.exe"), Ok((true, false)));
+            }
+            set_blocked(exe, false).unwrap();
+            for dir in ["out", "in"] {
+                assert_eq!(inspect_rule(&rule_name(exe, dir), exe), Ok((false, false)));
             }
         }
     }
