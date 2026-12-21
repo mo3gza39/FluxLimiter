@@ -54,6 +54,11 @@ fn agent() -> Result<ureq::Agent, String> {
     Ok(ureq::AgentBuilder::new()
         .tls_connector(Arc::new(tls))
         .timeout_connect(std::time::Duration::from_secs(15))
+        // Per read, not for the whole download: a slow connection
+        // may take its time, one that went silent may not. Without
+        // it a dropped connection left "Downloading" up for good.
+        .timeout_read(std::time::Duration::from_secs(30))
+        .timeout_write(std::time::Duration::from_secs(30))
         .user_agent(AGENT)
         .build())
 }
