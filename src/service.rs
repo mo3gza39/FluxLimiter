@@ -183,7 +183,7 @@ impl Service {
         }
         if rule.blocked {
             let lower = rule.exe_path.to_ascii_lowercase();
-            if lower.starts_with(r"c:\windows")
+            if crate::guard::is_inside(&lower, r"c:\windows")
                 || lower.ends_with("fluxlimiter.exe")
                 || lower.ends_with("fluxlimiter-service.exe")
             {

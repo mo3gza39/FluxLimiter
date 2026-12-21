@@ -1231,7 +1231,8 @@ fn private_path(text: &str) -> String {
     for var in ["APPDATA", "LOCALAPPDATA", "USERPROFILE"] {
         if let Some(base) = std::env::var_os(var) {
             let base = base.to_string_lossy().to_string();
-            if !base.is_empty() && text.to_ascii_lowercase().starts_with(&base.to_ascii_lowercase()) {
+            let base = base.trim_end_matches('\\');
+            if fluxlimiter::guard::is_inside(text, base) {
                 return format!("%{var}%{}", &text[base.len()..]);
             }
         }
@@ -1377,9 +1378,7 @@ fn app_category(app: &AppTraffic) -> &'static str {
     static ROOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let root = ROOT
         .get_or_init(|| std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string()));
-    let p = app.exe_path.replace('/', "\\").to_lowercase();
-    let r = root.replace('/', "\\").to_lowercase();
-    if p.starts_with(&r) {
+    if fluxlimiter::guard::is_inside(&app.exe_path, root) {
         "System"
     } else {
         "User"
