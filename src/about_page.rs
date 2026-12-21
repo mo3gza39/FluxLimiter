@@ -108,6 +108,22 @@ impl FluxApp {
         self.logo.clone()
     }
 
+    /// Save the usage counted since the last periodic save.
+    pub(super) fn save_usage(&mut self) {
+        self.stats.flush();
+        self.net_usage.flush(true);
+    }
+
+    /// Leave at once, for a new instance that is taking over:
+    /// `process::exit` runs no destructors, so do by hand what
+    /// must not be left behind.
+    pub(super) fn exit_now(&mut self) -> ! {
+        self.save_usage();
+        self.monitor.stop();
+        tray::remove();
+        std::process::exit(0);
+    }
+
     /// Quit for real: no close-to-tray, and no icon left behind.
     pub(super) fn quit(&mut self, ctx: &egui::Context) {
         self.really_quit = true;

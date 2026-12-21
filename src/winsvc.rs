@@ -353,7 +353,9 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
             last_try = std::time::Instant::now();
         }
     }
-    drop(host);
+    // Not left to `Host`'s destructor: the pipe threads hold it
+    // too, and they never end.
+    host.etw.stop();
     report(SERVICE_STOPPED, 0);
 }
 

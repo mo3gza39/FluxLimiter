@@ -26,6 +26,7 @@ All notable changes to FluxLimiter are listed here. The format follows
 - An update check or download that stops responding ends with an error after 30 seconds instead of hanging.
 - The dark title bar is never applied to another window that is also titled FluxLimiter.
 - Offline, the toolbar says "No network" instead of "Checking network…" forever.
+- Stopping the background service, or restarting as administrator, no longer leaves a network tracing session running in Windows.
 
 ## [1.3.0] - 2026-12-19
 

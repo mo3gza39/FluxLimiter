@@ -366,8 +366,7 @@ impl FluxApp {
                     icons::paint(ui.painter(), "info", ir, warn_text(), 2.0);
                     ui.label(RichText::new(text).color(warn_text()).size(12.5));
                     if restart && super::pages::cbutton(ui, "Restart as administrator", false, false).clicked() && fluxlimiter::shell_actions::relaunch_elevated() {
-                        super::tray::remove();
-                        std::process::exit(0);
+                        self.exit_now();
                     }
                 });
             });

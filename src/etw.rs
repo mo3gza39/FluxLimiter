@@ -233,7 +233,7 @@ unsafe extern "system" fn on_event(record: *mut EVENT_RECORD) {
 
 fn stop_handles(state: &State) {
     unsafe {
-        let session = *state.session.lock().unwrap();
+        let session = std::mem::take(&mut *state.session.lock().unwrap());
         if session != 0 {
             let mut buf = vec![0u8; std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + 512];
             let props = buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
@@ -245,7 +245,7 @@ fn stop_handles(state: &State) {
                 EVENT_TRACE_CONTROL_STOP,
             );
         }
-        let trace = *state.trace.lock().unwrap();
+        let trace = std::mem::take(&mut *state.trace.lock().unwrap());
         if trace != 0 {
             let _ = CloseTrace(PROCESSTRACE_HANDLE { Value: trace });
         }
@@ -301,9 +301,17 @@ impl EtwEngine {
     }
 }
 
+impl EtwEngine {
+    /// End the session. Windows keeps it running otherwise, even
+    /// after this process is gone. Stopping twice is harmless.
+    pub fn stop(&self) {
+        stop_handles(&self.state);
+    }
+}
+
 impl Drop for EtwEngine {
     fn drop(&mut self) {
-        stop_handles(&self.state);
+        self.stop();
     }
 }
 

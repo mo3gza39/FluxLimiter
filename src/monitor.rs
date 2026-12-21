@@ -224,6 +224,15 @@ impl NetworkMonitor {
         }
     }
 
+    /// End this process's measuring session. Windows keeps an ETW
+    /// session running after the process that started it.
+    pub fn stop(&mut self) {
+        #[cfg(windows)]
+        if let Some(etw) = self.etw.take() {
+            etw.stop();
+        }
+    }
+
     pub fn poll(&mut self) -> Snapshot {
         if self.last_list_refresh.elapsed() >= LIST_REFRESH_EVERY {
             self.networks.refresh_list();

@@ -1270,8 +1270,7 @@ impl FluxApp {
                             ui.close_menu();
                         }
                         if self.snap.etw_error == Some(5) && menu_row_k(ui, "", "Restart as administrator", "", false, true) && fluxlimiter::shell_actions::relaunch_elevated() {
-                            tray::remove();
-                            std::process::exit(0);
+                            self.exit_now();
                         }
                         menu_divider(ui);
                         if menu_row_k(ui, "", "Exit", "", false, true) {
