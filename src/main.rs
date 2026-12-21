@@ -2460,7 +2460,10 @@ impl eframe::App for FluxApp {
         if let Some(action) = self.strip_action.lock().ok().and_then(|mut s| s.take()) {
             match action {
                 StripAction::FocusMain => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    // Not ViewportCommand::Focus: it ignores a
+                    // minimized window, which is also what "in
+                    // the tray" is.
+                    tray::show_main();
                 }
                 StripAction::ToggleBits => self.use_bits = !self.use_bits,
                 StripAction::HideStrip => self.show_strip = false,
