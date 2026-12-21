@@ -20,6 +20,9 @@ use crate::ffi::WinDivertAddress;
 /// arrivals are dropped instead of queued.
 pub const MAX_WAIT: Duration = Duration::from_millis(250);
 
+/// The largest packet WinDivert hands over.
+const MAX_PACKET: f64 = 65_575.0;
+
 /// A token bucket with a one-second burst capacity.
 /// `vnow` is a virtual clock: it tracks real time, but
 /// runs ahead of it while borrowed credit is being
@@ -90,13 +93,18 @@ impl TokenBucket {
             tokens = 0.0;
             vnow + Duration::from_secs_f64(deficit / self.rate)
         };
-        // A packet may always wait for its own transmission time
-        // (up to one MTU), otherwise at rates below ~1.2 KB/s a
+        // A packet may always wait for its own transmission time,
+        // otherwise at rates below ~1.2 KB/s a
         // full-size packet needs more than `max_wait` even from a
         // full bucket and every one of them would be dropped:
         // the app would get no traffic at all instead of slow
-        // traffic.
-        let own_time = Duration::from_secs_f64(len_f.min(1500.0) / self.rate);
+        // traffic. Uploads reach us before the network card
+        // splits them, as packets of up to 64 KB, so the same
+        // happened to them at a few hundred KB/s. Those wait at
+        // most a second: longer looks like a dead link to TCP,
+        // while a drop makes it send smaller packets.
+        let own = |max: f64| len_f.min(max) / self.rate;
+        let own_time = Duration::from_secs_f64(own(1500.0).max(own(MAX_PACKET).min(1.0)));
         if release > now && release - now > max_wait.max(own_time) {
             return None;
         }
@@ -268,6 +276,18 @@ mod tests {
         // The next packet queues behind it and is refused (not
         // charged), keeping the queue bounded.
         assert!(b.try_schedule(1500, MAX_WAIT).is_none());
+    }
+
+    #[test]
+    fn an_unsplit_upload_packet_is_paced_not_dropped() {
+        // 128 KB/s: a 64 KB packet needs half a second.
+        let mut b = TokenBucket::new(128 * 1024);
+        let release = b.try_schedule(64 * 1024, MAX_WAIT).expect("must not be refused");
+        assert!(release.duration_since(Instant::now()) > Duration::from_millis(400));
+        // The queue stays bounded.
+        assert!(b.try_schedule(64 * 1024, MAX_WAIT).is_none());
+        // At 8 KB/s it would take 8 s: refused, so TCP shrinks.
+        assert!(TokenBucket::new(8 * 1024).try_schedule(64 * 1024, MAX_WAIT).is_none());
     }
 
     #[test]

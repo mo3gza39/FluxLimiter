@@ -17,6 +17,7 @@ All notable changes to FluxLimiter are listed here. The format follows
 - Clicking Block and Allow quickly always ends with your last choice.
 - A limit FluxLimiter can't read (such as `abc` or `1,5 MB`) is no longer taken as Unlimited, which removed the limit. The Set limit window tells you, and Apply waits for a valid value.
 - Installing the background service while FluxLimiter runs as administrator hands your limits to it right away, without a restart.
+- Low upload limits slow uploads down instead of stalling them.
 
 ## [1.3.0] - 2026-12-19
 
