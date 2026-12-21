@@ -12,6 +12,7 @@ All notable changes to FluxLimiter are listed here. The format follows
 - An app shows **Limited** only while its limit is really applied. If the engine isn't running, the app shows "Saved only" and the status bar says the limits aren't enforced.
 - **Open FluxLimiter** in the taskbar strip's menu now opens the window when it is minimized or in the tray.
 - Clicking the tray icon no longer shrinks a maximized window that is already open.
+- The details next to the taskbar speeds show up every time you point at them, and sooner. Before, moving between the letters could restart the wait. If the taskbar is at the top of the screen, they open below it.
 
 ## [1.3.0] - 2026-12-19
 
