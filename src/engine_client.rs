@@ -100,7 +100,7 @@ fn worker(rx: Receiver<DesiredLimits>, view: Arc<Mutex<EngineView>>) {
     // or after RETRY_EVERY, so a non-elevated app does not spin
     // on WinDivertOpen.
     let mut local_failed: Option<(DesiredLimits, Instant)> = None;
-    loop {
+    'worker: loop {
         // (Re)connect. While disconnected, keep collecting
         // the newest desired map so the first thing sent after
         // a reconnect is current.
@@ -122,14 +122,17 @@ fn worker(rx: Receiver<DesiredLimits>, view: Arc<Mutex<EngineView>>) {
             }
             // No service: with limits to enforce, try the
             // built-in engine (works when this app is
-            // elevated). Success hands the worker over to the
-            // local session for the rest of the process.
+            // elevated). It runs until the service appears.
             let wait = matches!(&local_failed, Some((map, at)) if *map == desired && at.elapsed() < RETRY_EVERY);
             if !desired.is_empty() && !wait {
                 match start_local_engine(&desired) {
                     Ok(engine) => {
-                        run_local_session(engine, desired, &rx, &view);
-                        return;
+                        let Some(map) = run_local_session(engine, desired, &rx, &view) else {
+                            return;
+                        };
+                        desired = map;
+                        local_failed = None;
+                        continue 'worker;
                     }
                     Err(e) => {
                         local_failed = Some((desired.clone(), Instant::now()));
@@ -363,8 +366,12 @@ fn start_local_engine(desired: &DesiredLimits) -> Result<flux_engine::Engine, St
     }
 }
 
-/// The local session: own the in-process engine for the rest
-/// of the process lifetime. Applies desired-map diffs and
+/// The local session: own the in-process engine until the
+/// service answers (it was installed or started while this window
+/// ran). The engine then stops and the newest desired map is
+/// returned for the service: it knew nothing of these limits, so
+/// they used to end when the window closed. `None` when the UI is
+/// gone. Applies desired-map diffs and
 /// publishes the same view shape the pipe path builds from
 /// Status — rates diffed between snapshots, exactly like the
 /// service computes them.
@@ -373,7 +380,7 @@ fn run_local_session(
     mut desired: DesiredLimits,
     rx: &Receiver<DesiredLimits>,
     view: &Arc<Mutex<EngineView>>,
-) {
+) -> Option<DesiredLimits> {
     let mut applied: DesiredLimits = BTreeMap::new();
     for (exe, limits) in &desired {
         applied.insert(exe.clone(), *limits);
@@ -382,6 +389,10 @@ fn run_local_session(
     let mut last_at = Instant::now();
     let mut last_try = Instant::now();
     loop {
+        // Cheap while there is no service: the pipe is missing.
+        if fluxlimiter::svc_link::available() {
+            return Some(desired);
+        }
         // A limit set below can fail to start the engine (it
         // stops when the last limit goes): the engine keeps the
         // limit, and this starts it again.
@@ -438,7 +449,7 @@ fn run_local_session(
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(map) => desired = map,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
         }
     }
 }

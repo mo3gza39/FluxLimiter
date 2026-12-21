@@ -16,6 +16,7 @@ All notable changes to FluxLimiter are listed here. The format follows
 - The apps table's columns are the same width, and each title sits exactly above its values. A column that needs more room gets it, and the others share the rest equally.
 - Clicking Block and Allow quickly always ends with your last choice.
 - A limit FluxLimiter can't read (such as `abc` or `1,5 MB`) is no longer taken as Unlimited, which removed the limit. The Set limit window tells you, and Apply waits for a valid value.
+- Installing the background service while FluxLimiter runs as administrator hands your limits to it right away, without a restart.
 
 ## [1.3.0] - 2026-12-19
 
