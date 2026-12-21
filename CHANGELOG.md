@@ -13,6 +13,7 @@ All notable changes to FluxLimiter are listed here. The format follows
 - **Open FluxLimiter** in the taskbar strip's menu now opens the window when it is minimized or in the tray.
 - Clicking the tray icon no longer shrinks a maximized window that is already open.
 - The details next to the taskbar speeds show up every time you point at them, and sooner. Before, moving between the letters could restart the wait. If the taskbar is at the top of the screen, they open below it.
+- The apps table's columns are the same width, and each title sits exactly above its values. A column that needs more room gets it, and the others share the rest equally.
 
 ## [1.3.0] - 2026-12-19
 

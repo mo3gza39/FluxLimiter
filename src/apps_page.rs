@@ -9,31 +9,29 @@
 
 use super::*;
 
-/// The table's optional columns: label and width weight (the
-/// Application column takes 2.8 and is always shown). The
-/// gear at the end of the header hides or shows the rest.
-/// Numbers get the widest share; the short pills less.
-const COLS: [(&str, f32); 7] = [
-    ("Download", 1.0),
-    ("Upload", 1.0),
-    ("Limit In", 0.8),
-    ("Limit Out", 0.8),
-    ("Today", 1.0),
-    ("Conn.", 0.55),
-    ("Status", 0.85),
+/// The table's optional columns: label and the widest value it
+/// normally shows. They are equally wide, with the label and
+/// every value on the column's centre line, so the columns are
+/// evenly spaced; one that needs more than its share gets it
+/// (`table_cols`). The gear at the end of the header hides or
+/// shows them.
+const COLS: [(&str, &str); 7] = [
+    ("Download", "999.9 KB/s"),
+    ("Upload", "999.9 KB/s"),
+    ("Limit In", "500 KB/s"),
+    ("Limit Out", "500 KB/s"),
+    ("Today", "999.9 MB"),
+    ("Conn.", "999"),
+    ("Status", "Saved only"),
 ];
+/// The Application column (always shown) is this many equal
+/// columns wide, and gives way down to `APP_MIN` in a narrow
+/// table.
 const APP_W: f32 = 2.8;
+const APP_MIN: f32 = 130.0;
 /// Space between the last column and the gear column.
 const END_PAD: f32 = 22.0;
 
-/// How a column lines up, in its header and its cells: numbers
-/// to the right (so digits stack), pills in the middle.
-fn col_align(i: usize) -> egui::Align {
-    match i {
-        0 | 1 | 4 | 5 => egui::Align::Max,
-        _ => egui::Align::Center,
-    }
-}
 const GEAR_W: f32 = 36.0;
 /// The app panel's width (right side, under the toolbar).
 const PANEL_W: f32 = 340.0;
@@ -544,17 +542,31 @@ impl FluxApp {
                 ui.set_width(ui.available_width());
                 ui.set_height(height);
                 let w = ui.available_width();
+                // What each column needs: its label or its
+                // widest value (plus the pill around it).
+                let needs: Vec<f32> = ui.ctx().fonts(|f| {
+                    let width = |t: &str, size: f32| f.layout_no_wrap(t.to_string(), egui::FontId::proportional(size), Color32::WHITE).size().x;
+                    vis.iter()
+                        .map(|&i| {
+                            let value = match i {
+                                2 | 3 | 6 => width(COLS[i].1, z.pill) + 2.0 * z.pill_x,
+                                _ => width(COLS[i].1, z.fs),
+                            };
+                            value.max(width(COLS[i].0, z.th)) + 2.0
+                        })
+                        .collect()
+                });
                 // One column grid for the header and every row.
                 let geo = |left: f32| -> (f32, Vec<(f32, f32)>) {
                     let x0 = left + 16.0;
                     let x1 = left + w - 6.0 - GEAR_W - END_PAD;
-                    let total: f32 = APP_W + vis.iter().map(|&i| COLS[i].1).sum::<f32>();
                     let avail = (x1 - x0 - z.gap * vis.len() as f32).max(10.0);
-                    let app_w = avail * APP_W / total;
+                    let app_w = (avail * APP_W / (APP_W + vis.len() as f32))
+                        .min(avail - needs.iter().sum::<f32>())
+                        .max(APP_MIN.min(avail / 2.0));
                     let mut x = x0 + app_w + z.gap;
                     let mut cols = Vec::with_capacity(vis.len());
-                    for &i in &vis {
-                        let cw = avail * COLS[i].1 / total;
+                    for cw in fluxlimiter::table_cols::column_widths(&needs, avail - app_w) {
                         cols.push((x, cw));
                         x += cw + z.gap;
                     }
@@ -574,23 +586,19 @@ impl FluxApp {
                         5 => Some(SortCol::Connections),
                         _ => None,
                     };
-                    heads.push((COLS[i].0, cols[k].0, cols[k].1, sort, col_align(i)));
+                    heads.push((COLS[i].0, cols[k].0, cols[k].1, sort, egui::Align::Center));
                 }
                 for (hi, (name, x, cw, sort, align)) in heads.into_iter().enumerate() {
                     let active = sort.is_some() && sort == self.sort_col;
-                    // Room for the arrow after the label: a
-                    // right-aligned label moves left to make it.
-                    let arrow = if active { 14.0 } else { 0.0 };
-                    let ax = match align {
-                        egui::Align::Max => x + cw - arrow,
-                        egui::Align::Center => x + (cw - arrow) / 2.0,
-                        egui::Align::Min => x,
-                    };
+                    // The sort arrow hangs after the label, in
+                    // the gap, so sorting never moves the label
+                    // off its column's centre.
+                    let ax = if align == egui::Align::Center { x + cw / 2.0 } else { x };
                     let r = clipped_at(
                         ui.painter(),
                         egui::pos2(ax, hdr.center().y),
                         name.to_string(),
-                        cw - arrow,
+                        cw,
                         egui::FontId::proportional(z.th),
                         if active { pal().text } else { text2() },
                         align,
@@ -719,10 +727,10 @@ impl FluxApp {
                                 let font = egui::FontId::proportional(z.fs);
                                 match ci {
                                     0 => {
-                                        clipped_at(&p, egui::pos2(cx + cw, cy), speed(a.down_rate), cw, font, down_col(), egui::Align::Max);
+                                        clipped_at(&p, egui::pos2(cx + cw / 2.0, cy), speed(a.down_rate), cw, font, down_col(), egui::Align::Center);
                                     }
                                     1 => {
-                                        clipped_at(&p, egui::pos2(cx + cw, cy), speed(a.up_rate), cw, font, up_text(), egui::Align::Max);
+                                        clipped_at(&p, egui::pos2(cx + cw / 2.0, cy), speed(a.up_rate), cw, font, up_text(), egui::Align::Center);
                                     }
                                     2 | 3 => {
                                         let is_down = ci == 2;
@@ -782,10 +790,10 @@ impl FluxApp {
                                     }
                                     4 => {
                                         let today = row.today.map(format_bytes).unwrap_or_else(|| "\u{2014}".to_string());
-                                        clipped_at(&p, egui::pos2(cx + cw, cy), today, cw, font, text2(), egui::Align::Max);
+                                        clipped_at(&p, egui::pos2(cx + cw / 2.0, cy), today, cw, font, text2(), egui::Align::Center);
                                     }
                                     5 => {
-                                        clipped_at(&p, egui::pos2(cx + cw, cy), a.connections.to_string(), cw, font, text2(), egui::Align::Max);
+                                        clipped_at(&p, egui::pos2(cx + cw / 2.0, cy), a.connections.to_string(), cw, font, text2(), egui::Align::Center);
                                     }
                                     _ => {
                                         let (fill, fg) = row.state.colors();

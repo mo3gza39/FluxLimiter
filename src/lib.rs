@@ -13,6 +13,7 @@ pub mod rules;
 pub mod service;
 pub mod shell_actions;
 pub mod stats;
+pub mod table_cols;
 
 #[cfg(windows)]
 pub mod etw;
