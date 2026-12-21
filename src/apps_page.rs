@@ -1293,7 +1293,7 @@ fn net_chip(ui: &mut egui::Ui, net: Option<&(String, bool)>) -> egui::Rect {
     icons::paint(p, "wifi", egui::Rect::from_center_size(egui::pos2(r.min.x + 18.0, r.center().y), Vec2::splat(16.0)), icol, 2.0);
     clipped(p, egui::pos2(r.min.x + 34.0, r.center().y), name.clone(), w - 58.0, font, if up { pal().text } else { pal().muted });
     p.circle_filled(egui::pos2(r.max.x - 13.0, r.center().y), 3.5, if up { ok_text() } else { warn_text() });
-    resp.on_hover_text(if up { format!("Connected to {name}") } else if net.is_some() { format!("{name}: not connected") } else { "Reading the network name\u{2026}".to_string() });
+    resp.on_hover_text(if up { format!("Connected to {name}") } else if net.is_some() { name } else { "Reading the network name\u{2026}".to_string() });
     r
 }
 

@@ -1448,8 +1448,8 @@ impl FluxApp {
                         if self.snap.etw_active { "Monitoring".to_string() } else { "Monitoring (totals only)".to_string() },
                         format!("{} apps", self.snap.apps.len()),
                     ];
-                    if let Some((name, up)) = &net {
-                        parts.push(if *up { name.clone() } else { format!("{name} (disconnected)") });
+                    if let Some((name, _)) = &net {
+                        parts.push(name.clone());
                     }
                     ui.label(RichText::new(format!("{}  \u{00b7}  Profile:", parts.join("  \u{00b7}  "))).size(12.0).color(pal().muted));
                     let ap = self.rules.active_profile();

@@ -1053,31 +1053,36 @@ impl Default for FluxApp {
 /// the taskbar's network name, so it reports the real
 /// SSID on Wi-Fi and the network name on a cable. The
 /// `netsh wlan` parse below stays as a fallback for when
-/// the COM call fails outright. Nothing found returns
-/// None and the card falls back to a generic label.
+/// the COM call fails outright.
 fn spawn_net_info_refresh(slot: &Arc<Mutex<Option<(String, bool)>>>) {
     let slot = slot.clone();
     std::thread::spawn(move || {
+        // `None` in the slot means "not asked yet", so an answer
+        // is always stored: offline used to look like a query that
+        // never ended.
         let info = query_net_info();
         if let Ok(mut g) = slot.lock() {
-            *g = info;
+            *g = Some(info);
         }
     });
 }
 
 #[cfg(windows)]
-fn query_net_info() -> Option<(String, bool)> {
-    network_name_nlm().or_else(query_net_info_netsh)
+fn query_net_info() -> (String, bool) {
+    match network_name_nlm() {
+        Some(Some(name)) => (name, true),
+        Some(None) => ("No network".to_string(), false),
+        None => query_net_info_netsh().unwrap_or_else(|| ("Unknown network".to_string(), false)),
+    }
 }
 
 /// The Network List Manager lookup (COM, worker thread
 /// only): the first connected network's name — for Wi-Fi
-/// that name IS the SSID — plus `true`, because a network
-/// returned by the connected enumeration is by definition
-/// connected. Any failure along the way returns None so
-/// the caller falls back to the netsh parse.
+/// that name IS the SSID — or `Some(None)` when Windows says
+/// that none is connected. Any failure along the way returns
+/// None so the caller falls back to the netsh parse.
 #[cfg(windows)]
-fn network_name_nlm() -> Option<(String, bool)> {
+fn network_name_nlm() -> Option<Option<String>> {
     use windows::Win32::Networking::NetworkListManager::{
         INetwork, INetworkListManager, NetworkListManager, NLM_ENUM_NETWORK_CONNECTED,
     };
@@ -1086,19 +1091,21 @@ fn network_name_nlm() -> Option<(String, bool)> {
     };
     unsafe {
         let init = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-        let result = (|| -> Option<(String, bool)> {
+        let result = (|| -> Option<Option<String>> {
             let mgr: INetworkListManager =
                 CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL).ok()?;
             let en = mgr.GetNetworks(NLM_ENUM_NETWORK_CONNECTED).ok()?;
             let mut arr: [Option<INetwork>; 1] = [None];
             let mut fetched: u32 = 0;
             en.Next(&mut arr, Some(&mut fetched)).ok()?;
-            let net = arr[0].take()?;
+            let Some(net) = arr[0].take() else {
+                return Some(None);
+            };
             let name = net.GetName().ok()?.to_string();
             if name.is_empty() {
                 return None;
             }
-            Some((name, true))
+            Some(Some(name))
         })();
         if init {
             CoUninitialize();
@@ -1136,8 +1143,8 @@ fn query_net_info_netsh() -> Option<(String, bool)> {
 }
 
 #[cfg(not(windows))]
-fn query_net_info() -> Option<(String, bool)> {
-    None
+fn query_net_info() -> (String, bool) {
+    ("Unknown network".to_string(), false)
 }
 
 /// (bright, deep) gradient pair per profile — the Profiles
