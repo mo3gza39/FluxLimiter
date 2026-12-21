@@ -2135,6 +2135,26 @@ impl FluxApp {
 
 }
 
+static FW_TICKETS: std::sync::LazyLock<Mutex<fluxlimiter::latest::Tickets>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Run firewall jobs one after the other, in the order they were
+/// queued. A thread per job left the order to chance: Block then
+/// Allow could end with the app still blocked.
+fn run_in_order(job: impl FnOnce() + Send + 'static) {
+    type Job = Box<dyn FnOnce() + Send>;
+    static JOBS: std::sync::LazyLock<Mutex<std::sync::mpsc::Sender<Job>>> = std::sync::LazyLock::new(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        std::thread::spawn(move || {
+            for job in rx {
+                job();
+            }
+        });
+        Mutex::new(tx)
+    });
+    let _ = JOBS.lock().unwrap_or_else(|e| e.into_inner()).send(Box::new(job));
+}
+
 /// Queue a firewall apply for a block toggle on a worker thread
 /// (the UAC prompt must not freeze the UI thread). The outcome
 /// lands in `slot` as (message, is_error) for the banner area.
@@ -2154,7 +2174,15 @@ fn queue_firewall(
     if let Ok(mut m) = states.lock() {
         m.insert(exe.clone(), FwState::Pending);
     }
-    std::thread::spawn(move || {
+    let ticket = FW_TICKETS.lock().unwrap_or_else(|e| e.into_inner()).issue(&exe);
+    let is_latest = move |exe: &str| FW_TICKETS.lock().unwrap_or_else(|e| e.into_inner()).is_latest(exe, ticket);
+    run_in_order(move || {
+        // Clicked again before this one's turn came: the newer
+        // change decides, so do not touch the firewall (or show
+        // another prompt) for this one.
+        if !is_latest(&exe) {
+            return;
+        }
         // The service (SYSTEM) applies it without a prompt
         // when it runs; otherwise netsh with a UAC prompt.
         #[cfg(windows)]
@@ -2167,6 +2195,11 @@ fn queue_firewall(
         #[cfg(not(windows))]
         let via_service: Option<Result<String, String>> = None;
         let result = via_service.unwrap_or_else(|| fluxlimiter::firewall::set_blocked(&exe, blocked));
+        // A newer click is waiting: the row stays pending and
+        // that one reports the outcome.
+        if !is_latest(&exe) {
+            return;
+        }
         let note = match &result {
             Ok(path) => (
                 if blocked {
