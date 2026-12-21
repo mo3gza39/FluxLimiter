@@ -171,6 +171,21 @@ impl Engine {
         started
     }
 
+    /// Try again to start an engine that holds limits but is
+    /// not running (the driver was not ready at boot, another
+    /// program held it). Does nothing when it already runs or
+    /// has nothing to enforce. The owner calls this on a timer:
+    /// without it, one failed start left every limit unenforced
+    /// until the user happened to edit one.
+    pub fn retry_start(&self) {
+        if self.is_running() || self.inner.limits.read().unwrap().is_empty() {
+            return;
+        }
+        if self.ensure_started().is_ok() && self.is_running() {
+            seed_now(&self.inner);
+        }
+    }
+
     /// Remove one exe's limit. Stops the engine when it was
     /// the last one.
     pub fn clear_limit(&self, exe: &str) {

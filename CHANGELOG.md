@@ -6,6 +6,13 @@ All notable changes to FluxLimiter are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **Block no longer reports a failure when it worked.** FluxLimiter checked its firewall rules in a way that never showed which program they block, so every block ended with "could not be verified". It now reads the rules from Windows Firewall directly, which also works for folders with Arabic or other non-English names.
+- **Limits that couldn't start are tried again** every 30 seconds. Before, one failed start (for example while Windows was still booting) left every limit off until you edited one.
+- An app shows **Limited** only while its limit is really applied. If the engine isn't running, the app shows "Saved only" and the status bar says the limits aren't enforced.
+- **Open FluxLimiter** in the taskbar strip's menu now opens the window when it is minimized or in the tray.
+- Clicking the tray icon no longer shrinks a maximized window that is already open.
+
 ## [1.3.0] - 2026-12-19
 
 Safer service, a tidier apps table, and a quiet animation in the empty corners.

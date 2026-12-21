@@ -472,7 +472,7 @@ impl FluxApp {
         let enforced: std::collections::HashSet<String> = self
             .engine_view
             .lock()
-            .map(|v| if v.connected { v.apps.keys().cloned().collect() } else { Default::default() })
+            .map(|v| v.apps.keys().filter(|e| v.enforces(e)).cloned().collect())
             .unwrap_or_default();
         let mut rows: Vec<AppRow> = self
             .snap
@@ -891,9 +891,7 @@ impl FluxApp {
         let enforced = self
             .engine_view
             .lock()
-            .ok()
-            .filter(|v| v.connected)
-            .map(|v| v.apps.contains_key(&a.exe_path.to_lowercase()))
+            .map(|v| v.enforces(&a.exe_path.to_lowercase()))
             .unwrap_or(false);
         let active = a.connections > 0 || a.down_rate > 0.0 || a.up_rate > 0.0;
         let st = if rule.blocked {

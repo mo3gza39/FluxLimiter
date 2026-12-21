@@ -1510,14 +1510,10 @@ impl FluxApp {
     /// Small muted card label, the design's section voice.
     /// The line under a limit / block: what will actually
     /// happen to it right now. `true` = warning styling
-    /// (the engine could not start, so nothing is enforced).
+    /// (no engine is running, so nothing is enforced).
     fn limit_notice(&self, has_limit: bool) -> (&'static str, bool) {
-        let engine_err = self
-            .engine_view
-            .lock()
-            .map(|v| v.error.is_some() && !v.running)
-            .unwrap_or(false);
-        if has_limit && engine_err {
+        let running = self.engine_view.lock().map(|v| v.connected && v.running).unwrap_or(false);
+        if has_limit && !running {
             ("Limit saved, but not enforced: install the FluxLimiter service (Options) or run as administrator.", true)
         } else if has_limit {
             ("Limits are enforced by the engine (the FluxLimiter service, or this window run as administrator).", false)

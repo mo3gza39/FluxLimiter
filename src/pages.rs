@@ -1431,11 +1431,11 @@ impl FluxApp {
             spawn_net_info_refresh(&self.net_info);
         }
         let net = self.net_info.lock().ok().and_then(|g| g.clone());
-        let (connected, local, running, err) = self
+        let (connected, local, running, held, err) = self
             .engine_view
             .lock()
-            .map(|v| (v.connected, v.local, v.running, v.error.clone()))
-            .unwrap_or((false, false, false, None));
+            .map(|v| (v.connected, v.local, v.running, !v.apps.is_empty(), v.error.clone()))
+            .unwrap_or((false, false, false, false, None));
         egui::TopBottomPanel::bottom("statusbar")
             .exact_height(26.0)
             .show_separator_line(false)
@@ -1464,7 +1464,7 @@ impl FluxApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (text, col) = if connected && running {
                             (if local { "Limits enforced \u{00b7} built-in engine" } else { "Limits enforced \u{00b7} service engine" }, ok_text())
-                        } else if connected {
+                        } else if connected && !held {
                             ("Engine ready \u{00b7} no limits set", pal().muted)
                         } else {
                             ("Limits saved, not enforced", warn_text())

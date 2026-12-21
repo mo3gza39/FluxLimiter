@@ -342,8 +342,16 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
         std::thread::spawn(move || serve(host));
     }
     report(SERVICE_RUNNING, 0);
+    let mut last_try = std::time::Instant::now();
     while !STOP.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(200));
+        // Limits that could not start (e.g. the driver was not
+        // ready at boot) are tried again without waiting for a
+        // window to open or for the user to edit them.
+        if last_try.elapsed() >= crate::engine_client::RETRY_EVERY {
+            host.engine.lock().unwrap_or_else(|e| e.into_inner()).retry_start();
+            last_try = std::time::Instant::now();
+        }
     }
     drop(host);
     report(SERVICE_STOPPED, 0);
