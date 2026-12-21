@@ -28,6 +28,7 @@ All notable changes to FluxLimiter are listed here. The format follows
 - Offline, the toolbar says "No network" instead of "Checking network…" forever.
 - Stopping the background service, or restarting as administrator, no longer leaves a network tracing session running in Windows.
 - A damaged `network_usage.json` is kept as `network_usage.json.corrupt` instead of being overwritten.
+- Daily usage is saved every 15 seconds in the background instead of every second, so a long history no longer slows the window down. Per-app detail is kept for 400 days; the daily totals are kept for good.
 
 ## [1.3.0] - 2026-12-19
 

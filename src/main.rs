@@ -1482,8 +1482,7 @@ impl FluxApp {
             let name = app_name_for_key(&self.snap.apps, key);
             self.stats.add_app(key, &name, *dd, *du);
         }
-        // Writes only when new deltas actually landed.
-        self.stats.flush();
+        self.stats.flush_soon();
         self.history.push((self.snap.down_bps as f32, self.snap.up_bps as f32));
         // Per-app live history for the app pane's chart (last
         // 60 polls); apps that left the list drop theirs.
@@ -2404,6 +2403,10 @@ fn app_context_menu(
 
 
 impl eframe::App for FluxApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_usage();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.ctx_handle = ctx.clone();
         self.tray_tick(ctx);
