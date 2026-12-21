@@ -99,16 +99,15 @@ pub struct NetworkMonitor {
     /// change means the totals started over: re-baseline.
     #[cfg(windows)]
     source: Option<u64>,
-    /// pid -> (exe path, creation time) cache for ETW
-    /// attribution. The creation time guards against PID
-    /// reuse: when a recycled PID belongs to a different
-    /// process, the cached path is re-resolved and the
-    /// engine total accumulated under that PID so far is
-    /// moved into `pid_offsets`, so the old process's bytes
-    /// are never credited to the new one.
-    pid_paths: HashMap<u32, (String, u64)>,
-    /// pid -> engine totals at the moment its identity
-    /// last changed; subtracted before aggregation.
+    /// Which exe each PID's bytes belong to. A recycled PID is
+    /// told apart by its creation time; what was counted under it
+    /// before stays with the old process, because bytes are
+    /// credited as they grow.
+    pid_paths: crate::pid_paths::PidPaths,
+    /// pid -> engine totals at the previous poll.
+    pid_raw: HashMap<u32, (u64, u64)>,
+    /// pid -> engine totals to leave out: what a new source had
+    /// counted before this window read it.
     pid_offsets: HashMap<u32, (u64, u64)>,
     /// The local calendar day the seed/baseline belong
     /// to. When a poll finds a new day, the seed (which
@@ -213,7 +212,8 @@ impl NetworkMonitor {
             remote: crate::svc_link::RemoteEtw::start(),
             #[cfg(windows)]
             source: None,
-            pid_paths: HashMap::new(),
+            pid_paths: Default::default(),
+            pid_raw: HashMap::new(),
             pid_offsets: HashMap::new(),
             current_day: crate::stats::today_string(),
             day_baseline: HashMap::new(),
@@ -330,6 +330,7 @@ impl NetworkMonitor {
             let first = self.source.is_none();
             self.source = Some(source);
             self.pid_prev.clear();
+            self.pid_raw.clear();
             self.pid_offsets.clear();
             if !first || remote_on {
                 for (pid, t) in &totals {
@@ -338,44 +339,28 @@ impl NetworkMonitor {
             }
         }
         let mut samples: Vec<(u32, String, u64, u64)> = Vec::new();
+        // path key -> (pid, path as Windows writes it).
+        let mut resolved: HashMap<String, (u32, String)> = HashMap::new();
         for (pid, (down, up)) in totals {
+            // Nothing new since the last poll, so nothing to
+            // attribute. Most PIDs here ended long ago, and asking
+            // Windows about each of them every second is wasted.
+            if self.pid_raw.insert(pid, (down, up)) == Some((down, up)) {
+                continue;
+            }
             let path = if pid <= 4 {
                 String::new()
             } else {
-                let created = crate::win_tables::pid_creation(pid);
-                let cached = self.pid_paths.get(&pid);
-                let cache_hit = matches!(
-                    cached,
-                    Some((_, c)) if *c != 0 && created != 0 && *c == created
-                );
-                if cache_hit {
-                    cached.map(|(p, _)| p.clone()).unwrap_or_default()
-                } else {
-                    // First sight, a dead cache entry, or a
-                    // recycled PID: when the creation time
-                    // proves the PID changed hands, the
-                    // engine total so far belongs to the old
-                    // process — offset it away so the new
-                    // process starts from its own zero.
-                    if let Some((_, old_created)) = cached {
-                        if created != 0 && *old_created != 0 && created != *old_created {
-                            self.pid_offsets.insert(pid, (down, up));
-                        }
-                    }
-                    let mut p = crate::win_tables::pid_path(pid);
-                    if p.is_empty() && remote_on {
-                        p = self.remote.path(pid).unwrap_or_default();
-                    }
-                    if p.is_empty() {
-                        // Never cache a failure: the process
-                        // may only be briefly unqueryable.
-                        self.pid_paths.remove(&pid);
-                    } else {
-                        self.pid_paths.insert(pid, (p.clone(), created));
-                    }
-                    p
-                }
+                self.pid_paths.resolve(
+                    pid,
+                    crate::win_tables::pid_creation(pid),
+                    || crate::win_tables::pid_path(pid),
+                    || if remote_on { self.remote.path(pid) } else { etw.image(pid) },
+                )
             };
+            if !path.is_empty() {
+                resolved.insert(path.to_ascii_lowercase(), (pid, path.clone()));
+            }
             let (od, ou) = self.pid_offsets.get(&pid).copied().unwrap_or((0, 0));
             samples.push((
                 pid,
@@ -385,6 +370,17 @@ impl NetworkMonitor {
             ));
         }
         let deltas = apply_pid_deltas(&mut self.pid_prev, &mut self.path_totals, &samples);
+
+        // An app that came and went between two polls was never in
+        // the connection table: give it a row, so its bytes show.
+        let listed: HashSet<String> = snap.apps.iter().map(|a| a.exe_path.to_ascii_lowercase()).collect();
+        for (key, (pid, path)) in resolved {
+            let moved = deltas.get(&key).is_some_and(|&(d, u)| d + u > 0);
+            if moved && !listed.contains(&key) && !self.seen_index.contains_key(&key) {
+                let name = path.rsplit('\\').next().unwrap_or(&path).to_string();
+                snap.apps.push(AppTraffic { pid, name, exe_path: path, ..Default::default() });
+            }
+        }
 
         for app in &mut snap.apps {
             let key = app.exe_path.to_ascii_lowercase();

@@ -1,6 +1,7 @@
 pub mod app_icons;
 pub mod connections;
 pub mod firewall;
+pub mod pid_paths;
 pub mod pressure;
 pub mod format;
 pub mod guard;

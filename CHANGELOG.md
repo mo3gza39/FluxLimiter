@@ -21,6 +21,8 @@ All notable changes to FluxLimiter are listed here. The format follows
 - Apps in folders such as `C:\WindowsApps` are no longer listed as part of Windows.
 - Traffic through a VPN or a Hyper-V switch is counted once in the totals, not twice.
 - The Conn. column counts IPv6 connections too, and apps that only use IPv6 are listed.
+- Traffic of programs that run for a moment (such as `curl` or an updater) shows under their own name instead of System.
+- FluxLimiter no longer asks Windows about programs that have ended, once a second each.
 
 ## [1.3.0] - 2026-12-19
 
