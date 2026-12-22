@@ -6,6 +6,30 @@ All notable changes to FluxLimiter are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **Block no longer reports a failure when it worked.** FluxLimiter checked its firewall rules in a way that never showed which program they block, so every block ended with "could not be verified". It now reads the rules from Windows Firewall directly, which also works for folders with Arabic or other non-English names.
+- **Limits that couldn't start are tried again** every 30 seconds. Before, one failed start (for example while Windows was still booting) left every limit off until you edited one.
+- An app shows **Limited** only while its limit is really applied. If the engine isn't running, the app shows "Saved only" and the status bar says the limits aren't enforced.
+- **Open FluxLimiter** in the taskbar strip's menu now opens the window when it is minimized or in the tray.
+- Clicking the tray icon no longer shrinks a maximized window that is already open.
+- The details next to the taskbar speeds show up every time you point at them, and sooner. Before, moving between the letters could restart the wait. If the taskbar is at the top of the screen, they open below it.
+- The apps table's columns are the same width, and each title sits exactly above its values. A column that needs more room gets it, and the others share the rest equally.
+- Clicking Block and Allow quickly always ends with your last choice.
+- A limit FluxLimiter can't read (such as `abc` or `1,5 MB`) is no longer taken as Unlimited, which removed the limit. The Set limit window tells you, and Apply waits for a valid value.
+- Installing the background service while FluxLimiter runs as administrator hands your limits to it right away, without a restart.
+- Low upload limits slow uploads down instead of stalling them.
+- Apps in folders such as `C:\WindowsApps` are no longer listed as part of Windows.
+- Traffic through a VPN or a Hyper-V switch is counted once in the totals, not twice.
+- The Conn. column counts IPv6 connections too, and apps that only use IPv6 are listed.
+- Traffic of programs that run for a moment (such as `curl` or an updater) shows under their own name instead of System.
+- FluxLimiter no longer asks Windows about programs that have ended, once a second each.
+- An update check or download that stops responding ends with an error after 30 seconds instead of hanging.
+- The dark title bar is never applied to another window that is also titled FluxLimiter.
+- Offline, the toolbar says "No network" instead of "Checking network…" forever.
+- Stopping the background service, or restarting as administrator, no longer leaves a network tracing session running in Windows.
+- A damaged `network_usage.json` is kept as `network_usage.json.corrupt` instead of being overwritten.
+- Daily usage is saved every 15 seconds in the background instead of every second, so a long history no longer slows the window down. Per-app detail is kept for 400 days; the daily totals are kept for good.
+
 ## [1.3.0] - 2026-12-19
 
 Safer service, a tidier apps table, and a quiet animation in the empty corners.

@@ -31,6 +31,10 @@ use fluxlimiter::protocol::{
 };
 use serde_json::{json, Value};
 
+/// How often an engine that holds limits but failed to start is
+/// tried again (by the service, and by the built-in engine).
+pub(crate) const RETRY_EVERY: Duration = Duration::from_secs(30);
+
 /// exe path (lowercase) -> (download KB/s, upload KB/s);
 /// `None` on a side means unlimited there.
 pub type DesiredLimits = BTreeMap<String, (Option<u32>, Option<u32>)>;
@@ -70,6 +74,15 @@ pub struct EngineView {
     pub apps: HashMap<String, LiveLimit>,
 }
 
+impl EngineView {
+    /// Whether `exe` (lowercase path) is really being limited
+    /// now. The engine lists every limit it has been given, even
+    /// when it could not start, so being listed is not enough.
+    pub fn enforces(&self, exe: &str) -> bool {
+        self.connected && self.running && self.apps.contains_key(exe)
+    }
+}
+
 /// Spawn the worker thread. Returns the channel the UI pushes
 /// desired-limit maps into, and the shared view it reads.
 pub fn spawn() -> (Sender<DesiredLimits>, Arc<Mutex<EngineView>>) {
@@ -82,11 +95,12 @@ pub fn spawn() -> (Sender<DesiredLimits>, Arc<Mutex<EngineView>>) {
 
 fn worker(rx: Receiver<DesiredLimits>, view: Arc<Mutex<EngineView>>) {
     let mut desired: DesiredLimits = BTreeMap::new();
-    // The desired map a built-in-engine start last failed for;
-    // a failed start is retried only when the map changes, so
-    // a non-elevated app does not spin on WinDivertOpen.
-    let mut local_failed_for: Option<DesiredLimits> = None;
-    loop {
+    // The desired map a built-in-engine start last failed for,
+    // and when: a failed start is retried when the map changes
+    // or after RETRY_EVERY, so a non-elevated app does not spin
+    // on WinDivertOpen.
+    let mut local_failed: Option<(DesiredLimits, Instant)> = None;
+    'worker: loop {
         // (Re)connect. While disconnected, keep collecting
         // the newest desired map so the first thing sent after
         // a reconnect is current.
@@ -108,16 +122,20 @@ fn worker(rx: Receiver<DesiredLimits>, view: Arc<Mutex<EngineView>>) {
             }
             // No service: with limits to enforce, try the
             // built-in engine (works when this app is
-            // elevated). Success hands the worker over to the
-            // local session for the rest of the process.
-            if !desired.is_empty() && local_failed_for.as_ref() != Some(&desired) {
+            // elevated). It runs until the service appears.
+            let wait = matches!(&local_failed, Some((map, at)) if *map == desired && at.elapsed() < RETRY_EVERY);
+            if !desired.is_empty() && !wait {
                 match start_local_engine(&desired) {
                     Ok(engine) => {
-                        run_local_session(engine, desired, &rx, &view);
-                        return;
+                        let Some(map) = run_local_session(engine, desired, &rx, &view) else {
+                            return;
+                        };
+                        desired = map;
+                        local_failed = None;
+                        continue 'worker;
                     }
                     Err(e) => {
-                        local_failed_for = Some(desired.clone());
+                        local_failed = Some((desired.clone(), Instant::now()));
                         if let Ok(mut v) = view.lock() {
                             v.error = Some(e);
                         }
@@ -197,9 +215,11 @@ fn sync_limits(
                     sent.insert(exe.clone(), *limits);
                 }
                 Some(_) => {
-                    // Refused (e.g. the service is not
-                    // elevated): leave it unsent so a later
-                    // sync retries, but do not spin on it.
+                    // The engine could not start. The service has
+                    // recorded the limit and retries the start on
+                    // its own timer, so do not send it again every
+                    // second; until then Status says `running:
+                    // false` and the UI shows it as saved only.
                     sent.insert(exe.clone(), *limits);
                 }
                 None => return false,
@@ -346,8 +366,12 @@ fn start_local_engine(desired: &DesiredLimits) -> Result<flux_engine::Engine, St
     }
 }
 
-/// The local session: own the in-process engine for the rest
-/// of the process lifetime. Applies desired-map diffs and
+/// The local session: own the in-process engine until the
+/// service answers (it was installed or started while this window
+/// ran). The engine then stops and the newest desired map is
+/// returned for the service: it knew nothing of these limits, so
+/// they used to end when the window closed. `None` when the UI is
+/// gone. Applies desired-map diffs and
 /// publishes the same view shape the pipe path builds from
 /// Status — rates diffed between snapshots, exactly like the
 /// service computes them.
@@ -356,14 +380,26 @@ fn run_local_session(
     mut desired: DesiredLimits,
     rx: &Receiver<DesiredLimits>,
     view: &Arc<Mutex<EngineView>>,
-) {
+) -> Option<DesiredLimits> {
     let mut applied: DesiredLimits = BTreeMap::new();
     for (exe, limits) in &desired {
         applied.insert(exe.clone(), *limits);
     }
     let mut last_counts: HashMap<String, (u64, u64)> = HashMap::new();
     let mut last_at = Instant::now();
+    let mut last_try = Instant::now();
     loop {
+        // Cheap while there is no service: the pipe is missing.
+        if fluxlimiter::svc_link::available() {
+            return Some(desired);
+        }
+        // A limit set below can fail to start the engine (it
+        // stops when the last limit goes): the engine keeps the
+        // limit, and this starts it again.
+        if last_try.elapsed() >= RETRY_EVERY {
+            engine.retry_start();
+            last_try = Instant::now();
+        }
         for (exe, limits) in &desired {
             if applied.get(exe) != Some(limits) {
                 let _ = engine.set_limit(exe, limits.0, limits.1);
@@ -413,7 +449,25 @@ fn run_local_session(
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(map) => desired = map,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listed_limit_is_enforced_only_while_the_engine_runs() {
+        let mut v = EngineView { connected: true, running: true, ..Default::default() };
+        v.apps.insert("c:\\a.exe".to_string(), LiveLimit::default());
+        assert!(v.enforces("c:\\a.exe"));
+        assert!(!v.enforces("c:\\b.exe"));
+        v.running = false;
+        assert!(!v.enforces("c:\\a.exe"));
+        v.running = true;
+        v.connected = false;
+        assert!(!v.enforces("c:\\a.exe"));
     }
 }

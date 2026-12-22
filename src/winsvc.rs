@@ -342,10 +342,20 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
         std::thread::spawn(move || serve(host));
     }
     report(SERVICE_RUNNING, 0);
+    let mut last_try = std::time::Instant::now();
     while !STOP.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(200));
+        // Limits that could not start (e.g. the driver was not
+        // ready at boot) are tried again without waiting for a
+        // window to open or for the user to edit them.
+        if last_try.elapsed() >= crate::engine_client::RETRY_EVERY {
+            host.engine.lock().unwrap_or_else(|e| e.into_inner()).retry_start();
+            last_try = std::time::Instant::now();
+        }
     }
-    drop(host);
+    // Not left to `Host`'s destructor: the pipe threads hold it
+    // too, and they never end.
+    host.etw.stop();
     report(SERVICE_STOPPED, 0);
 }
 
@@ -372,8 +382,17 @@ struct Host {
     /// When this run started (unix seconds): the window
     /// re-baselines its per-app counters when it changes.
     generation: u64,
-    /// pid -> (exe path, creation time), resolved as SYSTEM.
-    paths: Mutex<HashMap<u32, (String, u64)>>,
+    /// Each PID's exe path, resolved as SYSTEM.
+    paths: Mutex<Paths>,
+}
+
+#[derive(Default)]
+struct Paths {
+    known: fluxlimiter::pid_paths::PidPaths,
+    /// pid -> the totals its path was last resolved for. A PID
+    /// without new bytes needs no new look: most of them belong
+    /// to processes that ended long ago.
+    seen: HashMap<u32, (u64, u64)>,
 }
 
 impl Host {
@@ -385,7 +404,7 @@ impl Host {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(1),
-            paths: Mutex::new(HashMap::new()),
+            paths: Mutex::new(Paths::default()),
         }
     }
 
@@ -403,17 +422,21 @@ impl Host {
             "EtwTotals" => {
                 let totals = self.etw.totals();
                 let mut paths = self.paths.lock().unwrap_or_else(|e| e.into_inner());
-                paths.retain(|pid, _| totals.contains_key(pid));
                 let rows: Vec<Value> = totals
                     .iter()
                     .map(|(&pid, &(down, up))| {
-                        let created = fluxlimiter::win_tables::pid_creation(pid);
-                        let fresh = matches!(paths.get(&pid), Some((p, c)) if !p.is_empty() && *c == created);
-                        if !fresh && pid > 4 {
-                            let p = fluxlimiter::win_tables::pid_path(pid);
-                            paths.insert(pid, (p, created));
-                        }
-                        let path = paths.get(&pid).map(|(p, _)| p.as_str()).unwrap_or("");
+                        let path = if pid <= 4 {
+                            String::new()
+                        } else if paths.seen.insert(pid, (down, up)) == Some((down, up)) {
+                            paths.known.path(pid)
+                        } else {
+                            paths.known.resolve(
+                                pid,
+                                fluxlimiter::win_tables::pid_creation(pid),
+                                || fluxlimiter::win_tables::pid_path(pid),
+                                || self.etw.image(pid),
+                            )
+                        };
                         json!([pid, down, up, path])
                     })
                     .collect();

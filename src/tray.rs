@@ -137,7 +137,7 @@ fn find_main(pid: Option<u32>) -> Option<HWND> {
     s.found
 }
 
-fn own_main() -> Option<HWND> {
+pub fn own_main() -> Option<HWND> {
     find_main(Some(std::process::id()))
 }
 
@@ -167,7 +167,9 @@ fn taskbar_tab(hwnd: HWND, add: bool) {
 
 fn restore(hwnd: HWND) {
     unsafe {
-        let _ = ShowWindow(hwnd, SW_RESTORE);
+        // SW_RESTORE also shrinks a maximized window that is
+        // already on screen, so use it only on a minimized one.
+        let _ = ShowWindow(hwnd, if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
         taskbar_tab(hwnd, true);
         let _ = SetForegroundWindow(hwnd);
     }

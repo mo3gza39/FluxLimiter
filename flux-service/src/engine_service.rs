@@ -74,6 +74,15 @@ impl EngineService {
         }
     }
 
+    /// Start the engine again if it holds limits but could not
+    /// start; see `Engine::retry_start`. Called on a timer by
+    /// the installed service (the stand-alone host has none).
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    pub fn retry_start(&self) {
+        self.engine.retry_start();
+    }
+
     #[cfg(windows)]
     fn persist(&self) {
         let list: Vec<PersistedLimit> = self

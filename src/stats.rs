@@ -7,7 +7,9 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use crate::rules::user_data_dir;
 
@@ -29,7 +31,7 @@ pub struct AppDayUsage {
     pub sent: u64,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 struct DailyFile {
     days: BTreeMap<String, DayUsage>,
     /// date -> exe path -> that app's usage for the day.
@@ -43,9 +45,22 @@ pub struct StatsStore {
     path: PathBuf,
     file: DailyFile,
     /// Set when new deltas were folded in since the last
-    /// flush, so the per-second poll only pays the disk
-    /// write when something actually changed.
+    /// save.
     dirty: bool,
+    saved_at: Instant,
+    /// The background save under way; true when it worked.
+    writer: Option<JoinHandle<bool>>,
+}
+
+const SAVE_EVERY: Duration = Duration::from_secs(15);
+/// Per-app history kept, in days (a year and a bit, like the
+/// per-network history). No page looks back further than a month.
+const KEEP_APP_DAYS: usize = 400;
+
+fn write_file(path: &Path, file: &DailyFile) -> bool {
+    let tmp = path.with_extension("json.tmp");
+    serde_json::to_string(file).is_ok_and(|text| std::fs::write(&tmp, text).is_ok())
+        && std::fs::rename(&tmp, path).is_ok()
 }
 
 #[cfg(windows)]
@@ -113,21 +128,8 @@ impl StatsStore {
     }
 
     pub fn load(path: PathBuf) -> Self {
-        // A file that does not parse is quarantined, not
-        // silently replaced: the next flush would otherwise
-        // overwrite the user's whole history without a trace
-        // (the rules store has done it this way all along).
-        let mut file = DailyFile::default();
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            match serde_json::from_str(&text) {
-                Ok(parsed) => file = parsed,
-                Err(_) => {
-                    let bad = path.with_extension("json.corrupt");
-                    let _ = std::fs::rename(&path, bad);
-                }
-            }
-        }
-        Self { path, file, dirty: false }
+        let file = crate::json_store::load_or_quarantine(&path);
+        Self { path, file, dirty: false, saved_at: Instant::now(), writer: None }
     }
 
     pub fn add(&mut self, received_delta: u64, sent_delta: u64) {
@@ -147,16 +149,45 @@ impl StatsStore {
         self.dirty = true;
     }
 
-    pub fn flush(&mut self) {
-        if !self.dirty {
+    /// Save in the background, at most every `SAVE_EVERY`. The
+    /// file holds the whole history, so writing it after every
+    /// one-second poll kept the disk busy and stalled the window.
+    pub fn flush_soon(&mut self) {
+        if !self.dirty || self.saved_at.elapsed() < SAVE_EVERY || self.writer.as_ref().is_some_and(|w| !w.is_finished()) {
             return;
         }
-        let tmp = self.path.with_extension("json.tmp");
-        if let Ok(text) = serde_json::to_string_pretty(&self.file) {
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(&tmp, &self.path);
-                self.dirty = false;
+        self.finish_writer();
+        self.prune();
+        self.dirty = false;
+        self.saved_at = Instant::now();
+        let (path, file) = (self.path.clone(), self.file.clone());
+        self.writer = Some(std::thread::spawn(move || write_file(&path, &file)));
+    }
+
+    /// Save now, before returning. For when the app closes.
+    pub fn flush(&mut self) {
+        self.finish_writer();
+        if self.dirty {
+            self.prune();
+            self.dirty = !write_file(&self.path, &self.file);
+            self.saved_at = Instant::now();
+        }
+    }
+
+    /// Wait for the background save; a failed one stays due.
+    fn finish_writer(&mut self) {
+        if let Some(w) = self.writer.take() {
+            if !w.join().unwrap_or(false) {
+                self.dirty = true;
             }
+        }
+    }
+
+    /// Drop the oldest per-app days beyond `KEEP_APP_DAYS`. The
+    /// daily totals are one short line a day and all stay.
+    fn prune(&mut self) {
+        while self.file.apps.len() > KEEP_APP_DAYS {
+            self.file.apps.pop_first();
         }
     }
 
@@ -369,6 +400,50 @@ mod tests {
         // Date shifting crosses month and year boundaries.
         assert_eq!(date_shift("2026-11-17", -6), "2026-11-11");
         assert_eq!(date_shift("2026-01-01", -1), "2025-12-31");
+    }
+
+    #[test]
+    fn saving_waits_its_turn_runs_behind_and_ends_complete() {
+        let mut s = temp_store("soon");
+        s.add_on("2026-11-17", 1, 1);
+        s.flush_soon();
+        assert!(!s.path.exists(), "saved too early");
+        s.saved_at = Instant::now().checked_sub(SAVE_EVERY).unwrap();
+        s.flush_soon();
+        // Counted while the background save may still run.
+        s.add_on("2026-11-17", 4, 4);
+        s.flush();
+        assert_eq!(StatsStore::load(s.path.clone()).day("2026-11-17"), (5, 5));
+        let _ = std::fs::remove_file(&s.path);
+    }
+
+    #[test]
+    fn a_failed_save_is_tried_again() {
+        let mut s = temp_store("fail");
+        let good = s.path.clone();
+        s.path = good.join("no-such-folder").join("x.json");
+        s.add_on("2026-11-17", 3, 0);
+        s.flush();
+        assert!(s.dirty);
+        s.path = good.clone();
+        s.flush();
+        assert_eq!(StatsStore::load(good.clone()).day("2026-11-17"), (3, 0));
+        let _ = std::fs::remove_file(&good);
+    }
+
+    #[test]
+    fn only_old_per_app_days_are_dropped() {
+        let mut s = temp_store("prune");
+        for i in 0..KEEP_APP_DAYS as i64 + 5 {
+            let d = date_shift("2025-01-01", i);
+            s.add_on(&d, 1, 0);
+            s.add_app_on(&d, "c:\\a.exe", "a.exe", 1, 0);
+        }
+        s.prune();
+        assert_eq!(s.file.apps.len(), KEEP_APP_DAYS);
+        assert!(s.apps_on("2025-01-05").is_empty());
+        assert_eq!(s.apps_on("2025-01-06").len(), 1);
+        assert_eq!(s.day("2025-01-01"), (1, 0));
     }
 
     #[test]

@@ -15,7 +15,7 @@
 
 use eframe::egui;
 use egui::{Color32, RichText, Stroke, Vec2};
-use fluxlimiter::format::{format_bytes, format_speed, limit_label, parse_limit_kbps, LIMIT_PRESETS_KBPS};
+use fluxlimiter::format::{format_bytes, format_speed, limit_label, parse_limit, parse_limit_kbps, LimitText, LIMIT_PRESETS_KBPS};
 use fluxlimiter::monitor::{AppTraffic, NetworkMonitor, Snapshot};
 use fluxlimiter::connections::{endpoint, ConnRow};
 use fluxlimiter::rules::{ProfileId, Rule, RulesStore};
@@ -1053,31 +1053,36 @@ impl Default for FluxApp {
 /// the taskbar's network name, so it reports the real
 /// SSID on Wi-Fi and the network name on a cable. The
 /// `netsh wlan` parse below stays as a fallback for when
-/// the COM call fails outright. Nothing found returns
-/// None and the card falls back to a generic label.
+/// the COM call fails outright.
 fn spawn_net_info_refresh(slot: &Arc<Mutex<Option<(String, bool)>>>) {
     let slot = slot.clone();
     std::thread::spawn(move || {
+        // `None` in the slot means "not asked yet", so an answer
+        // is always stored: offline used to look like a query that
+        // never ended.
         let info = query_net_info();
         if let Ok(mut g) = slot.lock() {
-            *g = info;
+            *g = Some(info);
         }
     });
 }
 
 #[cfg(windows)]
-fn query_net_info() -> Option<(String, bool)> {
-    network_name_nlm().or_else(query_net_info_netsh)
+fn query_net_info() -> (String, bool) {
+    match network_name_nlm() {
+        Some(Some(name)) => (name, true),
+        Some(None) => ("No network".to_string(), false),
+        None => query_net_info_netsh().unwrap_or_else(|| ("Unknown network".to_string(), false)),
+    }
 }
 
 /// The Network List Manager lookup (COM, worker thread
 /// only): the first connected network's name — for Wi-Fi
-/// that name IS the SSID — plus `true`, because a network
-/// returned by the connected enumeration is by definition
-/// connected. Any failure along the way returns None so
-/// the caller falls back to the netsh parse.
+/// that name IS the SSID — or `Some(None)` when Windows says
+/// that none is connected. Any failure along the way returns
+/// None so the caller falls back to the netsh parse.
 #[cfg(windows)]
-fn network_name_nlm() -> Option<(String, bool)> {
+fn network_name_nlm() -> Option<Option<String>> {
     use windows::Win32::Networking::NetworkListManager::{
         INetwork, INetworkListManager, NetworkListManager, NLM_ENUM_NETWORK_CONNECTED,
     };
@@ -1086,19 +1091,21 @@ fn network_name_nlm() -> Option<(String, bool)> {
     };
     unsafe {
         let init = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-        let result = (|| -> Option<(String, bool)> {
+        let result = (|| -> Option<Option<String>> {
             let mgr: INetworkListManager =
                 CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL).ok()?;
             let en = mgr.GetNetworks(NLM_ENUM_NETWORK_CONNECTED).ok()?;
             let mut arr: [Option<INetwork>; 1] = [None];
             let mut fetched: u32 = 0;
             en.Next(&mut arr, Some(&mut fetched)).ok()?;
-            let net = arr[0].take()?;
+            let Some(net) = arr[0].take() else {
+                return Some(None);
+            };
             let name = net.GetName().ok()?.to_string();
             if name.is_empty() {
                 return None;
             }
-            Some((name, true))
+            Some(Some(name))
         })();
         if init {
             CoUninitialize();
@@ -1136,8 +1143,8 @@ fn query_net_info_netsh() -> Option<(String, bool)> {
 }
 
 #[cfg(not(windows))]
-fn query_net_info() -> Option<(String, bool)> {
-    None
+fn query_net_info() -> (String, bool) {
+    ("Unknown network".to_string(), false)
 }
 
 /// (bright, deep) gradient pair per profile — the Profiles
@@ -1192,8 +1199,6 @@ fn profile_icon(id: ProfileId) -> (&'static str, &'static str) {
 /// can retry on later frames.
 #[cfg(windows)]
 fn set_titlebar_theme(dark: bool) -> bool {
-    use windows::core::PCWSTR;
-    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
     #[link(name = "dwmapi")]
     extern "system" {
         fn DwmSetWindowAttribute(
@@ -1203,10 +1208,11 @@ fn set_titlebar_theme(dark: bool) -> bool {
             sz: u32,
         ) -> i32;
     }
-    let title: Vec<u16> = "FluxLimiter\0".encode_utf16().collect();
-    let hwnd = match unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) } {
-        Ok(h) if !h.0.is_null() => h,
-        _ => return false,
+    // This process's own window, not the first one with our
+    // title: an Explorer window on a "FluxLimiter" folder has the
+    // same title and was tinted instead.
+    let Some(hwnd) = tray::own_main() else {
+        return false;
     };
     let h = hwnd.0 as isize;
     let on: i32 = if dark { 1 } else { 0 };
@@ -1231,7 +1237,8 @@ fn private_path(text: &str) -> String {
     for var in ["APPDATA", "LOCALAPPDATA", "USERPROFILE"] {
         if let Some(base) = std::env::var_os(var) {
             let base = base.to_string_lossy().to_string();
-            if !base.is_empty() && text.to_ascii_lowercase().starts_with(&base.to_ascii_lowercase()) {
+            let base = base.trim_end_matches('\\');
+            if fluxlimiter::guard::is_inside(text, base) {
                 return format!("%{var}%{}", &text[base.len()..]);
             }
         }
@@ -1377,9 +1384,7 @@ fn app_category(app: &AppTraffic) -> &'static str {
     static ROOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let root = ROOT
         .get_or_init(|| std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string()));
-    let p = app.exe_path.replace('/', "\\").to_lowercase();
-    let r = root.replace('/', "\\").to_lowercase();
-    if p.starts_with(&r) {
+    if fluxlimiter::guard::is_inside(&app.exe_path, root) {
         "System"
     } else {
         "User"
@@ -1477,8 +1482,7 @@ impl FluxApp {
             let name = app_name_for_key(&self.snap.apps, key);
             self.stats.add_app(key, &name, *dd, *du);
         }
-        // Writes only when new deltas actually landed.
-        self.stats.flush();
+        self.stats.flush_soon();
         self.history.push((self.snap.down_bps as f32, self.snap.up_bps as f32));
         // Per-app live history for the app pane's chart (last
         // 60 polls); apps that left the list drop theirs.
@@ -1510,14 +1514,10 @@ impl FluxApp {
     /// Small muted card label, the design's section voice.
     /// The line under a limit / block: what will actually
     /// happen to it right now. `true` = warning styling
-    /// (the engine could not start, so nothing is enforced).
+    /// (no engine is running, so nothing is enforced).
     fn limit_notice(&self, has_limit: bool) -> (&'static str, bool) {
-        let engine_err = self
-            .engine_view
-            .lock()
-            .map(|v| v.error.is_some() && !v.running)
-            .unwrap_or(false);
-        if has_limit && engine_err {
+        let running = self.engine_view.lock().map(|v| v.connected && v.running).unwrap_or(false);
+        if has_limit && !running {
             ("Limit saved, but not enforced: install the FluxLimiter service (Options) or run as administrator.", true)
         } else if has_limit {
             ("Limits are enforced by the engine (the FluxLimiter service, or this window run as administrator).", false)
@@ -1967,6 +1967,13 @@ impl FluxApp {
                                 *text = "Unlimited".to_string();
                             }
                         });
+                        if parse_limit(text) == LimitText::Invalid {
+                            ui.label(
+                                RichText::new("Not a valid limit. Enter a number above 0, or Unlimited.")
+                                    .color(danger_text())
+                                    .size(11.5),
+                            );
+                        }
                         ui.add_space(4.0);
                     }
 
@@ -2001,30 +2008,34 @@ impl FluxApp {
                     // Footer: the concept's Cancel / primary pair.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if pages::cbutton(ui, "Apply", true, false).clicked() {
-                            apply = true;
-                        }
+                        let valid = [&q.down_text, &q.up_text].into_iter().all(|t| parse_limit(t) != LimitText::Invalid);
+                        ui.add_enabled_ui(valid, |ui| {
+                            if pages::cbutton(ui, "Apply", true, false).clicked() {
+                                apply = true;
+                            }
+                        });
                         if pages::cbutton(ui, "Cancel", false, false).clicked() {
                             cancel = true;
                         }
                     });
                 });
             if apply {
+                let (down, up) = (parse_limit_kbps(&q.down_text), parse_limit_kbps(&q.up_text));
                 if let Some(t) = q.target.filter(|t| *t != self.rules.active_profile()) {
                     // "Add to profile" save: lands in that
                     // profile's set only. Its block is NOT
                     // queued — activating the profile applies
                     // it (activation reconciles the firewall).
                     let mut rule = self.rules.get_in_profile(t, &q.exe_path, &q.name);
-                    rule.limit_down_kbps = parse_limit_kbps(&q.down_text);
-                    rule.limit_up_kbps = parse_limit_kbps(&q.up_text);
+                    rule.limit_down_kbps = down;
+                    rule.limit_up_kbps = up;
                     rule.blocked = q.blocked;
                     self.rules.set_in_profile(t, rule);
                 } else {
                     let mut rule = self.rules.get_or_default(&q.exe_path, &q.name);
                     let prev_blocked = rule.blocked;
-                    rule.limit_down_kbps = parse_limit_kbps(&q.down_text);
-                    rule.limit_up_kbps = parse_limit_kbps(&q.up_text);
+                    rule.limit_down_kbps = down;
+                    rule.limit_up_kbps = up;
                     rule.blocked = q.blocked;
                     self.rules.set(rule);
                     if q.blocked != prev_blocked {
@@ -2139,6 +2150,26 @@ impl FluxApp {
 
 }
 
+static FW_TICKETS: std::sync::LazyLock<Mutex<fluxlimiter::latest::Tickets>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Run firewall jobs one after the other, in the order they were
+/// queued. A thread per job left the order to chance: Block then
+/// Allow could end with the app still blocked.
+fn run_in_order(job: impl FnOnce() + Send + 'static) {
+    type Job = Box<dyn FnOnce() + Send>;
+    static JOBS: std::sync::LazyLock<Mutex<std::sync::mpsc::Sender<Job>>> = std::sync::LazyLock::new(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        std::thread::spawn(move || {
+            for job in rx {
+                job();
+            }
+        });
+        Mutex::new(tx)
+    });
+    let _ = JOBS.lock().unwrap_or_else(|e| e.into_inner()).send(Box::new(job));
+}
+
 /// Queue a firewall apply for a block toggle on a worker thread
 /// (the UAC prompt must not freeze the UI thread). The outcome
 /// lands in `slot` as (message, is_error) for the banner area.
@@ -2158,7 +2189,15 @@ fn queue_firewall(
     if let Ok(mut m) = states.lock() {
         m.insert(exe.clone(), FwState::Pending);
     }
-    std::thread::spawn(move || {
+    let ticket = FW_TICKETS.lock().unwrap_or_else(|e| e.into_inner()).issue(&exe);
+    let is_latest = move |exe: &str| FW_TICKETS.lock().unwrap_or_else(|e| e.into_inner()).is_latest(exe, ticket);
+    run_in_order(move || {
+        // Clicked again before this one's turn came: the newer
+        // change decides, so do not touch the firewall (or show
+        // another prompt) for this one.
+        if !is_latest(&exe) {
+            return;
+        }
         // The service (SYSTEM) applies it without a prompt
         // when it runs; otherwise netsh with a UAC prompt.
         #[cfg(windows)]
@@ -2171,6 +2210,11 @@ fn queue_firewall(
         #[cfg(not(windows))]
         let via_service: Option<Result<String, String>> = None;
         let result = via_service.unwrap_or_else(|| fluxlimiter::firewall::set_blocked(&exe, blocked));
+        // A newer click is waiting: the row stays pending and
+        // that one reports the outcome.
+        if !is_latest(&exe) {
+            return;
+        }
         let note = match &result {
             Ok(path) => (
                 if blocked {
@@ -2359,6 +2403,10 @@ fn app_context_menu(
 
 
 impl eframe::App for FluxApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_usage();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.ctx_handle = ctx.clone();
         self.tray_tick(ctx);
@@ -2460,7 +2508,10 @@ impl eframe::App for FluxApp {
         if let Some(action) = self.strip_action.lock().ok().and_then(|mut s| s.take()) {
             match action {
                 StripAction::FocusMain => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    // Not ViewportCommand::Focus: it ignores a
+                    // minimized window, which is also what "in
+                    // the tray" is.
+                    tray::show_main();
                 }
                 StripAction::ToggleBits => self.use_bits = !self.use_bits,
                 StripAction::HideStrip => self.show_strip = false,

@@ -34,7 +34,7 @@
 //!   was a hazard: one class serving two windows with
 //!   different create parameters). It is a layered,
 //!   click-through popup showing today's / this month's
-//!   usage after ~0.6 s of hovering.
+//!   usage after ~0.4 s of hovering.
 //! * The whole dock thread runs under catch_unwind: a panic
 //!   can never take the app down, and it leaves a line in
 //!   dock.log instead of failing silently. The dock only
@@ -149,6 +149,9 @@ struct DockRt {
     /// GetTickCount64 when the mouse entered; 0 = not hovering.
     hover_since: u64,
     hover_shown: bool,
+    /// GetTickCount64 when the balloon was last drawn.
+    hover_drawn: u64,
+    menu_open: bool,
 }
 
 impl DockRt {
@@ -167,6 +170,8 @@ impl DockRt {
             logged_waiting: false,
             hover_since: 0,
             hover_shown: false,
+            hover_drawn: 0,
+            menu_open: false,
         }
     }
 }
@@ -299,6 +304,7 @@ unsafe fn run(shared: Arc<DockShared>) {
     }
 
     SetTimer(hwnd, 1, 500, None);
+    SetTimer(hwnd, HOVER_TIMER, 100, None);
     log_line("dock thread started (rebuilt dock)");
 
     let mut msg = MSG::default();
@@ -822,6 +828,51 @@ unsafe fn hide_balloon() {
     });
 }
 
+/// The timer that watches the mouse (the other one, id 1, keeps
+/// the dock in place twice a second).
+const HOVER_TIMER: usize = 2;
+/// How long the mouse rests on the dock before the balloon shows.
+const HOVER_DELAY_MS: u64 = 400;
+/// How often a shown balloon is redrawn with fresh numbers.
+const HOVER_REDRAW_MS: u64 = 500;
+
+/// The hover balloon, driven ONLY by polling the cursor against
+/// the dock's rect. Mouse messages are not used at all: on
+/// Windows 11 the dock's background is keyed out, and keyed-out
+/// pixels are transparent to the mouse, so Windows reports "the
+/// mouse left" whenever it crosses from a letter to the gap next
+/// to it. Listening to that restarted the delay again and again,
+/// and the balloon often never came.
+unsafe fn hover_tick(hwnd: HWND, shared: &DockShared) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, IsWindowVisible};
+    let mut cursor = POINT::default();
+    let (since, shown, drawn, menu_open) = RT.with(|rt| {
+        let rt = rt.borrow();
+        (rt.hover_since, rt.hover_shown, rt.hover_drawn, rt.menu_open)
+    });
+    let inside = shared.visible.load(Ordering::Relaxed)
+        && !menu_open
+        && IsWindowVisible(hwnd).as_bool()
+        && GetCursorPos(&mut cursor).is_ok()
+        && win_rect(hwnd).is_some_and(|r| {
+            cursor.x >= r.left && cursor.x < r.right && cursor.y >= r.top && cursor.y < r.bottom
+        });
+    let now = windows::Win32::System::SystemInformation::GetTickCount64();
+    if !inside {
+        if since != 0 || shown {
+            hide_balloon();
+        }
+    } else if since == 0 {
+        RT.with(|rt| rt.borrow_mut().hover_since = now);
+    } else if now >= since + HOVER_DELAY_MS && (!shown || now >= drawn + HOVER_REDRAW_MS) {
+        // `hover_shown` is set by render_balloon once it is
+        // really up, so a failed try is repeated next tick.
+        RT.with(|rt| rt.borrow_mut().hover_drawn = now);
+        render_balloon(hwnd, shared);
+    }
+}
+
 /// Per-tick maintenance: dock if needed, follow tray changes,
 /// and only mark `active` once the window is verifiably on
 /// the taskbar (visible + intersecting it).
@@ -1169,7 +1220,8 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         DIB_RGB_COLORS, FW_BOLD, TRANSPARENT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        ShowWindow, UpdateLayeredWindow, SW_SHOWNOACTIVATE, ULW_ALPHA,
+        SetWindowPos, UpdateLayeredWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_SHOWWINDOW, ULW_ALPHA,
     };
     let b = RT.with(|rt| rt.borrow().balloon);
     if b.0.is_null() {
@@ -1296,7 +1348,11 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
             }
         }
     }
-    let dst = POINT { x: dock_rect.right - w, y: tray_rect.top - h - 4 };
+    // Above the taskbar, or below it when the bar is at the top
+    // of the screen (above would be off the screen).
+    let above = tray_rect.top - h - 4;
+    let y = if tray_rect.top <= 0 { tray_rect.bottom + 4 } else { above };
+    let dst = POINT { x: dock_rect.right - w, y };
     let size = SIZE { cx: w, cy: h };
     let src_pt = POINT { x: 0, y: 0 };
     let blend = BLENDFUNCTION {
@@ -1305,7 +1361,7 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         SourceConstantAlpha: 255,
         AlphaFormat: AC_SRC_ALPHA as u8,
     };
-    let _ = UpdateLayeredWindow(
+    let drawn = UpdateLayeredWindow(
         b,
         screen,
         Some(&dst),
@@ -1316,11 +1372,13 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         Some(&blend),
         ULW_ALPHA,
     );
-    let first_show = RT.with(|rt| !rt.borrow().hover_shown);
-    if first_show {
+    // Show it on top of the other always-on-top windows too: the
+    // taskbar and the dock put themselves in front regularly.
+    let up = drawn.is_ok()
+        && SetWindowPos(b, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW).is_ok();
+    if up && RT.with(|rt| !std::mem::replace(&mut rt.borrow_mut().hover_shown, true)) {
         log_line("hover balloon shown");
     }
-    let _ = ShowWindow(b, SW_SHOWNOACTIVATE);
     let _ = SelectObject(mem, old_bmp);
     let _ = DeleteObject(title_font);
     let _ = DeleteObject(body_font);
@@ -1381,9 +1439,8 @@ unsafe fn dock_wnd_proc(
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::LRESULT;
-    use windows::Win32::UI::Controls::WM_MOUSELEAVE;
     use windows::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, PostQuitMessage, WM_CREATE, WM_DESTROY, WM_MOUSEMOVE, WM_PAINT,
+        DefWindowProcW, PostQuitMessage, WM_CREATE, WM_DESTROY, WM_PAINT,
         WM_RBUTTONUP, WM_TIMER,
     };
     match msg {
@@ -1399,50 +1456,16 @@ unsafe fn dock_wnd_proc(
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, shared as *const DockShared as isize);
             LRESULT(0)
         }
+        x if x == WM_TIMER && wparam.0 == HOVER_TIMER => {
+            if let Some(shared) = shared_of(hwnd) {
+                hover_tick(hwnd, shared);
+            }
+            LRESULT(0)
+        }
         x if x == WM_TIMER => {
             if let Some(shared) = shared_of(hwnd) {
                 adjust(hwnd, shared);
                 if shared.visible.load(Ordering::Relaxed) {
-                    // Hover balloon, tracked by POLLING the
-                    // cursor against the dock's rect. Message-
-                    // based tracking (WM_MOUSEMOVE/LEAVE) is
-                    // unreliable here by design: in Win11 mode
-                    // the dock's background is the layered
-                    // color key, and keyed-out pixels are
-                    // transparent to mouse hit-testing — mouse
-                    // messages only ever fire over the text
-                    // glyphs themselves, so hovering the gaps
-                    // between the lines looked like "not
-                    // hovering" and the balloon came and went.
-                    // The poll treats the whole rect as the
-                    // hover zone and self-heals every tick.
-                    use windows::Win32::Foundation::POINT;
-                    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
-                    let mut cursor = POINT::default();
-                    let inside = unsafe { GetCursorPos(&mut cursor).is_ok() }
-                        && win_rect(hwnd).is_some_and(|r| {
-                            cursor.x >= r.left
-                                && cursor.x < r.right
-                                && cursor.y >= r.top
-                                && cursor.y < r.bottom
-                        });
-                    let now = windows::Win32::System::SystemInformation::GetTickCount64();
-                    let (since, shown) = RT.with(|rt| {
-                        let rt = rt.borrow();
-                        (rt.hover_since, rt.hover_shown)
-                    });
-                    if inside {
-                        if since == 0 {
-                            RT.with(|rt| rt.borrow_mut().hover_since = now);
-                        } else if !shown && now >= since + 600 {
-                            RT.with(|rt| rt.borrow_mut().hover_shown = true);
-                            render_balloon(hwnd, shared);
-                        } else if shown {
-                            render_balloon(hwnd, shared);
-                        }
-                    } else if since != 0 || shown {
-                        hide_balloon();
-                    }
                     if RT.with(|rt| rt.borrow().is_popup) {
                         render_layered(hwnd);
                     } else {
@@ -1470,33 +1493,14 @@ unsafe fn dock_wnd_proc(
             }
             LRESULT(0)
         }
-        x if x == WM_MOUSEMOVE => {
-            use windows::Win32::UI::Input::KeyboardAndMouse::{
-                TrackMouseEvent, TRACKMOUSEEVENT, TME_LEAVE,
-            };
-            let hovering = RT.with(|rt| rt.borrow().hover_since != 0);
-            if !hovering {
-                RT.with(|rt| {
-                    rt.borrow_mut().hover_since =
-                        windows::Win32::System::SystemInformation::GetTickCount64()
-                });
-                let mut tme = TRACKMOUSEEVENT {
-                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd,
-                    dwHoverTime: 0,
-                };
-                let _ = TrackMouseEvent(&mut tme);
-            }
-            LRESULT(0)
-        }
-        x if x == WM_MOUSELEAVE => {
-            hide_balloon();
-            LRESULT(0)
-        }
         x if x == WM_RBUTTONUP => {
             if let Some(shared) = shared_of(hwnd) {
+                // The menu runs its own message loop, timers
+                // included: no balloon over it.
+                hide_balloon();
+                RT.with(|rt| rt.borrow_mut().menu_open = true);
                 show_menu(hwnd, shared);
+                RT.with(|rt| rt.borrow_mut().menu_open = false);
             }
             LRESULT(0)
         }
