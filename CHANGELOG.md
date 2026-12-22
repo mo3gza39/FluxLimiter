@@ -6,6 +6,8 @@ All notable changes to FluxLimiter are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-22
+
 ### Fixed
 - **Block no longer reports a failure when it worked.** FluxLimiter checked its firewall rules in a way that never showed which program they block, so every block ended with "could not be verified". It now reads the rules from Windows Firewall directly, which also works for folders with Arabic or other non-English names.
 - **Limits that couldn't start are tried again** every 30 seconds. Before, one failed start (for example while Windows was still booting) left every limit off until you edited one.
@@ -114,7 +116,8 @@ A fresh new look, built around one main page that shows all your apps.
 - FluxLimiter becomes a single exe with nothing extra to install.
 - Live traffic for every app, daily history, blocking, profiles, a monthly data quota and the speeds next to the clock.
 
-[Unreleased]: https://github.com/mo3gza39/FluxLimiter/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/mo3gza39/FluxLimiter/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/mo3gza39/FluxLimiter/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/mo3gza39/FluxLimiter/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/mo3gza39/FluxLimiter/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/mo3gza39/FluxLimiter/compare/v1.1.0...v1.2.0
