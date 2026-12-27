@@ -44,12 +44,15 @@ jobs:
       - name: Clippy
         shell: pwsh
         run: |
-          $out = cargo clippy --release --locked -p fluxlimiter -p flux-engine --all-targets --message-format=short -- -D warnings 2>&1
+          $raw = & cargo clippy --release --locked -p fluxlimiter -p flux-engine --all-targets --message-format=short -- -D warnings 2>&1
           $code = $LASTEXITCODE
-          $out | ForEach-Object {
-            Write-Host $_
-            if ($_ -match '^([^:]+):(\d+):(\d+): (error.*)$') {
-              Write-Host "::error file=$($Matches[1]),line=$($Matches[2])::$($Matches[4])"
+          $lines = $raw | ForEach-Object { $_.ToString() }
+          $lines | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $errs = $lines | Where-Object { $_ -match 'error' } | Select-Object -First 10
+            if ($errs.Count -eq 0) { $errs = $lines | Select-Object -Last 8 }
+            foreach ($e in $errs) {
+              Write-Host "::error::$e"
             }
           }
           exit $code
