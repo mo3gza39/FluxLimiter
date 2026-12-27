@@ -42,7 +42,17 @@ jobs:
           components: clippy
 
       - name: Clippy
-        run: cargo clippy --release --locked -p fluxlimiter -p flux-engine --all-targets -- -D warnings
+        shell: pwsh
+        run: |
+          $out = cargo clippy --release --locked -p fluxlimiter -p flux-engine --all-targets --message-format=short -- -D warnings 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object {
+            Write-Host $_
+            if ($_ -match '^([^:]+):(\d+):(\d+): (error.*)$') {
+              Write-Host "::error file=$($Matches[1]),line=$($Matches[2])::$($Matches[4])"
+            }
+          }
+          exit $code
 
       - name: Test
         run: cargo test --release --locked -p fluxlimiter -p flux-engine
@@ -56,10 +66,9 @@ jobs:
       # Every push to main replaces the exe in ONE rolling pre-release,
       # "nightly", so test builds never pile up on the Releases page
       # or take "Latest" from a versioned release (release.yml).
-      # Pull requests only build and test. A failed build's log stays
-      # in the run's own output.
+      # Pull requests and feature branches only build and test.
       - name: Publish exe to the nightly pre-release
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

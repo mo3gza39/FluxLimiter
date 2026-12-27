@@ -1,4 +1,4 @@
-use crate::apps_page::{content_frame, search_box};
+use crate::apps_page::content_frame;
 use crate::*;
 use super::*;
 
