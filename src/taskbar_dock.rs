@@ -1074,7 +1074,7 @@ unsafe fn paint(hwnd: HWND) {
 unsafe fn render_layered(hwnd: HWND) {
     use windows::Win32::Foundation::{COLORREF, POINT, SIZE};
     use windows::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC,
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC,
         ReleaseDC, SelectObject, SetBkMode, SetTextColor, TextOutW, BITMAPINFO, BITMAPINFOHEADER,
         BI_RGB, BLENDFUNCTION, AC_SRC_ALPHA, AC_SRC_OVER, DIB_RGB_COLORS, TRANSPARENT,
     };
@@ -1142,6 +1142,7 @@ unsafe fn render_layered(hwnd: HWND) {
     }
     let _ = SelectObject(mem, old_font);
     let _ = DeleteObject(font);
+    let _ = GdiFlush();
 
     // GDI drew grayscale-antialiased white text: RGB=white and
     // the AA coverage sits in each pixel's luminance. Convert
@@ -1214,7 +1215,7 @@ unsafe fn render_layered(hwnd: HWND) {
 unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
     use windows::Win32::Foundation::{COLORREF, POINT, SIZE};
     use windows::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, GetDC,
+        CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, GdiFlush, GetDC,
         GetTextExtentPoint32W, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TextOutW,
         BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, AC_SRC_ALPHA, AC_SRC_OVER,
         DIB_RGB_COLORS, FW_BOLD, TRANSPARENT,
@@ -1327,6 +1328,13 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         let _ = TextOutW(mem, 13, 9 + 23 + i as i32 * 20, &wl[..wl.len().saturating_sub(1)]);
     }
     let _ = SelectObject(mem, old_font);
+    // GDI TextOutW zeroes the alpha byte of the pixels it draws on a
+    // 32bpp DIB. Flush GDI and restore opaque alpha before the
+    // rounded-corner pass so light-mode dark text isn't transparent.
+    let _ = GdiFlush();
+    for chunk in px.chunks_exact_mut(4) {
+        chunk[3] = 255;
+    }
     // Rounded-corner cut: fade the alpha across the corner
     // radius using the rounded-box distance field.
     let radius = 9.0f32;
@@ -1352,7 +1360,7 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
     // of the screen (above would be off the screen).
     let above = tray_rect.top - h - 4;
     let y = if tray_rect.top <= 0 { tray_rect.bottom + 4 } else { above };
-    let dst = POINT { x: dock_rect.right - w, y };
+    let dst = POINT { x: (dock_rect.right - w).max(0), y };
     let size = SIZE { cx: w, cy: h };
     let src_pt = POINT { x: 0, y: 0 };
     let blend = BLENDFUNCTION {
@@ -1388,11 +1396,11 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
 }
 
 unsafe fn show_menu(hwnd: HWND, shared: &DockShared) {
-    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, SetForegroundWindow,
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW, SetForegroundWindow,
         TrackPopupMenu, MF_CHECKED, MF_STRING, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-        TPM_RIGHTBUTTON,
+        TPM_RIGHTBUTTON, WM_NULL,
     };
     let menu = CreatePopupMenu().unwrap_or_default();
     if menu.is_invalid() {
@@ -1422,6 +1430,7 @@ unsafe fn show_menu(hwnd: HWND, shared: &DockShared) {
         hwnd,
         None,
     );
+    let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
     let _ = DestroyMenu(menu);
     match cmd.0 as u32 {
         MENU_OPEN => shared.set_action(StripAction::FocusMain),

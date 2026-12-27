@@ -52,15 +52,19 @@ pub struct StatsStore {
     writer: Option<JoinHandle<bool>>,
 }
 
-const SAVE_EVERY: Duration = Duration::from_secs(15);
+const SAVE_EVERY: Duration = Duration::from_secs(120);
 /// Per-app history kept, in days (a year and a bit, like the
 /// per-network history). No page looks back further than a month.
 const KEEP_APP_DAYS: usize = 400;
 
 fn write_file(path: &Path, file: &DailyFile) -> bool {
     let tmp = path.with_extension("json.tmp");
-    serde_json::to_string(file).is_ok_and(|text| std::fs::write(&tmp, text).is_ok())
-        && std::fs::rename(&tmp, path).is_ok()
+    let ok = serde_json::to_string(file).is_ok_and(|text| std::fs::write(&tmp, text).is_ok())
+        && std::fs::rename(&tmp, path).is_ok();
+    if !ok {
+        crate::error_log::record("save", &format!("failed to save {}", path.display()));
+    }
+    ok
 }
 
 #[cfg(windows)]

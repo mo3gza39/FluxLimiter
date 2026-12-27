@@ -50,7 +50,13 @@ fn round_trip(file: &mut std::fs::File, id: u64, command: &str, body: Value) -> 
     }
     let mut payload = vec![0u8; len as usize];
     file.read_exact(&mut payload).ok()?;
-    decode_response(&payload)
+    let resp = decode_response(&payload)?;
+    if !resp.ok {
+        if let Some(err) = resp.error.as_deref() {
+            crate::error_log::record("pipe", &format!("{command}: {err}"));
+        }
+    }
+    Some(resp)
 }
 
 /// Whether the service's pipe answers right now.

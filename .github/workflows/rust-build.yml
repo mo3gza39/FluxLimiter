@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - "src/**"
+      - "flux-engine/**"
       - "assets/**"
       - "tests/**"
       - "Cargo.toml"
@@ -18,6 +19,7 @@ on:
   pull_request:
     paths:
       - "src/**"
+      - "flux-engine/**"
       - "assets/**"
       - "tests/**"
       - "Cargo.toml"
@@ -40,10 +42,10 @@ jobs:
           components: clippy
 
       - name: Clippy
-        run: cargo clippy --release --locked --all-targets -- -D warnings
+        run: cargo clippy --release --locked -p fluxlimiter -p flux-engine --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --release --locked
+        run: cargo test --release --locked -p fluxlimiter -p flux-engine
 
       - name: Build release
         run: cargo build --release --locked

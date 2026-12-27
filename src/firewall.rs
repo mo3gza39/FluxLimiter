@@ -1,23 +1,17 @@
-//! Windows Firewall enforcement for blocked rules, applied by
-//! the GUI itself (standalone mode) through `netsh advfirewall`,
-//! elevated with the "runas" verb — the user approves a UAC
-//! prompt per change. One block rule per direction, named after
-//! the executable so it can be found and removed again.
+//! Windows Firewall enforcement for blocked rules, applied through
+//! the Windows Firewall COM API (`INetFwPolicy2` / `INetFwRule`).
 //!
-//! The flow first checks (unelevated) whether each rule already
-//! exists, so a toggle only prompts for the changes it actually
-//! needs, and afterwards verifies the final state — a rule that
-//! claims success but is not really there is reported as an
-//! error, not hidden. The permanent home for this is the
-//! service (SYSTEM, no prompts); until the GUI is wired to the
-//! service, this keeps Block honest instead of saved-only.
+//! When running elevated (inside the `SYSTEM` service or an
+//! elevated window), rules are added and removed directly via COM —
+//! no `cmd.exe`, no `netsh`, no temp files, and no shell quoting.
+//! When running unelevated without the service, the window relaunches
+//! itself once with UAC (`--set-blocked`) so the elevated child
+//! performs the exact same COM mutation and exits.
+//!
+//! One block rule per direction, named after a stable hash of the
+//! executable path so it can be found and removed reliably.
 
-/// Short stable hash of the exe path (djb2, hex). Rule names
-/// carry this instead of the raw path: full paths in rule names
-/// made names long and full of characters (`|`, spaces,
-/// backslashes) that netsh's parser can trip on — an `add rule`
-/// for brave.exe was seen failing with exit 1 while deletes of
-/// the same-named rules worked.
+/// Short stable hash of the exe path (djb2, hex).
 #[cfg(windows)]
 fn path_hash(exe_path: &str) -> String {
     let mut h: u32 = 5381;
@@ -42,91 +36,74 @@ fn legacy_rule_name(exe_path: &str, dir: &str) -> String {
 /// executable. On success returns the executable path the rules
 /// point at, verified by reading the rules back.
 pub fn set_blocked(exe_path: &str, blocked: bool) -> Result<String, String> {
-    // The path is interpolated into an elevated cmd.exe
-    // command line (see run_netsh). cmd metacharacters or a
-    // quote in it could break out of the program="..."
-    // quoting and run arbitrary commands as Administrator,
-    // so refuse them outright: a real executable path never
-    // contains them (a quote is illegal in Windows file
-    // names, and & | % ^ < > do not appear in install
-    // paths) — the realistic source is a hand-edited
-    // rules.json entry.
-    if exe_path
-        .chars()
-        .any(|c| matches!(c, '"' | '&' | '|' | '%' | '^' | '<' | '>') || c.is_control())
-    {
+    if exe_path.trim().is_empty() {
+        return Err("refused: no executable path given".to_string());
+    }
+    if exe_path.chars().any(|c| c == '"' || c.is_control()) {
         return Err(format!(
-            "refused: this path contains characters that cannot be used safely: {exe_path}"
+            "refused: this path contains invalid characters: {exe_path}"
         ));
     }
-    // Serialize applies: rapid toggles from several rows
-    // must not interleave their netsh runs and read-backs.
+    // Serialize applies: rapid toggles from several rows must not
+    // interleave their firewall updates and read-backs.
     static FW_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = FW_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     #[cfg(windows)]
     {
-        // Clean up rules left by the first builds' name scheme,
-        // so an old rule can never keep an app blocked (or
-        // half-blocked) after the toggle says otherwise.
-        for dir in ["out", "in"] {
-            let legacy = legacy_rule_name(exe_path, dir);
-            if inspect_rule(&legacy, exe_path)?.0 {
-                let _ = run_netsh(
-                    &format!("advfirewall firewall delete rule name=\"{legacy}\""),
-                    true,
-                );
-            }
-        }
-        for dir in ["out", "in"] {
-            let name = rule_name(exe_path, dir);
-            let (exists, blocks) = inspect_rule(&name, exe_path)?;
-            if blocked {
-                if exists && !blocks {
-                    // A rule under our name that does not block
-                    // this program (another path, turned off or
-                    // set to allow): replace it.
-                    run_netsh(&format!("advfirewall firewall delete rule name=\"{name}\""), true)?;
-                    run_netsh(&add_params(&name, dir, exe_path), false)?;
-                } else if !exists {
-                    run_netsh(&add_params(&name, dir, exe_path), false)?;
+        let res = (|| -> Result<String, String> {
+            if unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() } {
+                apply_com(exe_path, blocked)?;
+            } else {
+                // Pre-check unelevated so a no-op toggle never pops a
+                // pointless UAC prompt.
+                let mut needs_change = false;
+                for dir in ["out", "in"] {
+                    if inspect_rule(&legacy_rule_name(exe_path, dir), exe_path)?.0 {
+                        needs_change = true;
+                        break;
+                    }
+                    let (exists, blocks) = inspect_rule(&rule_name(exe_path, dir), exe_path)?;
+                    if (blocked && !(exists && blocks)) || (!blocked && exists) {
+                        needs_change = true;
+                        break;
+                    }
                 }
-            } else if exists {
-                run_netsh(&format!("advfirewall firewall delete rule name=\"{name}\""), false)?;
-            }
-        }
-        // Verify the end state instead of trusting exit codes.
-        // The firewall service commits changes asynchronously,
-        // so an immediate read-back can miss a rule that was
-        // just added (seen live: "the out rule could not be
-        // verified" while the app was in fact blocked seconds
-        // later) — poll for a couple of seconds before
-        // declaring failure.
-        let mut verify_err: Option<String> = None;
-        for attempt in 0..8 {
-            verify_err = None;
-            for dir in ["out", "in"] {
-                let name = rule_name(exe_path, dir);
-                let (exists, blocks) = inspect_rule(&name, exe_path)?;
-                if blocked && !(exists && blocks) {
-                    verify_err = Some(format!(
-                        "the {dir} rule could not be verified in Windows Firewall"
-                    ));
-                }
-                if !blocked && exists {
-                    verify_err = Some(format!(
-                        "the {dir} rule is still present in Windows Firewall"
-                    ));
+                if needs_change {
+                    run_elevated_self(exe_path, blocked)?;
                 }
             }
-            if verify_err.is_none() || attempt == 7 {
-                break;
+            // Verify the end state instead of trusting exit codes.
+            let mut verify_err: Option<String> = None;
+            for attempt in 0..4 {
+                verify_err = None;
+                for dir in ["out", "in"] {
+                    let name = rule_name(exe_path, dir);
+                    let (exists, blocks) = inspect_rule(&name, exe_path)?;
+                    if blocked && !(exists && blocks) {
+                        verify_err = Some(format!(
+                            "the {dir} rule could not be verified in Windows Firewall"
+                        ));
+                    }
+                    if !blocked && exists {
+                        verify_err = Some(format!(
+                            "the {dir} rule is still present in Windows Firewall"
+                        ));
+                    }
+                }
+                if verify_err.is_none() || attempt == 3 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(150));
             }
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            if let Some(e) = verify_err {
+                return Err(e);
+            }
+            Ok(exe_path.to_string())
+        })();
+        if let Err(ref e) = res {
+            crate::error_log::record("firewall", e);
         }
-        if let Some(e) = verify_err {
-            return Err(e);
-        }
-        Ok(exe_path.to_string())
+        res
     }
     #[cfg(not(windows))]
     {
@@ -135,22 +112,70 @@ pub fn set_blocked(exe_path: &str, blocked: bool) -> Result<String, String> {
     }
 }
 
+/// Apply or remove the inbound and outbound block rules directly
+/// via `INetFwPolicy2` / `INetFwRule`. Requires elevation.
 #[cfg(windows)]
-fn add_params(name: &str, dir: &str, exe_path: &str) -> String {
-    format!(
-        "advfirewall firewall add rule name=\"{name}\" dir={dir} action=block program=\"{exe_path}\" enable=yes profile=any"
-    )
+fn apply_com(exe_path: &str, blocked: bool) -> Result<(), String> {
+    use windows::core::BSTR;
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, VARIANT_TRUE};
+    use windows::Win32::NetworkManagement::WindowsFirewall::{
+        INetFwPolicy2, INetFwRule, NetFwPolicy2, NetFwRule, NET_FW_ACTION_BLOCK,
+        NET_FW_PROFILE2_ALL, NET_FW_RULE_DIR_IN, NET_FW_RULE_DIR_OUT,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    };
+
+    let remove_if_present = |rules: &windows::Win32::NetworkManagement::WindowsFirewall::INetFwRules,
+                             name: &str|
+     -> windows::core::Result<()> {
+        match unsafe { rules.Remove(&BSTR::from(name)) } {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(()),
+            Err(e) => Err(e),
+        }
+    };
+
+    let mutate = || unsafe {
+        let policy: INetFwPolicy2 = CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)?;
+        let rules = policy.Rules()?;
+
+        // Clean up rules left by the first builds' name scheme so
+        // an old rule can never keep an app blocked after unblock.
+        for dir in ["out", "in"] {
+            let legacy = legacy_rule_name(exe_path, dir);
+            let _ = remove_if_present(&rules, &legacy);
+        }
+
+        for (dir_label, dir_val) in [("out", NET_FW_RULE_DIR_OUT), ("in", NET_FW_RULE_DIR_IN)] {
+            let name = rule_name(exe_path, dir_label);
+            let _ = remove_if_present(&rules, &name);
+            if blocked {
+                let rule: INetFwRule = CoCreateInstance(&NetFwRule, None, CLSCTX_INPROC_SERVER)?;
+                rule.SetName(&BSTR::from(name.as_str()))?;
+                rule.SetApplicationName(&BSTR::from(exe_path))?;
+                rule.SetDirection(dir_val)?;
+                rule.SetAction(NET_FW_ACTION_BLOCK)?;
+                rule.SetProfiles(NET_FW_PROFILE2_ALL.0)?;
+                rule.SetEnabled(VARIANT_TRUE)?;
+                rules.Add(&rule)?;
+            }
+        }
+        Ok(())
+    };
+
+    let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let out: windows::core::Result<()> = mutate();
+    if init.is_ok() {
+        unsafe { CoUninitialize() };
+    }
+    out.map_err(|e| format!("Windows Firewall update failed ({})", e.message()))
 }
 
 /// Read a rule back (no elevation needed). Returns whether it
 /// exists and whether it really blocks `exe_path`. An error
 /// means the firewall could not be read, which is not the same
 /// as "no such rule".
-///
-/// This asks the firewall's COM API, not `netsh show rule`:
-/// netsh prints the program only with `verbose` (so no block
-/// could ever be verified), and prints it in the console code
-/// page, which loses letters such as Arabic ones in a path.
 #[cfg(windows)]
 fn inspect_rule(name: &str, exe_path: &str) -> Result<(bool, bool), String> {
     use windows::core::BSTR;
@@ -182,15 +207,11 @@ fn inspect_rule(name: &str, exe_path: &str) -> Result<(bool, bool), String> {
     out.map_err(|e| format!("Windows Firewall could not be read ({})", e.message()))
 }
 
-/// Run one netsh command elevated, hidden, and wait for its exit
-/// code. The command runs under `cmd /c` with its output
-/// redirected to a temp file, so a failure reports **netsh's own
-/// words** (an exit code alone — "exit 1" — proved useless for
-/// diagnosis). A dismissed UAC prompt is reported, not hidden.
-/// With `ignore_exit`, a non-zero exit code still counts as
-/// success.
+/// Standalone non-elevated fallback: relaunch this exe once with
+/// UAC (`--set-blocked <0|1> "<exe_path>"`) so the elevated child
+/// applies the COM firewall change directly without `cmd.exe`.
 #[cfg(windows)]
-fn run_netsh(params: &str, ignore_exit: bool) -> Result<(), String> {
+fn run_elevated_self(exe_path: &str, blocked: bool) -> Result<(), String> {
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{CloseHandle, HWND, WAIT_OBJECT_0};
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
@@ -199,31 +220,18 @@ fn run_netsh(params: &str, ignore_exit: bool) -> Result<(), String> {
     };
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
-    // A unique output file per invocation: the old fixed
-    // name let a stale file from a crashed run (or any
-    // overlap the FW_LOCK does not cover) feed one
-    // operation's netsh words into another's result.
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let out_file = std::env::temp_dir().join(format!(
-        "fluxlimiter-netsh-{}-{}.txt",
-        std::process::id(),
-        seq
-    ));
-    let _ = std::fs::remove_file(&out_file);
-    let command = format!(
-        "/c netsh {params} > \"{}\" 2>&1",
-        out_file.to_string_lossy()
-    );
-    // Already elevated (the service, or the window run as
-    // administrator): run it directly, no approval prompt.
-    if unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() } {
-        let result = run_direct(&command, &out_file, ignore_exit);
-        let _ = std::fs::remove_file(&out_file);
-        return result;
-    }
-    let file: Vec<u16> = "cmd.exe".encode_utf16().chain(std::iter::once(0)).collect();
-    let args: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let file: Vec<u16> = me
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // Trim any trailing backslash so the closing quote is never
+    // escaped by the Windows command-line parser.
+    let safe_path = exe_path.trim_end_matches('\\');
+    let flag = if blocked { "1" } else { "0" };
+    let params = format!("--set-blocked {flag} \"{safe_path}\"");
+    let args: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS,
@@ -240,81 +248,226 @@ fn run_netsh(params: &str, ignore_exit: bool) -> Result<(), String> {
     }
     let process = info.hProcess;
     if process.is_invalid() {
-        return Err("could not start netsh".to_string());
+        return Err("could not start elevated helper".to_string());
     }
-    let mut code: u32 = 0;
+    let mut code: u32 = 1;
     let result = unsafe {
         let waited = WaitForSingleObject(process, 30_000);
         if waited == WAIT_OBJECT_0 && GetExitCodeProcess(process, &mut code).is_ok() {
-            if code == 0 || ignore_exit {
-                Ok(())
-            } else {
-                Err(netsh_failure(&out_file, code))
+            match code {
+                0 => Ok(()),
+                2 => Err("refused: Windows, Microsoft Defender and FluxLimiter cannot be blocked".to_string()),
+                _ => Err(format!("Windows Firewall update failed (exit {code})")),
             }
         } else {
-            Err("netsh did not finish in time".to_string())
+            Err("Windows Firewall update did not finish in time".to_string())
         }
     };
     unsafe {
         let _ = CloseHandle(process);
     }
-    let _ = std::fs::remove_file(&out_file);
     result
 }
 
-#[cfg(windows)]
-/// netsh's own explanation of a failure, first meaningful lines.
-fn netsh_failure(out_file: &std::path::Path, code: u32) -> String {
-    let text = std::fs::read(out_file)
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default();
-    let snippet: String = text
-        .lines()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty())
-        .take(2)
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(160)
-        .collect();
-    if snippet.is_empty() {
-        format!("netsh failed (exit {code})")
-    } else {
-        format!("netsh: {snippet}")
+/// Validate and normalize a remote IP address for an endpoint block rule.
+/// Rejects invalid IPs and unspecified addresses (`0.0.0.0`, `::`).
+pub fn validate_endpoint_ip(ip: &str) -> Result<String, String> {
+    let parsed: std::net::IpAddr = ip
+        .trim()
+        .parse()
+        .map_err(|_| format!("refused: invalid IP address '{ip}'"))?;
+    if parsed.is_unspecified() {
+        return Err("refused: cannot block unspecified address (0.0.0.0 / ::)".to_string());
+    }
+    Ok(parsed.to_string())
+}
+
+/// Block or unblock a specific remote IP (and optional port + TCP/UDP protocol)
+/// in Windows Firewall via `INetFwPolicy2` / `INetFwRule`.
+pub fn set_endpoint_blocked(
+    remote_ip: &str,
+    remote_port: Option<u16>,
+    tcp: Option<bool>,
+    blocked: bool,
+) -> Result<(), String> {
+    let ip = validate_endpoint_ip(remote_ip)?;
+    if remote_port.is_some() && tcp.is_none() {
+        return Err("refused: protocol (TCP/UDP) is required when blocking a specific port".to_string());
+    }
+    #[cfg(windows)]
+    {
+        let res = if unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() } {
+            apply_endpoint_com(&ip, remote_port, tcp, blocked)
+        } else {
+            run_elevated_endpoint_self(&ip, remote_port, tcp, blocked)
+        };
+        if let Err(ref e) = res {
+            crate::error_log::record("firewall", e);
+        }
+        res
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (ip, remote_port, tcp, blocked);
+        Err("Windows only".to_string())
     }
 }
 
 #[cfg(windows)]
-/// Run the netsh command line in this (elevated) process's
-/// own context, hidden, and wait up to 30 s.
-fn run_direct(command: &str, out_file: &std::path::Path, ignore_exit: bool) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut child = std::process::Command::new("cmd.exe")
-        .raw_arg(command)
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|_| "could not start netsh".to_string())?;
-    let started = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let code = status.code().unwrap_or(-1) as u32;
-                return if code == 0 || ignore_exit {
-                    Ok(())
-                } else {
-                    Err(netsh_failure(out_file, code))
-                };
-            }
-            Ok(None) if started.elapsed() < std::time::Duration::from_secs(30) => {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            _ => {
-                let _ = child.kill();
-                return Err("netsh did not finish in time".to_string());
+fn endpoint_rule_name(ip: &str, port: Option<u16>, tcp: Option<bool>, dir: &str) -> String {
+    let proto = match tcp {
+        Some(true) => "tcp",
+        Some(false) => "udp",
+        None => "any",
+    };
+    let key = match port {
+        Some(p) => format!("{ip}|{proto}|{p}"),
+        None => format!("{ip}|{proto}|*"),
+    };
+    format!("FluxLimiter Endpoint Block {dir} {}", path_hash(&key))
+}
+
+#[cfg(windows)]
+fn apply_endpoint_com(
+    ip: &str,
+    port: Option<u16>,
+    tcp: Option<bool>,
+    blocked: bool,
+) -> Result<(), String> {
+    use windows::core::BSTR;
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, VARIANT_TRUE};
+    use windows::Win32::NetworkManagement::WindowsFirewall::{
+        INetFwPolicy2, INetFwRule, NetFwPolicy2, NetFwRule, NET_FW_ACTION_BLOCK,
+        NET_FW_PROFILE2_ALL, NET_FW_RULE_DIR_IN, NET_FW_RULE_DIR_OUT,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    };
+
+    let remove_if_present = |rules: &windows::Win32::NetworkManagement::WindowsFirewall::INetFwRules,
+                             name: &str|
+     -> windows::core::Result<()> {
+        match unsafe { rules.Remove(&BSTR::from(name)) } {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(()),
+            Err(e) => Err(e),
+        }
+    };
+
+    let mutate = || unsafe {
+        let policy: INetFwPolicy2 = CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)?;
+        let rules = policy.Rules()?;
+        for (dir_label, dir_val) in [("out", NET_FW_RULE_DIR_OUT), ("in", NET_FW_RULE_DIR_IN)] {
+            let name = endpoint_rule_name(ip, port, tcp, dir_label);
+            let _ = remove_if_present(&rules, &name);
+            if blocked {
+                let rule: INetFwRule = CoCreateInstance(&NetFwRule, None, CLSCTX_INPROC_SERVER)?;
+                rule.SetName(&BSTR::from(name.as_str()))?;
+                rule.SetRemoteAddresses(&BSTR::from(ip))?;
+                if let Some(is_tcp) = tcp {
+                    // IANA protocol numbers: 6 = TCP, 17 = UDP
+                    rule.SetProtocol(if is_tcp { 6 } else { 17 })?;
+                    if let Some(p) = port {
+                        let ps = p.to_string();
+                        rule.SetRemotePorts(&BSTR::from(ps.as_str()))?;
+                    }
+                }
+                rule.SetDirection(dir_val)?;
+                rule.SetAction(NET_FW_ACTION_BLOCK)?;
+                rule.SetProfiles(NET_FW_PROFILE2_ALL.0)?;
+                rule.SetEnabled(VARIANT_TRUE)?;
+                rules.Add(&rule)?;
             }
         }
+        Ok(())
+    };
+
+    let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let out: windows::core::Result<()> = mutate();
+    if init.is_ok() {
+        unsafe { CoUninitialize() };
+    }
+    out.map_err(|e| format!("Windows Firewall endpoint update failed ({})", e.message()))
+}
+
+#[cfg(windows)]
+fn run_elevated_endpoint_self(
+    ip: &str,
+    port: Option<u16>,
+    tcp: Option<bool>,
+    blocked: bool,
+) -> Result<(), String> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HWND, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let file: Vec<u16> = me
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let flag = if blocked { "1" } else { "0" };
+    let proto = match tcp {
+        Some(true) => "tcp",
+        Some(false) => "udp",
+        None => "any",
+    };
+    let port_str = port.map(|p| p.to_string()).unwrap_or_else(|| "0".to_string());
+    let params = format!("--set-endpoint-blocked {flag} {ip} {proto} {port_str}");
+    let args: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        hwnd: HWND(std::ptr::null_mut()),
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(args.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    let launched = unsafe { ShellExecuteExW(&mut info as *mut SHELLEXECUTEINFOW) };
+    if launched.is_err() {
+        return Err("admin approval was not given".to_string());
+    }
+    let process = info.hProcess;
+    if process.is_invalid() {
+        return Err("could not start elevated helper".to_string());
+    }
+    let mut code: u32 = 1;
+    let result = unsafe {
+        let waited = WaitForSingleObject(process, 30_000);
+        if waited == WAIT_OBJECT_0 && GetExitCodeProcess(process, &mut code).is_ok() {
+            if code == 0 {
+                Ok(())
+            } else {
+                Err(format!("Windows Firewall endpoint update failed (exit {code})"))
+            }
+        } else {
+            Err("Windows Firewall endpoint update did not finish in time".to_string())
+        }
+    };
+    unsafe {
+        let _ = CloseHandle(process);
+    }
+    result
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+
+    #[test]
+    fn validate_endpoint_ip_rejects_bad_and_unspecified() {
+        assert_eq!(validate_endpoint_ip(" 142.250.185.78 ").unwrap(), "142.250.185.78");
+        assert_eq!(validate_endpoint_ip("2001:4860:4860::8888").unwrap(), "2001:4860:4860::8888");
+        assert!(validate_endpoint_ip("0.0.0.0").is_err());
+        assert!(validate_endpoint_ip("::").is_err());
+        assert!(validate_endpoint_ip("not-an-ip").is_err());
     }
 }
 

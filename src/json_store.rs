@@ -10,7 +10,11 @@ pub fn load_or_quarantine<T: serde::de::DeserializeOwned + Default>(path: &Path)
     let Ok(bytes) = std::fs::read(path) else {
         return T::default();
     };
-    serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+    serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        crate::error_log::record(
+            "save",
+            &format!("quarantined corrupt {}: {e}", path.display()),
+        );
         let _ = std::fs::rename(path, path.with_extension("json.corrupt"));
         T::default()
     })

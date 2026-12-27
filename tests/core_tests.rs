@@ -3,7 +3,6 @@
 
 use fluxlimiter::format::{format_bytes, format_speed, limit_label, parse_limit, parse_limit_kbps, LimitText, LIMIT_PRESETS_KBPS};
 use fluxlimiter::protocol::{decode_request, encode_frame, encode_request, FrameDecoder, Request};
-use fluxlimiter::rate_limiter::SharedRateLimiter;
 use fluxlimiter::rules::{Rule, RulesStore};
 use fluxlimiter::stats::StatsStore;
 
@@ -52,40 +51,6 @@ fn a_typed_limit_is_read_or_refused_never_guessed() {
     for preset in LIMIT_PRESETS_KBPS {
         assert_eq!(limit_label(parse_limit_kbps(preset)), preset);
     }
-}
-
-#[test]
-fn token_bucket_shared_identity_and_directions() {
-    let mut lim = SharedRateLimiter::new();
-    // 100 KB/s bucket starts full (102_400 bytes)
-    assert!(lim.try_consume("C:\\Apps\\chrome.exe", true, 100, 60_000, 0.0));
-    // second PID of the same app shares the same bucket (same identity)
-    assert!(!lim.try_consume("C:\\Apps\\chrome.exe", true, 100, 60_000, 0.0));
-    // upload direction has its own bucket
-    assert!(lim.try_consume("C:\\Apps\\chrome.exe", false, 100, 60_000, 0.0));
-    // after 1 s the download bucket has refilled
-    assert!(lim.try_consume("C:\\Apps\\chrome.exe", true, 100, 60_000, 1.0));
-}
-
-#[test]
-fn pacer_schedules_beyond_capacity() {
-    let mut lim = SharedRateLimiter::new();
-    // schedule 150_000 bytes at 100 KB/s: the part beyond the full
-    // bucket waits (150000-102400)/102400 = ~0.465 s
-    let t = lim.schedule("app", true, 100, 150_000, 0.0);
-    assert!(t > 0.40 && t < 0.53, "scheduled at {t}");
-}
-
-#[test]
-fn pacer_zero_limit_blocks_and_never_schedules() {
-    let mut lim = SharedRateLimiter::new();
-    // zero limit: try_consume refuses, schedule has no finite time -
-    // both entry points must agree (schedule used to divide by the
-    // zero rate here)
-    assert!(!lim.try_consume("app", true, 0, 1, 0.0));
-    assert_eq!(lim.schedule("app", true, 0, 1, 0.0), f64::INFINITY);
-    // raising the limit afterwards works on a fresh, sane bucket
-    assert!(lim.try_consume("app", true, 100, 1_000, 0.0));
 }
 
 #[test]
@@ -150,12 +115,15 @@ fn service_guard_protects_windows_and_defender() {
         own_dir: r"C:\Program Files\FluxLimiter\".into(),
     };
     assert!(roots.contains(r"C:\Windows\System32\svchost.exe"));
+    assert!(roots.contains(r"\\?\C:\Windows\System32\svchost.exe"));
+    assert!(roots.contains(r"C:\Users\me\..\..\Windows\System32\svchost.exe"));
     assert!(roots.contains(r"c:\programdata\Microsoft\Windows Defender\Platform\4.18\MsMpEng.exe"));
     assert!(roots.contains(r"C:\Program Files\Windows Defender\MpCmdRun.exe"));
     assert!(roots.contains("C:/Program Files/FluxLimiter/FluxLimiterService.exe"));
     assert!(!roots.contains(r"C:\WindowsApps\game.exe"));
     assert!(!roots.contains(r"C:\Program Files\Mozilla Firefox\firefox.exe"));
     assert!(!roots.contains(r"C:\ProgramData\Microsoft\Windows Defenderx\evil.exe"));
+    assert!(!roots.contains(r"C:\Windows\..\Program Files\Mozilla Firefox\firefox.exe"));
 
     assert!(pipe_client_allowed(r"C:\Users\me\Downloads\fluxlimiter.exe"));
     assert!(pipe_client_allowed(r"C:\Tools\FluxLimiter (1).exe"));

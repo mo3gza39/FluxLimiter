@@ -31,8 +31,7 @@ use serde_json::{json, Value};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::System::Services::*;
 
-#[path = "../flux-service/src/engine_service.rs"]
-mod engine_service;
+use crate::engine_service;
 
 pub const SERVICE_NAME: &str = "FluxLimiter";
 const DISPLAY_NAME: &str = "FluxLimiter Service";
@@ -355,6 +354,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     }
     // Not left to `Host`'s destructor: the pipe threads hold it
     // too, and they never end.
+    host.engine.lock().unwrap_or_else(|e| e.into_inner()).stop();
     host.etw.stop();
     report(SERVICE_STOPPED, 0);
 }
@@ -408,11 +408,14 @@ impl Host {
         }
     }
 
-    fn handle(&self, req: &Request) -> Response {
+    fn handle(&self, req: &Request, trust: ClientTrust) -> Response {
         let ok = |body: Value| Response { id: req.id, ok: true, error: None, body };
         let err = |msg: String| Response { id: req.id, ok: false, error: Some(msg), body: Value::Null };
         if req.version != PROTOCOL_VERSION {
             return err("unsupported protocol version".to_string());
+        }
+        if trust != ClientTrust::Trusted && req.command != "Version" {
+            return err("unauthorized client: update the FluxLimiter service to match this build".to_string());
         }
         match req.command.as_str() {
             "Version" => ok(json!({
@@ -464,6 +467,73 @@ impl Host {
             }
             _ => self.engine.lock().unwrap_or_else(|e| e.into_inner()).handle(req),
         }
+    }
+}
+
+/// Trust level assigned to a connecting pipe client.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClientTrust {
+    /// Exact SHA-256 match with `FluxLimiterService.exe`, or an
+    /// elevated (administrator) FluxLimiter process.
+    Trusted,
+    /// Filename looks like FluxLimiter, but hash does not match
+    /// (e.g. a newly updated GUI before the user updates the
+    /// service). Allowed to query `Version` only.
+    VersionOnly,
+    /// Rejected immediately.
+    Denied,
+}
+
+/// Stream-hash a file on disk with SHA-256.
+fn file_sha256(path: &std::path::Path) -> Option<[u8; 32]> {
+    use sha2::Digest;
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(hasher.finalize().into())
+}
+
+/// SHA-256 of the installed `FluxLimiterService.exe`, computed once.
+fn own_service_hash() -> Option<[u8; 32]> {
+    static HASH: std::sync::OnceLock<Option<[u8; 32]>> = std::sync::OnceLock::new();
+    *HASH.get_or_init(|| file_sha256(&service_exe()))
+}
+
+/// Whether `pid` is running with an elevated (administrator) token.
+fn pid_is_elevated(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut tok = HANDLE::default();
+        let opened = OpenProcessToken(proc_h, TOKEN_QUERY, &mut tok).is_ok();
+        let _ = CloseHandle(proc_h);
+        if !opened {
+            return false;
+        }
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        let ok = GetTokenInformation(
+            tok,
+            TokenElevation,
+            Some(&mut elev as *mut _ as *mut _),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .is_ok();
+        let _ = CloseHandle(tok);
+        ok && elev.TokenIsElevated != 0
     }
 }
 
@@ -527,7 +597,8 @@ fn serve(host: Arc<Host>) {
                 continue;
             }
         }
-        if !client_is_fluxlimiter(pipe) {
+        let trust = classify_pipe_client(pipe);
+        if trust == ClientTrust::Denied {
             unsafe {
                 let _ = windows::Win32::System::Pipes::DisconnectNamedPipe(pipe);
                 let _ = CloseHandle(pipe);
@@ -538,7 +609,7 @@ fn serve(host: Arc<Host>) {
         let raw = pipe.0 as isize;
         std::thread::spawn(move || {
             let pipe = HANDLE(raw as *mut _);
-            serve_client(&host, pipe);
+            serve_client(&host, pipe, trust);
             unsafe {
                 let _ = windows::Win32::System::Pipes::DisconnectNamedPipe(pipe);
                 let _ = CloseHandle(pipe);
@@ -547,17 +618,39 @@ fn serve(host: Arc<Host>) {
     }
 }
 
-/// Accept only FluxLimiter itself on the other end of the
-/// pipe (see `guard::pipe_client_allowed`).
-fn client_is_fluxlimiter(pipe: windows::Win32::Foundation::HANDLE) -> bool {
+/// Verify the process on the other end of the pipe:
+/// 1. Fast filename pre-filter (`guard::pipe_client_allowed`).
+/// 2. Full access only if the client binary's SHA-256 matches the
+///    installed `FluxLimiterService.exe` (which sits under
+///    `%ProgramFiles%\FluxLimiter`, admin-writable only) or the
+///    caller is already elevated.
+/// 3. Otherwise allow `Version` only so a newly updated portable
+///    GUI can still detect a version mismatch and prompt to update
+///    the service, while untrusted local binaries cannot mutate
+///    firewall rules or limits.
+fn classify_pipe_client(pipe: windows::Win32::Foundation::HANDLE) -> ClientTrust {
     let mut pid = 0u32;
     if unsafe { windows::Win32::System::Pipes::GetNamedPipeClientProcessId(pipe, &mut pid) }.is_err() {
-        return false;
+        return ClientTrust::Denied;
     }
-    fluxlimiter::guard::pipe_client_allowed(&fluxlimiter::win_tables::pid_path(pid))
+    let client_path = fluxlimiter::win_tables::pid_path(pid);
+    if !fluxlimiter::guard::pipe_client_allowed(&client_path) {
+        return ClientTrust::Denied;
+    }
+    if let (Some(own_hash), Some(client_hash)) =
+        (own_service_hash(), file_sha256(std::path::Path::new(&client_path)))
+    {
+        if own_hash == client_hash {
+            return ClientTrust::Trusted;
+        }
+    }
+    if pid_is_elevated(pid) {
+        return ClientTrust::Trusted;
+    }
+    ClientTrust::VersionOnly
 }
 
-fn serve_client(host: &Host, pipe: windows::Win32::Foundation::HANDLE) {
+fn serve_client(host: &Host, pipe: windows::Win32::Foundation::HANDLE, trust: ClientTrust) {
     use windows::Win32::Storage::FileSystem::{FlushFileBuffers, ReadFile, WriteFile};
     let read_exact = |buf: &mut [u8]| -> bool {
         let mut off = 0;
@@ -587,7 +680,7 @@ fn serve_client(host: &Host, pipe: windows::Win32::Foundation::HANDLE) {
         let Some(req) = fluxlimiter::protocol::decode_request(&payload) else {
             return;
         };
-        let resp = host.handle(&req);
+        let resp = host.handle(&req, trust);
         let frame = fluxlimiter::protocol::encode_frame(&serde_json::to_string(&resp).unwrap_or_default());
         let mut written = 0u32;
         let ok = unsafe { WriteFile(pipe, Some(&frame), Some(&mut written), None) };

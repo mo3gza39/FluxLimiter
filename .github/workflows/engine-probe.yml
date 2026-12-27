@@ -11,8 +11,6 @@ on:
     paths:
       - "engine-probe/**"
       - "flux-engine/**"
-      - "flux-service/**"
-      - "src/service.rs"
       - "src/protocol.rs"
       - "Cargo.lock"
       - ".github/workflows/engine-probe.yml"
@@ -37,8 +35,7 @@ jobs:
       # build time (WINDIVERT_PATH); the same package
       # provides the DLL/SYS/LICENSE shipped in the bundle.
       # The SHA-256 is pinned: a changed or tampered download
-      # stops the build. (The same files are embedded in the
-      # app as assets/windivert_*.b85 and match this zip.)
+      # stops the build.
       - name: Download WinDivert 2.2.2
         shell: pwsh
         run: |
@@ -52,17 +49,15 @@ jobs:
       - name: Clippy
         run: |
           cargo clippy -p flux-engine -p engine-probe --target x86_64-pc-windows-msvc -- -D warnings
-          cargo clippy -p flux-service --no-deps --target x86_64-pc-windows-msvc -- -D warnings
 
       - name: Build release
-        run: cargo build --release --locked -p fluxlimiter -p flux-service -p engine-probe --target x86_64-pc-windows-msvc
+        run: cargo build --release --locked -p fluxlimiter -p engine-probe --target x86_64-pc-windows-msvc
 
       - name: Stage artifact
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/fluxlimiter.exe dist/
-          Copy-Item target/x86_64-pc-windows-msvc/release/fluxlimiter-service.exe dist/
           Copy-Item target/x86_64-pc-windows-msvc/release/engine-probe.exe dist/
           Copy-Item "$env:WINDIVERT_PATH/WinDivert.dll" dist/
           Copy-Item "$env:WINDIVERT_PATH/WinDivert64.sys" dist/

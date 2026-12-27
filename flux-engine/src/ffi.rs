@@ -21,12 +21,17 @@
 //! (layer, event, flag bits), a reserved word, and the
 //! 64-byte data union.
 
-use std::ffi::{c_void, CString};
+#[cfg(windows)]
+use std::ffi::CString;
+use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+#[cfg(windows)]
 use windows::core::{PCSTR, PCWSTR};
+#[cfg(windows)]
 use windows::Win32::Foundation::{GetLastError, HMODULE};
+#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
 /// `WINDIVERT_LAYER_NETWORK`.
@@ -115,13 +120,18 @@ impl WinDivertAddress {
 const _: () = assert!(std::mem::size_of::<WinDivertAddress>() == 80);
 const _: () = assert!(std::mem::size_of::<WinDivertDataFlow>() == 64);
 
+#[cfg(windows)]
 type OpenFn = unsafe extern "system" fn(*const u8, u32, i16, u64) -> isize;
+#[cfg(windows)]
 type RecvFn =
     unsafe extern "system" fn(isize, *mut c_void, u32, *mut u32, *mut WinDivertAddress) -> i32;
+#[cfg(windows)]
 type SendFn =
     unsafe extern "system" fn(isize, *const c_void, u32, *mut u32, *const WinDivertAddress) -> i32;
+#[cfg(windows)]
 type CloseFn = unsafe extern "system" fn(isize) -> i32;
 
+#[cfg(windows)]
 struct Api {
     open: OpenFn,
     recv: RecvFn,
@@ -131,11 +141,14 @@ struct Api {
     _module: HMODULE,
 }
 
+#[cfg(windows)]
 // The function pointers are plain addresses into the loaded
 // DLL; calling them is thread-safe by WinDivert's own design.
 unsafe impl Send for Api {}
+#[cfg(windows)]
 unsafe impl Sync for Api {}
 
+#[cfg(windows)]
 static API: OnceLock<Api> = OnceLock::new();
 static DRIVER_DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -147,6 +160,7 @@ pub fn set_driver_dir(dir: PathBuf) {
     let _ = DRIVER_DIR.set(dir);
 }
 
+#[cfg(windows)]
 /// Only a successful load is cached: a failure (the driver
 /// files not extracted yet, a scanner holding them) is retried
 /// on the next start instead of sticking for the whole process.
@@ -160,6 +174,7 @@ fn api() -> Result<&'static Api, String> {
         .ok_or_else(|| "WinDivert API initialization failed".to_string())
 }
 
+#[cfg(windows)]
 fn load_api() -> Result<Api, String> {
     // Always an absolute path: a bare "WinDivert.dll" would search
     // the working directory and PATH, which a non-admin user can
@@ -178,7 +193,7 @@ fn load_api() -> Result<Api, String> {
         .collect();
     let module = unsafe { LoadLibraryW(PCWSTR(path.as_ptr())) }
         .map_err(|e| format!("cannot load WinDivert.dll: {e}"))?;
-    if module.0 == 0 {
+    if module.is_invalid() {
         return Err("cannot load WinDivert.dll: not found".to_string());
     }
     let proc = |name: &str| -> Result<usize, String> {
@@ -198,6 +213,7 @@ fn load_api() -> Result<Api, String> {
 
 /// `WinDivertOpen`. On failure the error carries the Win32
 /// code and the usual causes.
+#[cfg(windows)]
 pub fn open(filter: &str, layer: u32, flags: u64) -> Result<isize, String> {
     let api = api()?;
     let c_filter =
@@ -212,6 +228,11 @@ pub fn open(filter: &str, layer: u32, flags: u64) -> Result<isize, String> {
     Ok(handle)
 }
 
+#[cfg(not(windows))]
+pub fn open(_filter: &str, _layer: u32, _flags: u64) -> Result<isize, String> {
+    Err("WinDivert is only available on Windows".to_string())
+}
+
 /// `WinDivertRecv`. Returns false when the call fails (a
 /// closed handle during shutdown is the expected case).
 ///
@@ -221,6 +242,7 @@ pub fn open(filter: &str, layer: u32, flags: u64) -> Result<isize, String> {
 /// be a live WinDivert handle (or one whose close races this
 /// call during shutdown, which WinDivert tolerates by
 /// failing the call).
+#[cfg(windows)]
 pub unsafe fn recv(
     handle: isize,
     buf: *mut c_void,
@@ -234,12 +256,25 @@ pub unsafe fn recv(
     }
 }
 
+#[cfg(not(windows))]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn recv(
+    _handle: isize,
+    _buf: *mut c_void,
+    _len: u32,
+    _out_len: *mut u32,
+    _addr: *mut WinDivertAddress,
+) -> bool {
+    false
+}
+
 /// `WinDivertSend`.
 ///
 /// # Safety
 /// `data` must be readable for `len` bytes, `out_len` must be
 /// a valid writable pointer, `addr` a valid address struct,
 /// and `handle` a live WinDivert handle.
+#[cfg(windows)]
 pub unsafe fn send(
     handle: isize,
     data: *const c_void,
@@ -253,10 +288,25 @@ pub unsafe fn send(
     }
 }
 
+#[cfg(not(windows))]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn send(
+    _handle: isize,
+    _data: *const c_void,
+    _len: u32,
+    _out_len: *mut u32,
+    _addr: *const WinDivertAddress,
+) -> bool {
+    false
+}
+
 /// `WinDivertClose`. The result is ignored: callers close
 /// during shutdown, where a failure has no remedy.
 pub fn close(handle: isize) {
+    #[cfg(windows)]
     if let Ok(api) = api() {
         unsafe { (api.close)(handle) };
     }
+    #[cfg(not(windows))]
+    let _ = handle;
 }

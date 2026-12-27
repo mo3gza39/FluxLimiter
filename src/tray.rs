@@ -13,10 +13,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use eframe::egui;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO,
+    NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, NOTIFY_ICON_INFOTIP_FLAGS,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -27,6 +27,10 @@ pub enum TrayAction {
     Opened,
     /// Open the window and the update dialog.
     CheckUpdates,
+    /// Open the window on the Statistics / monthly quota page.
+    OpenStats,
+    /// Toggle the modern Tray Quick Panel flyout.
+    ToggleQuickPanel,
     /// Quit FluxLimiter for real.
     Exit,
 }
@@ -35,13 +39,11 @@ pub type Shared = Arc<Mutex<Option<TrayAction>>>;
 
 const WM_TRAY: u32 = WM_APP + 1;
 const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
-const ID_OPEN: usize = 1;
-const ID_UPDATES: usize = 2;
-const ID_EXIT: usize = 3;
 
 static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static ICON: AtomicIsize = AtomicIsize::new(0);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+static LAST_BALLOON_KIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static LINK: OnceLock<(Shared, egui::Context)> = OnceLock::new();
 static TIP: Mutex<String> = Mutex::new(String::new());
 
@@ -234,6 +236,18 @@ pub fn set_tip(text: &str) {
 /// Show a Windows notification from the tray icon. Clicking
 /// it opens the update dialog.
 pub fn notify(title: &str, body: &str) {
+    LAST_BALLOON_KIND.store(0, Ordering::Relaxed);
+    show_balloon(title, body, NIIF_INFO);
+}
+
+/// Show a Windows quota warning notification from the tray icon.
+/// Clicking it opens the Statistics & quota page.
+pub fn notify_quota(title: &str, body: &str) {
+    LAST_BALLOON_KIND.store(1, Ordering::Relaxed);
+    show_balloon(title, body, NIIF_WARNING);
+}
+
+fn show_balloon(title: &str, body: &str, flags: NOTIFY_ICON_INFOTIP_FLAGS) {
     let mut nid = base_data();
     if nid.hWnd.0.is_null() {
         return;
@@ -241,7 +255,7 @@ pub fn notify(title: &str, body: &str) {
     nid.uFlags = NIF_INFO;
     copy_into(&mut nid.szInfoTitle, title);
     copy_into(&mut nid.szInfo, body);
-    nid.dwInfoFlags = NIIF_INFO;
+    nid.dwInfoFlags = flags;
     unsafe {
         let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
@@ -270,7 +284,7 @@ fn add_icon() {
 
 /// The app icon (64 px RGBA) reduced to 32 px for the tray.
 fn make_icon() -> HICON {
-    let rgba = crate::b85_decode(include_str!("../assets/icon_rgba.b85"));
+    let rgba = include_bytes!("../assets/icon.rgba");
     if rgba.len() != 64 * 64 * 4 {
         return unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() };
     }
@@ -312,46 +326,6 @@ fn push(action: TrayAction) {
     }
 }
 
-fn show_menu(hwnd: HWND) {
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else {
-            return;
-        };
-        let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, w!("Open FluxLimiter"));
-        let _ = AppendMenuW(menu, MF_STRING, ID_UPDATES, w!("Check for updates"));
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Exit FluxLimiter"));
-        let _ = SetMenuDefaultItem(menu, ID_OPEN as u32, 0);
-        let mut pt = POINT::default();
-        let _ = GetCursorPos(&mut pt);
-        // Needed so the menu closes when clicking elsewhere.
-        let _ = SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
-            pt.x,
-            pt.y,
-            0,
-            hwnd,
-            None,
-        );
-        let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
-        let _ = DestroyMenu(menu);
-        match cmd.0 as usize {
-            ID_OPEN => {
-                show_main();
-                push(TrayAction::Opened);
-            }
-            ID_UPDATES => {
-                show_main();
-                push(TrayAction::CheckUpdates);
-            }
-            ID_EXIT => push(TrayAction::Exit),
-            _ => {}
-        }
-    }
-}
-
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_TRAY {
         match lp.0 as u32 & 0xFFFF {
@@ -359,10 +333,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 show_main();
                 push(TrayAction::Opened);
             }
-            WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
+            WM_RBUTTONUP | WM_CONTEXTMENU => {
+                push(TrayAction::ToggleQuickPanel);
+            }
             NIN_BALLOONUSERCLICK => {
                 show_main();
-                push(TrayAction::CheckUpdates);
+                if LAST_BALLOON_KIND.load(Ordering::Relaxed) == 1 {
+                    push(TrayAction::OpenStats);
+                } else {
+                    push(TrayAction::CheckUpdates);
+                }
             }
             _ => {}
         }

@@ -22,6 +22,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+use std::sync::Arc;
 
 /// A connection's identity: protocol, both endpoints.
 /// Built identically from FLOW-layer events, from
@@ -55,8 +56,8 @@ pub struct ConnRow {
 /// table read no longer lists is pruned.
 #[derive(Default)]
 pub struct SeededFlows {
-    tcp: HashMap<FlowKey, String>,
-    udp_local: HashMap<(IpAddr, u16), String>,
+    tcp: HashMap<FlowKey, Arc<str>>,
+    udp_local: HashMap<(IpAddr, u16), Arc<str>>,
 }
 
 impl SeededFlows {
@@ -67,11 +68,11 @@ impl SeededFlows {
     pub fn refresh(
         &mut self,
         rows: &[ConnRow],
-        exe_of_pid: impl Fn(u32) -> Option<String>,
-        limited: &HashSet<String>,
+        exe_of_pid: impl Fn(u32) -> Option<Arc<str>>,
+        limited: &HashSet<Arc<str>>,
     ) -> usize {
-        let mut tcp: HashMap<FlowKey, String> = HashMap::new();
-        let mut udp_local: HashMap<(IpAddr, u16), String> = HashMap::new();
+        let mut tcp: HashMap<FlowKey, Arc<str>> = HashMap::new();
+        let mut udp_local: HashMap<(IpAddr, u16), Arc<str>> = HashMap::new();
         for row in rows {
             if row.pid == 0 {
                 continue;
@@ -79,11 +80,11 @@ impl SeededFlows {
             let Some(exe) = exe_of_pid(row.pid) else {
                 continue;
             };
-            if !limited.contains(&exe) {
+            let Some(interned) = limited.get(&exe) else {
                 continue;
-            }
+            };
             if row.proto == 17 {
-                udp_local.insert((row.local, row.local_port), exe);
+                udp_local.insert((row.local, row.local_port), Arc::clone(interned));
             } else {
                 tcp.insert(
                     FlowKey {
@@ -93,7 +94,7 @@ impl SeededFlows {
                         remote: row.remote,
                         remote_port: row.remote_port,
                     },
-                    exe,
+                    Arc::clone(interned),
                 );
             }
         }
@@ -105,13 +106,13 @@ impl SeededFlows {
 
     /// Attribute a packet's flow: exact 5-tuple first,
     /// then the UDP local-endpoint fallback.
-    pub fn lookup(&self, key: &FlowKey) -> Option<&str> {
+    pub fn lookup(&self, key: &FlowKey) -> Option<&Arc<str>> {
         if let Some(exe) = self.tcp.get(key) {
-            return Some(exe.as_str());
+            return Some(exe);
         }
         if key.proto == 17 {
             if let Some(exe) = self.udp_local.get(&(key.local, key.local_port)) {
-                return Some(exe.as_str());
+                return Some(exe);
             }
             // A socket bound to the wildcard address (QUIC, games,
             // torrent clients) is listed as 0.0.0.0:port or [::]:port
@@ -122,7 +123,7 @@ impl SeededFlows {
                 IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
             ] {
                 if let Some(exe) = self.udp_local.get(&(unspec, key.local_port)) {
-                    return Some(exe.as_str());
+                    return Some(exe);
                 }
             }
         }
@@ -336,17 +337,17 @@ mod tests {
     use super::*;
     use std::net::Ipv4Addr;
 
-    fn exe_of(pid: u32) -> Option<String> {
+    fn exe_of(pid: u32) -> Option<Arc<str>> {
         match pid {
-            10 => Some("c:\\apps\\idm.exe".to_string()),
-            11 => Some("c:\\apps\\idm.exe".to_string()),
-            20 => Some("c:\\apps\\other.exe".to_string()),
+            10 => Some(Arc::from("c:\\apps\\idm.exe")),
+            11 => Some(Arc::from("c:\\apps\\idm.exe")),
+            20 => Some(Arc::from("c:\\apps\\other.exe")),
             _ => None,
         }
     }
 
-    fn limited() -> HashSet<String> {
-        HashSet::from(["c:\\apps\\idm.exe".to_string()])
+    fn limited() -> HashSet<Arc<str>> {
+        HashSet::from([Arc::from("c:\\apps\\idm.exe")])
     }
 
     fn tcp_row(pid: u32, local_port: u16, remote_port: u16) -> ConnRow {
@@ -380,7 +381,7 @@ mod tests {
                 remote: IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
                 remote_port: 443,
             };
-            assert_eq!(seed.lookup(&key), Some("c:\\apps\\idm.exe"));
+            assert_eq!(seed.lookup(&key).map(|s| s.as_ref()), Some("c:\\apps\\idm.exe"));
         }
     }
 
@@ -433,7 +434,7 @@ mod tests {
             remote: IpAddr::V4(Ipv4Addr::new(142, 250, 1, 1)),
             remote_port: 443,
         };
-        assert_eq!(seed.lookup(&key), Some("c:\\apps\\idm.exe"));
+        assert_eq!(seed.lookup(&key).map(|s| s.as_ref()), Some("c:\\apps\\idm.exe"));
         let other_port = FlowKey { local_port: 444, ..key };
         assert_eq!(seed.lookup(&other_port), None);
     }
@@ -459,7 +460,7 @@ mod tests {
             remote: IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
             remote_port: 53,
         };
-        assert_eq!(seed.lookup(&key), Some("c:\\apps\\idm.exe"));
+        assert_eq!(seed.lookup(&key).map(|s| s.as_ref()), Some("c:\\apps\\idm.exe"));
         // A different local port does not.
         let other = FlowKey {
             local_port: 9999,

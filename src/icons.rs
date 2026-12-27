@@ -46,6 +46,7 @@ const PATHS: &[(&str, &str)] = &[
     ("close", "M6 6l12 12M18 6L6 18"),
     ("check", "M5 12l5 5 9-10"),
     ("folder", "M3 6h6l2 2h10v11H3z"),
+    ("issue", "M12 3L2 20h20L12 3zM12 9v5M12 17h.01"),
 ];
 
 type Poly = Vec<Pos2>;

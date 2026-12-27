@@ -135,6 +135,7 @@ fn worker(rx: Receiver<DesiredLimits>, view: Arc<Mutex<EngineView>>) {
                         continue 'worker;
                     }
                     Err(e) => {
+                        fluxlimiter::error_log::record("engine", &e);
                         local_failed = Some((desired.clone(), Instant::now()));
                         if let Ok(mut v) = view.lock() {
                             v.error = Some(e);
@@ -174,12 +175,25 @@ fn worker(rx: Receiver<DesiredLimits>, view: Arc<Mutex<EngineView>>) {
         // same ~1 s cadence the channel wait provides.
         'session: loop {
             if !sync_limits(&mut client, &desired, &mut sent) {
+                fluxlimiter::error_log::record("pipe", "lost connection to the FluxLimiter service pipe");
                 break 'session;
             }
             match client.call("Status", json!({})) {
-                Some(resp) if resp.ok => update_view(&view, &resp.body),
-                Some(_) => {}
-                None => break 'session,
+                Some(resp) if resp.ok => {
+                    if let Some(err) = resp.body.get("error").and_then(Value::as_str) {
+                        fluxlimiter::error_log::record("engine", err);
+                    }
+                    update_view(&view, &resp.body);
+                }
+                Some(resp) => {
+                    if let Some(err) = resp.error.as_deref() {
+                        fluxlimiter::error_log::record("pipe", err);
+                    }
+                }
+                None => {
+                    fluxlimiter::error_log::record("pipe", "lost connection to the FluxLimiter service pipe");
+                    break 'session;
+                }
             }
             match rx.recv_timeout(Duration::from_secs(1)) {
                 Ok(map) => desired = map,
@@ -214,7 +228,10 @@ fn sync_limits(
                 Some(resp) if resp.ok => {
                     sent.insert(exe.clone(), *limits);
                 }
-                Some(_) => {
+                Some(resp) => {
+                    if let Some(err) = resp.error.as_deref() {
+                        fluxlimiter::error_log::record("engine", err);
+                    }
                     // The engine could not start. The service has
                     // recorded the limit and retries the start on
                     // its own timer, so do not send it again every
@@ -323,11 +340,11 @@ pub(crate) fn ensure_driver_files() -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create the driver folder: {e}"))?;
     write_if_changed(
         &dir.join("WinDivert.dll"),
-        &crate::b85_decode(include_str!("../assets/windivert_dll.b85")),
+        include_bytes!("../assets/WinDivert.dll"),
     )?;
     write_if_changed(
         &dir.join("WinDivert64.sys"),
-        &crate::b85_decode(include_str!("../assets/windivert_sys.b85")),
+        include_bytes!("../assets/WinDivert64.sys"),
     )?;
     let license = dir.join("WinDivert-LICENSE.txt");
     if !license.exists() {

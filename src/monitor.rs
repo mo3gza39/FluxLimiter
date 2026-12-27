@@ -234,7 +234,11 @@ impl NetworkMonitor {
     }
 
     pub fn poll(&mut self) -> Snapshot {
-        if self.last_list_refresh.elapsed() >= LIST_REFRESH_EVERY {
+        self.poll_with_interval(LIST_REFRESH_EVERY)
+    }
+
+    pub fn poll_with_interval(&mut self, list_refresh: Duration) -> Snapshot {
+        if self.last_list_refresh.elapsed() >= list_refresh {
             self.networks.refresh_list();
             self.hardware = hardware_adapters();
             self.last_list_refresh = Instant::now();

@@ -1,5 +1,7 @@
 pub mod app_icons;
 pub mod connections;
+pub mod error_log;
+pub mod export;
 pub mod firewall;
 pub mod pid_paths;
 pub mod pressure;
@@ -10,10 +12,9 @@ pub mod json_store;
 pub mod latest;
 pub mod monitor;
 pub mod protocol;
+pub mod quota_alerts;
 pub mod rdns;
-pub mod rate_limiter;
 pub mod rules;
-pub mod service;
 pub mod shell_actions;
 pub mod stats;
 pub mod table_cols;
@@ -23,9 +24,6 @@ pub mod etw;
 
 #[cfg(windows)]
 pub mod svc_link;
-
-#[cfg(windows)]
-pub mod etw_spike;
 
 #[cfg(windows)]
 pub mod win_tables;

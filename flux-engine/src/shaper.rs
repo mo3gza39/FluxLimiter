@@ -123,7 +123,7 @@ pub struct QueuedPacket {
     pub seq: u64,
     pub outbound: bool,
     pub bytes: usize,
-    pub exe: String,
+    pub exe: std::sync::Arc<str>,
     pub addr: WinDivertAddress,
     pub data: Vec<u8>,
 }
@@ -167,12 +167,15 @@ impl DelayQueue {
     }
 
     pub fn push(&self, packet: QueuedPacket) {
-        self.heap.lock().unwrap().push(Reverse(packet));
+        self.heap
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Reverse(packet));
         self.cond.notify_all();
     }
 
     pub fn len(&self) -> usize {
-        self.heap.lock().unwrap().len()
+        self.heap.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -184,7 +187,7 @@ impl DelayQueue {
     /// drained — the sender keeps sending queued packets
     /// after stop is requested (bounded by MAX_WAIT).
     pub fn pop_due(&self, stop: &AtomicBool) -> Option<QueuedPacket> {
-        let mut heap = self.heap.lock().unwrap();
+        let mut heap = self.heap.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             match heap.peek() {
                 Some(Reverse(top)) => {
@@ -193,7 +196,10 @@ impl DelayQueue {
                         return heap.pop().map(|Reverse(q)| q);
                     }
                     let wait = (top.release - now).min(Duration::from_millis(25));
-                    let (h, _) = self.cond.wait_timeout(heap, wait).unwrap();
+                    let (h, _) = self
+                        .cond
+                        .wait_timeout(heap, wait)
+                        .unwrap_or_else(|e| e.into_inner());
                     heap = h;
                 }
                 None => {
@@ -203,7 +209,7 @@ impl DelayQueue {
                     let (h, _) = self
                         .cond
                         .wait_timeout(heap, Duration::from_millis(25))
-                        .unwrap();
+                        .unwrap_or_else(|e| e.into_inner());
                     heap = h;
                 }
             }

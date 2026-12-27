@@ -83,6 +83,14 @@ impl EngineService {
         self.engine.retry_start();
     }
 
+    /// Stop the engine synchronously on service shutdown so
+    /// queued packets flush and WinDivert handles close cleanly.
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    pub fn stop(&self) {
+        self.engine.stop();
+    }
+
     #[cfg(windows)]
     fn persist(&self) {
         let list: Vec<PersistedLimit> = self

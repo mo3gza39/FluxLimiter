@@ -77,9 +77,9 @@ impl NetUsage {
         self.flush(true);
     }
 
-    /// Write at most every 15 s (or now when `force`).
+    /// Write at most every 120 s (or now when `force`).
     pub fn flush(&mut self, force: bool) {
-        if !self.dirty || (!force && self.flushed.elapsed() < Duration::from_secs(15)) {
+        if !self.dirty || (!force && self.flushed.elapsed() < Duration::from_secs(120)) {
             return;
         }
         // Keep about a year and a bit.

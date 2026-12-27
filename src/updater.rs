@@ -119,6 +119,9 @@ fn release_from_json(body: &serde_json::Value) -> Result<Option<Release>, String
             "Version {version} is out, but its files are incomplete. Try again later or download it from GitHub"
         ));
     }
+    if !exe_url.starts_with("https://") || !sha_url.starts_with("https://") {
+        return Err("The release download URLs are not HTTPS".into());
+    }
     Ok(Some(Release {
         version,
         notes: short_notes(body["body"].as_str().unwrap_or_default()),
@@ -126,6 +129,10 @@ fn release_from_json(body: &serde_json::Value) -> Result<Option<Release>, String
         sha_url,
     }))
 }
+
+/// Hard upper bound on downloaded update binaries (64 MiB) so a
+/// bogus `Content-Length` or runaway stream can never OOM the app.
+const MAX_UPDATE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// GitHub's page for the latest release, for when the update
 /// cannot be installed in place.
@@ -199,19 +206,25 @@ fn download_inner(state: &Shared, rel: &Release, repaint: &dyn Fn()) -> Result<(
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if expected.len() != 64 {
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("The release has no valid checksum".into());
     }
     let resp = agent.get(&rel.exe_url).call().map_err(|e| e.to_string())?;
     let total: u64 = resp.header("Content-Length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    if total > MAX_UPDATE_BYTES {
+        return Err("The update file is larger than expected and was refused".into());
+    }
     let mut reader = resp.into_reader();
-    let mut data = Vec::with_capacity(total as usize);
+    let mut data = Vec::with_capacity((total as usize).min(16 * 1024 * 1024));
     let mut buf = [0u8; 64 * 1024];
     let mut last = std::time::Instant::now();
     loop {
         let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
         if n == 0 {
             break;
+        }
+        if (data.len() + n) as u64 > MAX_UPDATE_BYTES {
+            return Err("The update download exceeded the maximum allowed size".into());
         }
         data.extend_from_slice(&buf[..n]);
         if last.elapsed().as_millis() > 100 {
@@ -334,6 +347,12 @@ mod tests {
         let full = serde_json::json!({ "tag_name": "v999.0.0", "body": "- new",
             "assets": [asset("FluxLimiter.exe"), asset("fluxlimiter.exe.sha256")] });
         assert_eq!(release_from_json(&full).unwrap().unwrap().version, "999.0.0");
+        let insecure = serde_json::json!({ "tag_name": "v999.0.0", "body": "- new",
+            "assets": [
+                { "name": "fluxlimiter.exe", "browser_download_url": "http://x/fluxlimiter.exe" },
+                { "name": "fluxlimiter.exe.sha256", "browser_download_url": "https://x/fluxlimiter.exe.sha256" }
+            ] });
+        assert!(release_from_json(&insecure).unwrap_err().contains("HTTPS"));
         let same = serde_json::json!({ "tag_name": format!("v{}", current()), "assets": [] });
         assert!(release_from_json(&same).unwrap().is_none());
     }

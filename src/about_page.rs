@@ -99,9 +99,9 @@ impl FluxApp {
     /// The app logo as a texture (loaded once).
     fn logo_tex(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
         if self.logo.is_none() {
-            let rgba = b85_decode(include_str!("../assets/icon_rgba.b85"));
+            let rgba = include_bytes!("../assets/icon.rgba");
             if rgba.len() == 64 * 64 * 4 {
-                let image = egui::ColorImage::from_rgba_unmultiplied([64, 64], &rgba);
+                let image = egui::ColorImage::from_rgba_unmultiplied([64, 64], rgba);
                 self.logo = Some(ctx.load_texture("fluxlimiter-logo", image, egui::TextureOptions::LINEAR));
             }
         }
@@ -145,8 +145,21 @@ impl FluxApp {
         }
         if let Some(action) = self.tray_action.lock().ok().and_then(|mut a| a.take()) {
             match action {
-                tray::TrayAction::Opened => {}
-                tray::TrayAction::CheckUpdates => self.check_updates_now(),
+                tray::TrayAction::Opened => {
+                    self.quick_panel_open = false;
+                }
+                tray::TrayAction::CheckUpdates => {
+                    self.quick_panel_open = false;
+                    self.check_updates_now();
+                }
+                tray::TrayAction::OpenStats => {
+                    self.quick_panel_open = false;
+                    self.page = Page::Statistics;
+                }
+                tray::TrayAction::ToggleQuickPanel => {
+                    self.quick_panel_open = !self.quick_panel_open;
+                    self.quick_panel_seen_focus = false;
+                }
                 tray::TrayAction::Exit => self.quit(ctx),
             }
         }
@@ -182,16 +195,44 @@ impl FluxApp {
                 Err(e) => (e, true),
             });
         }
-        if self.svc_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) {
-            self.svc_checked = Some(Instant::now());
-            self.svc_state = winsvc::query();
-            if self.svc_state != winsvc::SvcState::Running {
+        if let Some((st, ver)) = self.svc_probe_res.lock().ok().and_then(|mut r| r.take()) {
+            self.svc_state = st;
+            if st != winsvc::SvcState::Running {
                 self.svc_version = None;
-            } else if self.svc_version.is_none() {
-                self.svc_version = fluxlimiter::svc_link::call("Version", serde_json::json!({}))
-                    .filter(|r| r.ok)
-                    .and_then(|r| r.body.get("version").and_then(|v| v.as_str()).map(str::to_string));
+            } else if ver.is_some() {
+                self.svc_version = ver;
             }
+        }
+        if self.svc_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
+            && !self
+                .svc_probe_busy
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            self.svc_checked = Some(Instant::now());
+            let need_ver = self.svc_version.is_none();
+            let busy = self.svc_probe_busy.clone();
+            let slot = self.svc_probe_res.clone();
+            let ctx = self.ctx_handle.clone();
+            std::thread::spawn(move || {
+                let st = winsvc::query();
+                let ver = if st == winsvc::SvcState::Running && need_ver {
+                    fluxlimiter::svc_link::call("Version", serde_json::json!({}))
+                        .filter(|r| r.ok)
+                        .and_then(|r| {
+                            r.body
+                                .get("version")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string)
+                        })
+                } else {
+                    None
+                };
+                if let Ok(mut g) = slot.lock() {
+                    *g = Some((st, ver));
+                }
+                busy.store(false, std::sync::atomic::Ordering::Release);
+                ctx.request_repaint();
+            });
         }
     }
 
@@ -215,21 +256,43 @@ impl FluxApp {
         group(ui, "Start-up and tray", |ui| {
             setrow(ui, "Start with Windows", "Open FluxLimiter when you sign in", |ui| {
                 let mut on = self.autostart;
-                if onoff(ui, &mut on) && tray::set_autostart(on, self.start_minimized) {
-                    self.autostart = on;
+                if onoff(ui, &mut on) {
+                    if tray::set_autostart(on, self.start_minimized) {
+                        self.autostart = on;
+                        self.autostart_error = None;
+                    } else {
+                        self.autostart_error = Some(
+                            "Could not update Windows start-up registry key (access denied)."
+                                .to_string(),
+                        );
+                    }
                 }
             });
             setrow(ui, "Start hidden in the tray", "At sign-in, keep the window closed and show only the tray icon", |ui| {
-                if onoff(ui, &mut self.start_minimized) {
-                    changed = true;
-                    if self.autostart {
-                        tray::set_autostart(true, self.start_minimized);
+                let mut hidden = self.start_minimized;
+                if onoff(ui, &mut hidden) {
+                    if !self.autostart || tray::set_autostart(true, hidden) {
+                        self.start_minimized = hidden;
+                        self.autostart_error = None;
+                        changed = true;
+                    } else {
+                        self.autostart_error = Some(
+                            "Could not update Windows start-up registry key (access denied)."
+                                .to_string(),
+                        );
                     }
                 }
             });
             setrow(ui, "Close to the tray", "The close button keeps FluxLimiter running behind its tray icon. Exit from the tray menu.", |ui| {
                 changed |= onoff(ui, &mut self.close_to_tray);
             });
+            if let Some(ref err) = self.autostart_error {
+                egui::Frame::none()
+                    .inner_margin(egui::Margin::symmetric(16.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(err).color(danger_text()).size(12.0));
+                    });
+            }
         });
         group(ui, "Background service", |ui| {
             let own = env!("CARGO_PKG_VERSION");

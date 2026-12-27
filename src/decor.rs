@@ -324,7 +324,10 @@ impl FluxApp {
         }
         let ctx = painter.ctx().clone();
         let hidden = ctx.input(|i| i.viewport().minimized.unwrap_or(false)) || tray::main_minimized();
-        let motion = !hidden && self.decor.motion_allowed();
+        if hidden {
+            return;
+        }
+        let motion = self.decor.motion_allowed();
         if self.decor.paint(painter, spec, self.decor_grid, motion, now) {
             ctx.request_repaint_after(Duration::from_millis(50));
         }

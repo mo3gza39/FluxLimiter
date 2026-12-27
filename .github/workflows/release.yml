@@ -40,10 +40,10 @@ jobs:
           "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Clippy
-        run: cargo clippy --release --locked --all-targets -- -D warnings
+        run: cargo clippy --release --locked -p fluxlimiter -p flux-engine --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --release --locked
+        run: cargo test --release --locked -p fluxlimiter -p flux-engine
 
       - name: Build
         run: cargo build --release --locked
@@ -61,13 +61,100 @@ jobs:
           if ($out.Count -eq 0) { $out = @("See CHANGELOG.md.") }
           $hash = (Get-FileHash target/release/fluxlimiter.exe -Algorithm SHA256).Hash.ToLower()
           "$hash  fluxlimiter.exe" | Out-File -Encoding ascii fluxlimiter.exe.sha256
+          "EXE_SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $out += ""
           $out += "**SHA-256** ``fluxlimiter.exe``: ``$hash``"
           $out -join "`n" | Out-File -Encoding utf8 notes.md
+
+      - name: Generate Winget & Scoop manifests
+        shell: pwsh
+        run: |
+          $ver = $env:TAG.TrimStart("v")
+          $repo = "${{ github.repository }}"
+          $url = "https://github.com/$repo/releases/download/$($env:TAG)/fluxlimiter.exe"
+          $shaLower = $env:EXE_SHA256.ToLower()
+          $shaUpper = $env:EXE_SHA256.ToUpper()
+
+          # Scoop manifest (fluxlimiter.json)
+          $scoop = [ordered]@{
+            version      = $ver
+            description  = "Network monitor and per-app bandwidth limiter for Windows"
+            homepage     = "https://github.com/$repo"
+            license      = "MIT"
+            architecture = [ordered]@{
+              "64bit" = [ordered]@{
+                url  = $url
+                hash = $shaLower
+              }
+            }
+            bin          = "fluxlimiter.exe"
+            shortcuts    = @(,@("fluxlimiter.exe", "FluxLimiter"))
+            checkver     = "github"
+            autoupdate   = [ordered]@{
+              architecture = [ordered]@{
+                "64bit" = [ordered]@{
+                  url  = "https://github.com/$repo/releases/download/v`$version/fluxlimiter.exe"
+                  hash = [ordered]@{
+                    url = "`$url.sha256"
+                  }
+                }
+              }
+            }
+          }
+          $scoop | ConvertTo-Json -Depth 6 | Out-File -Encoding utf8 fluxlimiter.json
+
+          # Winget 1.6.0 manifests (PackageIdentifier: FluxLimiter.FluxLimiter)
+          @"
+          # yaml-language-server: `$schema=https://aka.ms/winget-manifest.version.1.6.0.schema.json
+          PackageIdentifier: FluxLimiter.FluxLimiter
+          PackageVersion: $ver
+          DefaultLocale: en-US
+          ManifestType: version
+          ManifestVersion: 1.6.0
+          "@ | Out-File -Encoding utf8 FluxLimiter.FluxLimiter.yaml
+
+          @"
+          # yaml-language-server: `$schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+          PackageIdentifier: FluxLimiter.FluxLimiter
+          PackageVersion: $ver
+          InstallerType: portable
+          Commands:
+            - fluxlimiter
+          Installers:
+            - Architecture: x64
+              InstallerUrl: $url
+              InstallerSha256: $shaUpper
+          ManifestType: installer
+          ManifestVersion: 1.6.0
+          "@ | Out-File -Encoding utf8 FluxLimiter.FluxLimiter.installer.yaml
+
+          @"
+          # yaml-language-server: `$schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+          PackageIdentifier: FluxLimiter.FluxLimiter
+          PackageVersion: $ver
+          PackageLocale: en-US
+          Publisher: FluxLimiter
+          PublisherUrl: https://github.com/$repo
+          PublisherSupportUrl: https://github.com/$repo/issues
+          PackageName: FluxLimiter
+          PackageUrl: https://github.com/$repo
+          License: MIT
+          LicenseUrl: https://github.com/$repo/blob/main/LICENSE
+          ShortDescription: Network monitor and per-app bandwidth limiter for Windows
+          ReleaseNotesUrl: https://github.com/$repo/releases/tag/$($env:TAG)
+          Tags:
+            - bandwidth
+            - firewall
+            - network
+            - network-monitor
+            - traffic-shaping
+          ManifestType: defaultLocale
+          ManifestVersion: 1.6.0
+          "@ | Out-File -Encoding utf8 FluxLimiter.FluxLimiter.locale.en-US.yaml
 
       - name: Publish
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:TAG target/release/fluxlimiter.exe fluxlimiter.exe.sha256 --target "${{ github.sha }}" --title "FluxLimiter $env:TAG" --notes-file notes.md --latest
+          gh release create $env:TAG target/release/fluxlimiter.exe fluxlimiter.exe.sha256 fluxlimiter.json FluxLimiter.FluxLimiter.yaml FluxLimiter.FluxLimiter.installer.yaml FluxLimiter.FluxLimiter.locale.en-US.yaml --target "${{ github.sha }}" --title "FluxLimiter $env:TAG" --notes-file notes.md --latest
