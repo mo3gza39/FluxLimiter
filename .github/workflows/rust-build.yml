@@ -63,6 +63,14 @@ jobs:
       - name: Build release
         run: cargo build --release --locked
 
+      - name: Upload exe artifact (feature branches / PRs)
+        if: github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fluxlimiter-windows-x64
+          path: target/release/fluxlimiter.exe
+          retention-days: 7
+
       # Delivery goes to a GitHub Release, NOT to Actions artifacts:
       # release assets do not count against the Actions storage quota,
       # so a stuck storage meter can never block a build again.
