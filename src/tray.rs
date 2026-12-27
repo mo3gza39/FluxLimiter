@@ -31,8 +31,6 @@ pub enum TrayAction {
     OpenStats,
     /// Toggle the modern Tray Quick Panel flyout.
     ToggleQuickPanel,
-    /// Quit FluxLimiter for real.
-    Exit,
 }
 
 pub type Shared = Arc<Mutex<Option<TrayAction>>>;

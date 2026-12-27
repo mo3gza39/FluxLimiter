@@ -160,7 +160,6 @@ impl FluxApp {
                     self.quick_panel_open = !self.quick_panel_open;
                     self.quick_panel_seen_focus = false;
                 }
-                tray::TrayAction::Exit => self.quit(ctx),
             }
         }
         if ctx.input(|i| i.viewport().close_requested()) {
