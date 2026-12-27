@@ -282,7 +282,7 @@ impl FluxApp {
     /// loaded once.
     pub(crate) fn dev_avatar_tex(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
         if self.dev_avatar.is_none() {
-            let rgba = include_bytes!("../assets/dev_avatar.rgba");
+            let rgba = include_bytes!("../../assets/dev_avatar.rgba");
             if rgba.len() == 96 * 96 * 4 {
                 let image = egui::ColorImage::from_rgba_unmultiplied([96, 96], rgba);
                 self.dev_avatar = Some(ctx.load_texture("dev-avatar", image, egui::TextureOptions::LINEAR));

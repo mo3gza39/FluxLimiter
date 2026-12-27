@@ -122,24 +122,29 @@ impl FluxApp {
             })
             .unwrap_or_else(|_| ("Limits not running".to_string(), warn_text()));
 
-        let mut ranked: Vec<&AppTraffic> = self
+        let mut ranked: Vec<(String, String, String, u64, u64)> = self
             .snap
             .apps
             .iter()
             .filter(|a| !a.name.is_empty())
+            .map(|a| {
+                (
+                    app_key(a),
+                    a.exe_path.clone(),
+                    a.name.clone(),
+                    (a.down_rate + a.up_rate) as u64,
+                    a.down_bytes + a.up_bytes,
+                )
+            })
             .collect();
-        ranked.sort_by(|a, b| {
-            let ra = (a.down_rate + a.up_rate) as u64;
-            let rb = (b.down_rate + b.up_rate) as u64;
-            rb.cmp(&ra).then_with(|| (b.down_bytes + b.up_bytes).cmp(&(a.down_bytes + a.up_bytes)))
-        });
+        ranked.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| b.4.cmp(&a.4)));
         let top_apps: Vec<(String, String, String, Option<egui::TextureHandle>)> = ranked
             .into_iter()
             .take(3)
-            .map(|a| {
-                let rate = format_speed(a.down_rate + a.up_rate, self.use_bits);
-                let tex = self.app_icon(ctx, &a.exe_path);
-                (app_key(a), a.name.clone(), rate, tex)
+            .map(|(key, exe, name, rate_bps, _)| {
+                let rate = format_speed(rate_bps as f64, self.use_bits);
+                let tex = self.app_icon(ctx, &exe);
+                (key, name, rate, tex)
             })
             .collect();
 

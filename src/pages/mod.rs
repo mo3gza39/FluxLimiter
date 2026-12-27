@@ -395,8 +395,6 @@ pub(crate) fn chart_legend(ui: &mut egui::Ui) {
     }
 }
 
-/// Ranked apps with horizontal bars, totals and shares.
-
 pub(super) fn titled_card(ui: &mut egui::Ui, title: &str, right: impl FnOnce(&mut egui::Ui), add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none()
         .fill(pal().card)

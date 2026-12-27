@@ -2282,18 +2282,19 @@ impl FluxApp {
                 Some(p) => format!("{ip}:{p}"),
                 None => ip.clone(),
             };
-            let msg = match fluxlimiter::firewall::set_endpoint_blocked(&ip, port, tcp, blocked) {
-                Ok(()) => {
+            let (msg, ok) = match fluxlimiter::firewall::set_endpoint_blocked(&ip, port, tcp, blocked) {
+                Ok(()) => (
                     if blocked {
                         format!("Blocked endpoint {label} in Windows Firewall.")
                     } else {
                         format!("Unblocked endpoint {label} in Windows Firewall.")
-                    }
-                }
-                Err(e) => format!("Endpoint firewall error ({label}): {e}"),
+                    },
+                    true,
+                ),
+                Err(e) => (format!("Endpoint firewall error ({label}): {e}"), false),
             };
             if let Ok(mut g) = slot.lock() {
-                *g = Some(msg);
+                *g = Some((msg, ok));
             }
         });
     }
@@ -3171,7 +3172,7 @@ impl eframe::App for FluxApp {
                     ui.add_space(6.0);
                     let sep_r = ui.available_rect_before_wrap();
                     let sep_y = rect.min.y - 6.0;
-                    painter.hline(sep_r.x_range(), sep_y, Stroke::new(1.0_f32, pal().row_line));
+                    ui.painter().hline(sep_r.x_range(), sep_y, Stroke::new(1.0_f32, pal().row_line));
                 });
                 if let Some(t) = clicked {
                     self.navigate(t, now);

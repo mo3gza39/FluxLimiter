@@ -49,7 +49,7 @@ jobs:
           $lines = $raw | ForEach-Object { $_.ToString() }
           $lines | ForEach-Object { Write-Host $_ }
           if ($code -ne 0) {
-            $errs = $lines | Where-Object { $_ -match 'error' } | Select-Object -First 10
+            $errs = $lines | Where-Object { $_ -match '(^error\b|: .*error)' } | Select-Object -First 10
             if ($errs.Count -eq 0) { $errs = $lines | Select-Object -Last 8 }
             foreach ($e in $errs) {
               Write-Host "::error::$e"

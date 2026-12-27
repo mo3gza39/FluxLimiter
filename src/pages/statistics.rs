@@ -71,8 +71,6 @@ fn net_picker_button(ui: &mut egui::Ui, name: &str) -> egui::Response {
     resp
 }
 
-/// A plain card with a bold 14 px title.
-
 impl FluxApp {
     // -----------------------------------------------------------
     // Statistics
