@@ -96,10 +96,6 @@ impl DockShared {
     }
 }
 
-const MENU_OPEN: u32 = 1;
-const MENU_BITS: u32 = 2;
-const MENU_HIDE: u32 = 3;
-const MENU_EXIT: u32 = 4;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -1302,19 +1298,24 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         }
     };
     let px = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-    // The balloon follows the app's own theme toggle.
+    // The balloon follows the app's own theme toggle (`Tray.dc.html` palette).
     let light = shared.light.load(Ordering::Relaxed);
-    let (bg, fg): ([u8; 3], COLORREF) = if light {
-        ([242, 242, 242], COLORREF(0x00141414))
+    let (bg, border, fg, muted): ([u8; 3], [u8; 3], COLORREF, COLORREF) = if light {
+        ([255, 255, 255], [205, 210, 216], COLORREF(0x0025_201D), COLORREF(0x0070_665F))
     } else {
-        ([34, 34, 34], COLORREF(0x00FFFFFF))
+        ([21, 23, 26], [48, 53, 60], COLORREF(0x00EB_E8E6), COLORREF(0x009B_938D))
     };
-    // DIB pixels are BGRA; the fill is opaque (alpha 255).
-    for chunk in px.chunks_exact_mut(4) {
-        chunk[0] = bg[2];
-        chunk[1] = bg[1];
-        chunk[2] = bg[0];
-        chunk[3] = 255;
+    // DIB pixels are BGRA; the fill is opaque (alpha 255) with a 1px card border.
+    for yy in 0..h {
+        for xx in 0..w {
+            let is_edge = xx == 0 || yy == 0 || xx == w - 1 || yy == h - 1;
+            let c = if is_edge { border } else { bg };
+            let idx = ((yy * w + xx) * 4) as usize;
+            px[idx] = c[2];
+            px[idx + 1] = c[1];
+            px[idx + 2] = c[0];
+            px[idx + 3] = 255;
+        }
     }
     let old_bmp = SelectObject(mem, dib);
     let _ = SetBkMode(mem, TRANSPARENT);
@@ -1324,6 +1325,8 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
     let _ = TextOutW(mem, 13, 9, &wt[..wt.len().saturating_sub(1)]);
     let _ = SelectObject(mem, body_font);
     for (i, l) in lines.iter().enumerate() {
+        let is_hint = i + 1 == lines.len() && l.starts_with("Click:");
+        let _ = SetTextColor(mem, if is_hint { muted } else { fg });
         let wl = wide(l);
         let _ = TextOutW(mem, 13, 9 + 23 + i as i32 * 20, &wl[..wl.len().saturating_sub(1)]);
     }
@@ -1395,52 +1398,6 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
     let _ = ReleaseDC(None, screen);
 }
 
-unsafe fn show_menu(hwnd: HWND, shared: &DockShared) {
-    use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW, SetForegroundWindow,
-        TrackPopupMenu, MF_CHECKED, MF_STRING, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-        TPM_RIGHTBUTTON, WM_NULL,
-    };
-    let menu = CreatePopupMenu().unwrap_or_default();
-    if menu.is_invalid() {
-        return;
-    }
-    let bits_on = shared.use_bits.load(Ordering::Relaxed);
-    let items: [(u32, &str, bool); 4] = [
-        (MENU_OPEN, "Open FluxLimiter", false),
-        (MENU_BITS, "Show speeds in bits", bits_on),
-        (MENU_HIDE, "Hide taskbar strip", false),
-        (MENU_EXIT, "Exit FluxLimiter", false),
-    ];
-    for (id, label, checked) in items {
-        let flags = if checked { MF_STRING | MF_CHECKED } else { MF_STRING };
-        let w = wide(label);
-        let _ = AppendMenuW(menu, flags, id as usize, windows::core::PCWSTR(w.as_ptr()));
-    }
-    let mut pt = POINT::default();
-    let _ = GetCursorPos(&mut pt);
-    let _ = SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenu(
-        menu,
-        TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON,
-        pt.x,
-        pt.y,
-        0,
-        hwnd,
-        None,
-    );
-    let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
-    let _ = DestroyMenu(menu);
-    match cmd.0 as u32 {
-        MENU_OPEN => shared.set_action(StripAction::FocusMain),
-        MENU_BITS => shared.set_action(StripAction::ToggleBits),
-        MENU_HIDE => shared.set_action(StripAction::HideStrip),
-        MENU_EXIT => shared.set_action(StripAction::Exit),
-        _ => {}
-    }
-}
-
 unsafe fn dock_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1449,7 +1406,7 @@ unsafe fn dock_wnd_proc(
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::LRESULT;
     use windows::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, PostQuitMessage, WM_CREATE, WM_DESTROY, WM_PAINT,
+        DefWindowProcW, PostQuitMessage, WM_CREATE, WM_DESTROY, WM_LBUTTONUP, WM_PAINT,
         WM_RBUTTONUP, WM_TIMER,
     };
     match msg {
@@ -1502,14 +1459,17 @@ unsafe fn dock_wnd_proc(
             }
             LRESULT(0)
         }
+        x if x == WM_LBUTTONUP => {
+            if let Some(shared) = shared_of(hwnd) {
+                hide_balloon();
+                shared.set_action(StripAction::FocusMain);
+            }
+            LRESULT(0)
+        }
         x if x == WM_RBUTTONUP => {
             if let Some(shared) = shared_of(hwnd) {
-                // The menu runs its own message loop, timers
-                // included: no balloon over it.
                 hide_balloon();
-                RT.with(|rt| rt.borrow_mut().menu_open = true);
-                show_menu(hwnd, shared);
-                RT.with(|rt| rt.borrow_mut().menu_open = false);
+                shared.set_action(StripAction::ToggleQuickPanel);
             }
             LRESULT(0)
         }

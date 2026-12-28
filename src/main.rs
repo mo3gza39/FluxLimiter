@@ -177,9 +177,8 @@ enum FwState {
 #[derive(Clone, Copy, PartialEq)]
 enum StripAction {
     FocusMain,
-    ToggleBits,
+    ToggleQuickPanel,
     HideStrip,
-    Exit,
 }
 
 /// The app's colours as a switchable palette: the original
@@ -214,38 +213,38 @@ struct Palette {
 /// amber, danger = red, connected = green).
 const DARK_PALETTE: Palette = Palette {
     bg: Color32::from_rgb(13, 14, 16),
-    sidebar: Color32::from_rgb(18, 20, 23),
+    sidebar: Color32::from_rgb(17, 19, 22),
     card: Color32::from_rgb(21, 23, 26),
     card_inner: Color32::from_rgb(26, 29, 33),
     tile: Color32::from_rgb(29, 32, 37),
     border: Color32::from_rgb(34, 37, 42),
     bar_track: Color32::from_rgb(35, 38, 43),
-    tile_green: (Color32::from_rgb(22, 48, 31), Color32::from_rgb(29, 61, 40)),
+    tile_green: (Color32::from_rgb(23, 51, 35), Color32::from_rgb(29, 61, 40)),
     tile_blue: (Color32::from_rgb(27, 42, 64), Color32::from_rgb(34, 53, 83)),
     row_line: Color32::from_rgb(27, 30, 34),
-    muted: Color32::from_rgb(154, 160, 166),
+    muted: Color32::from_rgb(141, 147, 155),
     text: Color32::from_rgb(230, 232, 235),
-    dd_hover: Color32::from_rgb(35, 39, 45),
+    dd_hover: Color32::from_rgb(29, 33, 38),
     nav_sel: Color32::from_rgb(27, 42, 64),
-    nav_hov: Color32::from_rgb(26, 29, 34),
+    nav_hov: Color32::from_rgb(29, 33, 38),
     nav_text: Color32::from_rgb(201, 205, 211),
 };
 
 const LIGHT_PALETTE: Palette = Palette {
     bg: Color32::from_rgb(243, 244, 246),
-    sidebar: Color32::from_rgb(247, 248, 250),
+    sidebar: Color32::from_rgb(248, 249, 250),
     card: Color32::from_rgb(255, 255, 255),
     card_inner: Color32::from_rgb(243, 244, 246),
     tile: Color32::from_rgb(238, 240, 243),
     border: Color32::from_rgb(225, 228, 232),
     bar_track: Color32::from_rgb(232, 234, 237),
-    tile_green: (Color32::from_rgb(222, 243, 229), Color32::from_rgb(203, 234, 214)),
-    tile_blue: (Color32::from_rgb(227, 238, 252), Color32::from_rgb(207, 226, 250)),
+    tile_green: (Color32::from_rgb(223, 243, 230), Color32::from_rgb(203, 234, 214)),
+    tile_blue: (Color32::from_rgb(224, 236, 251), Color32::from_rgb(207, 226, 250)),
     row_line: Color32::from_rgb(238, 240, 242),
     muted: Color32::from_rgb(95, 102, 112),
     text: Color32::from_rgb(29, 32, 37),
     dd_hover: Color32::from_rgb(236, 238, 241),
-    nav_sel: Color32::from_rgb(227, 238, 252),
+    nav_sel: Color32::from_rgb(224, 236, 251),
     nav_hov: Color32::from_rgb(236, 238, 241),
     nav_text: Color32::from_rgb(61, 67, 75),
 };
@@ -863,6 +862,17 @@ struct FluxApp {
     quick_panel_open: bool,
     /// Tracks whether the Quick Panel received focus once (so click-outside closes it).
     quick_panel_seen_focus: bool,
+    /// Inline speed limit editor state in the Applications Details panel.
+    panel_lim_key: String,
+    panel_lim_down: String,
+    panel_lim_up: String,
+    /// Connections page view mode (`true` = By app grouped, `false` = Flat list) and filters.
+    conn_grouped: bool,
+    conn_proto: u8,
+    conn_state: u8,
+    conn_collapsed: std::collections::HashSet<String>,
+    /// Statistics page: optional selected day index in the clickable daily bar chart.
+    stats_selected_day: Option<usize>,
     /// Whether the sidebar's Profiles entry is expanded.
     profiles_open: bool,
     /// Applications-table columns the user hid (gear menu).
@@ -1048,6 +1058,14 @@ impl Default for FluxApp {
             export_note: None,
             quick_panel_open: false,
             quick_panel_seen_focus: false,
+            panel_lim_key: String::new(),
+            panel_lim_down: String::new(),
+            panel_lim_up: String::new(),
+            conn_grouped: true,
+            conn_proto: 0,
+            conn_state: 0,
+            conn_collapsed: std::collections::HashSet::new(),
+            stats_selected_day: None,
             profiles_open: false,
             auto_update: settings.auto_update,
             notify_update: settings.notify_update,
@@ -1730,13 +1748,16 @@ impl FluxApp {
     /// with the parenthesised split on the middle line.
     fn hover_text(&self) -> String {
         let (t_down, t_up) = self.stats.today();
-        let (m_down, m_up) = self.stats.current_month();
+        let month_used = self.cycle_month_total();
         format!(
-            "Traffic used today: {}\n(Upload: {} / Download: {})\nThis month: {}",
+            "\u{2193} {}   \u{2191} {}\nToday: {} (Down {} / Up {})\nThis month: {} of {}\nClick: open  \u{00b7}  Right-click: quick panel",
+            format_speed(self.snap.down_bps, self.use_bits),
+            format_speed(self.snap.up_bps, self.use_bits),
             format_bytes(t_down + t_up),
-            format_bytes(t_up),
             format_bytes(t_down),
-            format_bytes(m_down + m_up),
+            format_bytes(t_up),
+            format_bytes(month_used),
+            quota_label(self.monthly_limit_gb),
         )
     }
 
@@ -1791,7 +1812,6 @@ impl FluxApp {
         let down = format_speed(self.snap.down_bps, self.use_bits);
         let up = format_speed(self.snap.up_bps, self.use_bits);
         let hover_text = self.hover_text();
-        let use_bits = self.use_bits;
         let action_slot = self.strip_action.clone();
         let mut builder = egui::ViewportBuilder::default()
             .with_title("FluxLimiter speed")
@@ -1834,32 +1854,15 @@ impl FluxApp {
                         ui.label(RichText::new(format!("Up {up}")).color(up_text()).size(13.5));
                         ui.label(RichText::new(format!("Down {down}")).color(down_col()).size(13.5));
                         resp.clone().on_hover_text(&hover_text);
-                        resp.context_menu(|ui| {
-                            menu_item_style(ui);
-                            ui.set_min_width(180.0);
-                            let set = |a: StripAction| {
-                                if let Ok(mut slot) = action_slot.lock() {
-                                    *slot = Some(a);
-                                }
-                            };
-                            if ui.button("Open FluxLimiter").clicked() {
-                                set(StripAction::FocusMain);
-                                ui.close_menu();
+                        if resp.clicked() {
+                            if let Ok(mut slot) = action_slot.lock() {
+                                *slot = Some(StripAction::FocusMain);
                             }
-                            if ui.selectable_label(use_bits, "Show speeds in bits").clicked() {
-                                set(StripAction::ToggleBits);
-                                ui.close_menu();
+                        } else if resp.secondary_clicked() {
+                            if let Ok(mut slot) = action_slot.lock() {
+                                *slot = Some(StripAction::ToggleQuickPanel);
                             }
-                            if ui.button("Hide taskbar strip").clicked() {
-                                set(StripAction::HideStrip);
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                            if ui.button("Exit FluxLimiter").clicked() {
-                                set(StripAction::Exit);
-                                ui.close_menu();
-                            }
-                        });
+                        }
                     });
                 if vctx.input(|i| i.viewport().close_requested()) {
                     // strip is controlled from the main window checkbox
@@ -2772,14 +2775,15 @@ impl eframe::App for FluxApp {
         if let Some(action) = self.strip_action.lock().ok().and_then(|mut s| s.take()) {
             match action {
                 StripAction::FocusMain => {
-                    // Not ViewportCommand::Focus: it ignores a
-                    // minimized window, which is also what "in
-                    // the tray" is.
+                    self.quick_panel_open = false;
                     tray::show_main();
                 }
-                StripAction::ToggleBits => self.use_bits = !self.use_bits,
+                StripAction::ToggleQuickPanel => {
+                    self.quick_panel_open = !self.quick_panel_open;
+                    self.quick_panel_seen_focus = false;
+                    ctx.request_repaint();
+                }
                 StripAction::HideStrip => self.show_strip = false,
-                StripAction::Exit => self.quit(ctx),
             }
         }
         self.taskbar_strip(ctx);

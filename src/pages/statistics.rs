@@ -90,6 +90,7 @@ impl FluxApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(i) = segmented(ui, &["This month", "7 days", "30 days"], cur, false) {
                     self.stats_days = [0, 7, 30][i];
+                    self.stats_selected_day = None;
                 }
                 ui.add_space(8.0);
                 if cbutton(ui, "Export JSON", false, false).clicked() {
@@ -117,11 +118,19 @@ impl FluxApp {
                 (days, dom, "This month".to_string())
             }
         };
+        let sel_day = self.stats_selected_day.filter(|&i| i < days.len());
+        let sel_date = sel_day.map(|i| days[i].0.clone());
         let sd: u64 = days.iter().map(|d| d.1).sum();
         let su: u64 = days.iter().map(|d| d.2).sum();
         let peak = days.iter().max_by_key(|d| d.1 + d.2).cloned();
         let (md, mu) = self.stats.current_month();
-        let apps = if cur == 0 { self.stats.apps_current_month() } else { self.stats.apps_last_days(n as i64) };
+        let apps = if let Some(ref date) = sel_date {
+            self.stats.apps_on(date)
+        } else if cur == 0 {
+            self.stats.apps_current_month()
+        } else {
+            self.stats.apps_last_days(n as i64)
+        };
         // The monthly quota (what the Monthly Usage page used to
         // show): used / left / cap of the current cycle.
         // Which network the quota card counts: the connected
@@ -172,11 +181,11 @@ impl FluxApp {
                     }
                 }
                 let (st, fill, fg) = if frac >= 1.0 {
-                    ("Reached", danger_bg(), danger_text())
+                    ("Over limit", danger_bg(), danger_text())
                 } else if frac >= 0.8 {
-                    ("Close", warn_bg(), warn_text())
+                    ("Near limit", warn_bg(), warn_text())
                 } else {
-                    ("OK", pal().tile_green.0, ok_text())
+                    ("On track", pal().tile_green.0, ok_text())
                 };
                 titled_card(
                     ui,
@@ -258,9 +267,39 @@ impl FluxApp {
                     }
                 });
                 ui.add_space(12.0);
-                titled_card(ui, "Daily usage", chart_legend, |ui| daily_chart(ui, &days, 220.0));
+                let mut clicked_day: Option<usize> = None;
+                let mut clear_day = false;
+                titled_card(ui, "Daily usage", chart_legend, |ui| {
+                    clicked_day = daily_chart(ui, &days, 220.0, sel_day);
+                });
                 ui.add_space(12.0);
-                titled_card(ui, &format!("Top applications \u{00b7} {pn}"), |_| {}, |ui| top_apps(ui, &apps, 8));
+                let apps_title = match &sel_date {
+                    Some(d) => format!("Top applications \u{00b7} {d}"),
+                    None => format!("Top applications \u{00b7} {pn}"),
+                };
+                titled_card(
+                    ui,
+                    &apps_title,
+                    |ui| {
+                        if sel_date.is_some() {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if cbutton(ui, "Show all days", false, false).clicked() {
+                                    clear_day = true;
+                                }
+                            });
+                        }
+                    },
+                    |ui| top_apps(ui, &apps, 8),
+                );
+                if clear_day {
+                    self.stats_selected_day = None;
+                } else if let Some(idx) = clicked_day {
+                    self.stats_selected_day = if self.stats_selected_day == Some(idx) {
+                        None
+                    } else {
+                        Some(idx)
+                    };
+                }
             });
         });
         if edit {

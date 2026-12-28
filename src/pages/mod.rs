@@ -194,15 +194,64 @@ pub(crate) fn group(ui: &mut egui::Ui, caption: &str, add: impl FnOnce(&mut egui
 pub(crate) fn setrow(ui: &mut egui::Ui, title: &str, hint: &str, control: impl FnOnce(&mut egui::Ui)) {
     let r = egui::Frame::none().inner_margin(egui::Margin::symmetric(16.0, 12.0)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(RichText::new(title).strong().color(pal().text).size(13.5));
-                if !hint.is_empty() {
-                    ui.label(RichText::new(hint).color(pal().muted).size(12.0));
-                }
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            control(ui);
+            ui.add_space(16.0);
+            let left_w = ui.available_width().max(120.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(left_w, 0.0),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    ui.set_max_width(left_w);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new(title).strong().color(pal().text).size(13.5));
+                    if !hint.is_empty() {
+                        ui.add(egui::Label::new(RichText::new(hint).color(pal().muted).size(12.0)).wrap());
+                    }
+                },
+            );
+        });
+    });
+    ui.painter().hline(r.response.rect.x_range(), r.response.rect.max.y, Stroke::new(1.0_f32, pal().row_line));
+}
+
+/// One setting row with an 18x18 leading icon, bold title + wrapped muted hint, and right-aligned control.
+pub(crate) fn setrow_icon(
+    ui: &mut egui::Ui,
+    icon: &str,
+    tone_name: &str,
+    title: &str,
+    hint: &str,
+    control: impl FnOnce(&mut egui::Ui),
+) {
+    let r = egui::Frame::none().inner_margin(egui::Margin::symmetric(16.0, 12.0)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            control(ui);
+            ui.add_space(16.0);
+            let left_w = ui.available_width().max(140.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(left_w, 0.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
+                    icons::paint(ui.painter(), icon, ir, tone(tone_name), 1.8);
+                    ui.add_space(10.0);
+                    let text_w = (left_w - 30.0).max(100.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(text_w, 0.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.set_max_width(text_w);
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(RichText::new(title).strong().color(pal().text).size(13.5));
+                            if !hint.is_empty() {
+                                ui.add(egui::Label::new(RichText::new(hint).color(pal().muted).size(12.0)).wrap());
+                            }
+                        },
+                    );
+                },
+            );
         });
     });
     ui.painter().hline(r.response.rect.x_range(), r.response.rect.max.y, Stroke::new(1.0_f32, pal().row_line));
@@ -305,10 +354,15 @@ fn axis_label(v: f64) -> String {
     format_bytes(v.max(0.0) as u64)
 }
 
-/// The concept's daily stacked bar chart: upload (cup) on top of
-/// download (cdown), a 4-step grid, y labels, date labels, and a
-/// hover read-out of the day's exact numbers.
-pub(crate) fn daily_chart(ui: &mut egui::Ui, days: &[(String, u64, u64)], height: f32) {
+/// The concept's interactive daily stacked bar chart: upload (cup) on top of
+/// download (cdown), a 4-step grid, y labels, date labels, hover read-out,
+/// and clickable day selection (`Statistics.dc.html`).
+pub(crate) fn daily_chart(
+    ui: &mut egui::Ui,
+    days: &[(String, u64, u64)],
+    height: f32,
+    selected: Option<usize>,
+) -> Option<usize> {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height + 22.0), egui::Sense::hover());
     let p = ui.painter().clone();
@@ -329,29 +383,45 @@ pub(crate) fn daily_chart(ui: &mut egui::Ui, days: &[(String, u64, u64)], height
     }
     if days.is_empty() {
         p.text(plot.center(), egui::Align2::CENTER_CENTER, "No usage recorded yet", egui::FontId::proportional(13.0), pal().muted);
-        return;
+        return None;
     }
     let n = days.len();
-    // Each day gets an equal slot; the bar is centred in it
-    // and never wider than 30 pt, so a short period does not
-    // turn into a few giant blocks.
     let slot = plot.width() / n as f32;
     let gap = if n > 14 { 4.0 } else { 10.0 };
     let bw = (slot - gap).clamp(2.0, 30.0);
     let hover = ui.input(|i| i.pointer.hover_pos());
     let step = if n > 14 { 5 } else { 1 };
     let mut tip: Option<(egui::Pos2, String)> = None;
+    let mut clicked_day: Option<usize> = None;
     for (i, (date, down, up)) in days.iter().enumerate() {
         let x0 = plot.min.x + i as f32 * slot + (slot - bw) / 2.0;
         let col = egui::Rect::from_min_max(
             egui::pos2(plot.min.x + i as f32 * slot, plot.min.y),
-            egui::pos2(plot.min.x + (i + 1) as f32 * slot, plot.max.y),
+            egui::pos2(plot.min.x + (i + 1) as f32 * slot, plot.max.y + 20.0),
         );
+        let resp = ui
+            .interact(col, ui.id().with(("daily-bar", i)), egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if resp.clicked() {
+            clicked_day = Some(i);
+        }
+        let is_sel = selected == Some(i);
+        if is_sel {
+            let halo = egui::Rect::from_min_max(
+                egui::pos2(plot.min.x + i as f32 * slot + 1.0, plot.min.y),
+                egui::pos2(plot.min.x + (i + 1) as f32 * slot - 1.0, plot.max.y),
+            );
+            p.rect_filled(halo, 4.0, pal().nav_hov);
+        }
         let hd = plot.height() * (*down as f64 / top) as f32;
         let hu = plot.height() * (*up as f64 / top) as f32;
         let hovered = hover.map(|h| col.contains(h)).unwrap_or(false);
-        let dim = hover.map(|h| plot.contains(h)).unwrap_or(false) && !hovered;
-        let a = if dim { 0.45 } else { 1.0 };
+        let dim = if let Some(sel) = selected {
+            sel != i && !hovered
+        } else {
+            hover.map(|h| plot.contains(h)).unwrap_or(false) && !hovered
+        };
+        let a = if dim { 0.42 } else { 1.0 };
         if hd > 0.0 {
             p.rect_filled(egui::Rect::from_min_max(egui::pos2(x0, plot.max.y - hd), egui::pos2(x0 + bw, plot.max.y)), 0.0, chart_down().gamma_multiply(a));
         }
@@ -363,14 +433,20 @@ pub(crate) fn daily_chart(ui: &mut egui::Ui, days: &[(String, u64, u64)], height
                 chart_up().gamma_multiply(a),
             );
         }
-        if i % step == 0 {
+        if i % step == 0 || is_sel {
             let short = date.get(5..).unwrap_or(date);
-            p.text(egui::pos2(x0 + bw / 2.0, plot.max.y + 12.0), egui::Align2::CENTER_CENTER, short, egui::FontId::proportional(11.0), muted2());
+            p.text(
+                egui::pos2(x0 + bw / 2.0, plot.max.y + 12.0),
+                egui::Align2::CENTER_CENTER,
+                short,
+                egui::FontId::proportional(11.0),
+                if is_sel { pal().text } else { muted2() },
+            );
         }
         if hovered {
             tip = Some((
                 egui::pos2(x0 + bw / 2.0, plot.max.y - hd - hu - 8.0),
-                format!("{date}  \u{00b7}  Download {}  \u{00b7}  Upload {}", format_bytes(*down), format_bytes(*up)),
+                format!("{date}  \u{00b7}  Download {}  \u{00b7}  Upload {}  (click to filter)", format_bytes(*down), format_bytes(*up)),
             ));
         }
     }
@@ -383,6 +459,7 @@ pub(crate) fn daily_chart(ui: &mut egui::Ui, days: &[(String, u64, u64)], height
         p.rect_stroke(r, 6.0, Stroke::new(1.0_f32, ctrlb()));
         p.galley(r.min + Vec2::new(8.0, 5.0), g, pal().text);
     }
+    clicked_day
 }
 
 /// Chart legend chips (Download / Upload).

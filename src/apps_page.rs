@@ -78,7 +78,7 @@ impl RowState {
             RowState::Active => "Active",
             RowState::Idle => "Idle",
             RowState::Limited => "Limited",
-            RowState::Saved => "Saved only",
+            RowState::Saved => "Not applied",
             RowState::Blocked => "Blocked",
         }
     }
@@ -229,15 +229,29 @@ impl FluxApp {
         }
     }
 
-    /// The concept toolbar across the top of the page.
+    /// True when the background traffic-limiting engine is connected and active.
+    pub(super) fn engine_is_connected(&self) -> bool {
+        self.engine_view
+            .lock()
+            .map(|v| v.connected)
+            .unwrap_or(false)
+    }
+
+    /// True when at least one speed limit (per-app or default cap) is configured.
+    fn has_any_speed_limits(&self) -> bool {
+        self.rules.default_cap().is_active()
+            || self.rules.all().iter().any(|r| r.has_limit())
+    }
+
+    /// The streamlined toolbar across the top of the Applications page (`Main.dc.html`).
     fn apps_toolbar(&mut self, ui: &mut egui::Ui) {
         let sel = self.selected_row_app().filter(|a| !a.exe_path.is_empty());
         let sel_rule = sel.as_ref().map(|a| self.rules.get_or_default(&a.exe_path, &a.name));
         let can = sel.is_some();
         let mut gap: Option<(f32, f32)> = None;
-        let mut fw_rect = egui::Rect::NOTHING;
+        let mut left_end_x = 0.0_f32;
         let bar = page_bar(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = 6.0;
             let who = sel.as_ref().map(|a| a.name.clone()).unwrap_or_default();
             let hint = |r: egui::Response, what: &str| {
                 if can {
@@ -254,47 +268,52 @@ impl FluxApp {
                 self.act_block_selected();
             }
             let has_any = sel_rule.as_ref().map(|r| !r.is_empty()).unwrap_or(false);
-            if hint(tool_button(ui, "allow", "green", "Allow", can && has_any), "Remove the block and limits of").clicked() {
+            let allow_resp = hint(tool_button(ui, "allow", "green", "Allow", can && has_any), "Remove the block and limits of");
+            if allow_resp.clicked() {
                 self.act_allow_selected();
             }
-            vsep(ui);
-            let now = ui.ctx().input(|i| i.time);
-            if tool_button(ui, "rules", "purple", "Rules", true).clicked() {
-                self.navigate(NavTarget::Page(Page::Rules), now);
+            left_end_x = allow_resp.rect.max.x;
+
+            // Contextual selection hint matching Main.dc.html
+            let sel_hint = if !can {
+                "Select an app to limit or block it".to_string()
+            } else if !self.detail_open {
+                who.clone()
+            } else {
+                String::new()
+            };
+            if !sel_hint.is_empty() {
+                ui.add_space(6.0);
+                let lbl = ui.label(RichText::new(sel_hint).size(12.5).color(pal().muted));
+                left_end_x = lbl.rect.max.x;
             }
-            if tool_button(ui, "stats", "yellow", "Statistics", true).clicked() {
-                self.navigate(NavTarget::Page(Page::Statistics), now);
-            }
-            let fw = tool_button(ui, "fw", "green", "Firewall", true);
-            fw_rect = fw.rect;
-            if fw.clicked() {
-                self.navigate(NavTarget::Page(Page::Firewall), now);
-            }
+
             let net = self.net_info.lock().ok().and_then(|g| g.clone());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 search_box(ui, &mut self.search, "Filter apps\u{2026}", 240.0);
                 ui.add_space(8.0);
                 let chip = net_chip(ui, net.as_ref());
-                gap = Some((fw_rect.max.x + 14.0, chip.min.x - 14.0));
+                gap = Some((left_end_x + 18.0, chip.min.x - 14.0));
             });
         });
-        // The idle decor in the gap between Firewall and the
-        // network chip: two rows of cells, fading at both ends.
+        // The idle decor in the empty gap between the toolbar hint and the network chip.
         if let Some((x0, x1)) = gap {
-            let r = egui::Rect::from_min_max(egui::pos2(x0, bar.min.y + 1.0), egui::pos2(x1, bar.max.y - 1.0));
-            let spec = super::decor::Spec {
-                id: "bar",
-                rect: r,
-                cell: (r.height() / 2.0).floor(),
-                rows: Some(2),
-                skip_top: 0,
-                max: 4,
-                base: 10.0,
-                word_fs: 8.5,
-                fade: super::decor::Fade { top: 0.0, bottom: 0.0, left: 56.0, right: 56.0 },
-            };
-            let now = ui.ctx().input(|i| i.time);
-            self.paint_decor(ui.painter(), &spec, now);
+            if x1 - x0 > 120.0 {
+                let r = egui::Rect::from_min_max(egui::pos2(x0, bar.min.y + 1.0), egui::pos2(x1, bar.max.y - 1.0));
+                let spec = super::decor::Spec {
+                    id: "bar",
+                    rect: r,
+                    cell: (r.height() / 2.0).floor(),
+                    rows: Some(2),
+                    skip_top: 0,
+                    max: 4,
+                    base: 10.0,
+                    word_fs: 8.5,
+                    fade: super::decor::Fade { top: 0.0, bottom: 0.0, left: 56.0, right: 56.0 },
+                };
+                let now = ui.ctx().input(|i| i.time);
+                self.paint_decor(ui.painter(), &spec, now);
+            }
         }
     }
 
@@ -342,10 +361,44 @@ impl FluxApp {
         ui.advance_cursor_after_rect(area);
     }
 
-    /// The honest measurement note (per-app numbers need the
-    /// ETW session, which needs administrator rights).
+    /// The honest measurement note + NotRunning limits banner (`NotRunning.dc.html`).
     fn apps_banner(&mut self, ui: &mut egui::Ui) {
         self.service_update_banner(ui);
+
+        // If speed limits are configured but the traffic engine isn't connected,
+        // surface the prominent NotRunning banner with a "Try again" action.
+        if self.has_any_speed_limits() && !self.engine_is_connected() {
+            egui::Frame::none()
+                .fill(warn_bg())
+                .stroke(Stroke::new(1.0_f32, warn_line()))
+                .rounding(8.0)
+                .inner_margin(egui::Margin::symmetric(14.0, 9.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if super::pages::cbutton(ui, "Try again", false, false).clicked() {
+                            self.sync_engine();
+                        }
+                        ui.add_space(12.0);
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+                            icons::paint(ui.painter(), "info", ir, warn_text(), 2.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "Limits are saved, but the traffic engine isn't running \u{2014} speed limits are not being applied right now.",
+                                    )
+                                    .color(warn_text())
+                                    .size(12.5),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    });
+                });
+            ui.add_space(10.0);
+        }
+
         if self.snap.etw_active {
             return;
         }
@@ -431,30 +484,100 @@ impl FluxApp {
         let history = self.history.clone();
         let bits = self.use_bits;
         let (down, up) = (self.snap.down_bps, self.snap.up_bps);
-        ui.columns(4, |cols| {
-            kpi(&mut cols[0], "Download now", |ui| {
-                ui.label(RichText::new(format_speed(down, bits)).size(kf).strong().color(down_col()));
-                spark(ui, &history, 0, down_col());
+        let peak_down = history.iter().map(|s| s.0 as f64).fold(down, f64::max);
+        let peak_up = history.iter().map(|s| s.1 as f64).fold(up, f64::max);
+
+        let frame = egui::Frame::none()
+            .fill(pal().card)
+            .stroke(Stroke::new(1.0_f32, pal().border))
+            .rounding(8.0)
+            .inner_margin(egui::Margin::symmetric(0.0, 10.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.columns(4, |cols| {
+                    let cell_pad = |ui: &mut egui::Ui, add: Box<dyn FnOnce(&mut egui::Ui)>| {
+                        egui::Frame::none()
+                            .inner_margin(egui::Margin::symmetric(14.0, 2.0))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.set_min_height(78.0);
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                add(ui);
+                            });
+                    };
+                    cell_pad(
+                        &mut cols[0],
+                        Box::new(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("\u{2193} Download").size(12.0).color(pal().muted));
+                                if !z.panel && peak_down > 0.0 {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(format!("Peak {}", format_speed(peak_down, bits)))
+                                                .size(11.0)
+                                                .color(muted2()),
+                                        );
+                                    });
+                                }
+                            });
+                            ui.label(RichText::new(format_speed(down, bits)).size(kf).strong().color(down_col()));
+                            spark(ui, &history, 0, down_col());
+                        }),
+                    );
+                    cell_pad(
+                        &mut cols[1],
+                        Box::new(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("\u{2191} Upload").size(12.0).color(pal().muted));
+                                if !z.panel && peak_up > 0.0 {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(format!("Peak {}", format_speed(peak_up, bits)))
+                                                .size(11.0)
+                                                .color(muted2()),
+                                        );
+                                    });
+                                }
+                            });
+                            ui.label(RichText::new(format_speed(up, bits)).size(kf).strong().color(up_text()));
+                            spark(ui, &history, 1, up_text());
+                        }),
+                    );
+                    cell_pad(
+                        &mut cols[2],
+                        Box::new(|ui| {
+                            ui.label(RichText::new("Used today").size(12.0).color(pal().muted));
+                            ui.label(RichText::new(format_bytes(today_d + today_u)).size(kf).strong().color(pal().text));
+                            let frac = if quota > 0 { (month as f64 / quota as f64).min(1.0) as f32 } else { 0.0 };
+                            bar8(ui, frac, if frac >= 0.9 { tone("red") } else { tone("blue") });
+                            ui.label(
+                                RichText::new(format!("Month {} of {}", format_bytes(month), quota_label(self.monthly_limit_gb)))
+                                    .size(11.5)
+                                    .color(pal().muted),
+                            );
+                        }),
+                    );
+                    cell_pad(
+                        &mut cols[3],
+                        Box::new(|ui| {
+                            ui.label(RichText::new("Connections").size(12.0).color(pal().muted));
+                            ui.label(RichText::new(conns.to_string()).size(kf).strong().color(tone("blue")));
+                            ui.label(
+                                RichText::new(format!("{n_lim} limited \u{00b7} {n_blk} blocked"))
+                                    .size(12.0)
+                                    .color(pal().muted),
+                            );
+                        }),
+                    );
+                });
             });
-            kpi(&mut cols[1], "Upload now", |ui| {
-                ui.label(RichText::new(format_speed(up, bits)).size(kf).strong().color(up_text()));
-                spark(ui, &history, 1, up_text());
-            });
-            kpi(&mut cols[2], "Used today", |ui| {
-                ui.label(RichText::new(format_bytes(today_d + today_u)).size(kf).strong().color(pal().text));
-                let frac = if quota > 0 { (month as f64 / quota as f64).min(1.0) as f32 } else { 0.0 };
-                bar8(ui, frac, if frac >= 0.9 { tone("red") } else { tone("teal") });
-                ui.label(
-                    RichText::new(format!("Month {} of {}", format_bytes(month), quota_label(self.monthly_limit_gb)))
-                        .size(11.5)
-                        .color(pal().muted),
-                );
-            });
-            kpi(&mut cols[3], "Connections", |ui| {
-                ui.label(RichText::new(conns.to_string()).size(kf).strong().color(tone("blue")));
-                ui.label(RichText::new(format!("{n_lim} limited \u{00b7} {n_blk} blocked")).size(12.0).color(pal().muted));
-            });
-        });
+        // Crisp 1px vertical dividers between the 4 KPI cells.
+        let r = frame.response.rect;
+        let step = r.width() / 4.0;
+        for i in 1..4 {
+            let x = r.min.x + step * i as f32;
+            ui.painter().vline(x, r.y_range().shrink(8.0), Stroke::new(1.0_f32, pal().border));
+        }
     }
 
     /// Visible rows: search + sidebar filters, sorted.
@@ -571,39 +694,57 @@ impl FluxApp {
                     }
                     (app_w, cols)
                 };
-                let (hdr, _) = ui.allocate_exact_size(Vec2::new(w, 38.0), egui::Sense::hover());
+                let tot_down: f64 = rows.iter().map(|r| r.app.down_rate).sum();
+                let tot_up: f64 = rows.iter().map(|r| r.app.up_rate).sum();
+                let tot_today: u64 = rows.iter().filter_map(|r| r.today).sum();
+                let tot_conns: u32 = rows.iter().map(|r| r.app.connections).sum();
+                let (hdr, _) = ui.allocate_exact_size(Vec2::new(w, 50.0), egui::Sense::hover());
                 ui.painter().rect_filled(hdr, egui::Rounding { nw: 8.0, ne: 8.0, sw: 0.0, se: 0.0 }, th_col());
                 ui.painter().hline(hdr.x_range(), hdr.max.y - 0.5, Stroke::new(1.0_f32, pal().border));
                 let (app_w, cols) = geo(hdr.min.x);
-                let mut heads: Vec<(&str, f32, f32, Option<SortCol>, egui::Align)> =
-                    vec![("Application", hdr.min.x + 16.0, app_w, Some(SortCol::Name), egui::Align::Min)];
+                let mut heads: Vec<(&str, String, Color32, f32, f32, Option<SortCol>, egui::Align)> = vec![(
+                    "Application",
+                    format!("{} {}", rows.len(), if rows.len() == 1 { "app" } else { "apps" }),
+                    pal().muted,
+                    hdr.min.x + 16.0,
+                    app_w,
+                    Some(SortCol::Name),
+                    egui::Align::Min,
+                )];
                 for (k, &i) in vis.iter().enumerate() {
-                    let sort = match i {
-                        0 => Some(SortCol::Down),
-                        1 => Some(SortCol::Up),
-                        4 => Some(SortCol::Today),
-                        5 => Some(SortCol::Connections),
-                        _ => None,
+                    let (sort, tot_s, tot_c) = match i {
+                        0 => (Some(SortCol::Down), if etw { format_speed(tot_down, bits) } else { "\u{2014}".to_string() }, down_col()),
+                        1 => (Some(SortCol::Up), if etw { format_speed(tot_up, bits) } else { "\u{2014}".to_string() }, up_text()),
+                        4 => (Some(SortCol::Today), format_bytes(tot_today), pal().text),
+                        5 => (Some(SortCol::Connections), tot_conns.to_string(), pal().text),
+                        _ => (None, String::new(), pal().muted),
                     };
-                    heads.push((COLS[i].0, cols[k].0, cols[k].1, sort, egui::Align::Center));
+                    heads.push((COLS[i].0, tot_s, tot_c, cols[k].0, cols[k].1, sort, egui::Align::Center));
                 }
-                for (hi, (name, x, cw, sort, align)) in heads.into_iter().enumerate() {
+                for (hi, (name, tot_s, tot_c, x, cw, sort, align)) in heads.into_iter().enumerate() {
                     let active = sort.is_some() && sort == self.sort_col;
-                    // The sort arrow hangs after the label, in
-                    // the gap, so sorting never moves the label
-                    // off its column's centre.
                     let ax = if align == egui::Align::Center { x + cw / 2.0 } else { x };
                     let r = clipped_at(
                         ui.painter(),
-                        egui::pos2(ax, hdr.center().y),
+                        egui::pos2(ax, hdr.min.y + 16.0),
                         name.to_string(),
                         cw,
                         egui::FontId::proportional(z.th),
                         if active { pal().text } else { text2() },
                         align,
                     );
-                    // Sort arrow, drawn (the UI font has no
-                    // triangle glyphs).
+                    if !tot_s.is_empty() {
+                        clipped_at(
+                            ui.painter(),
+                            egui::pos2(ax, hdr.min.y + 35.0),
+                            tot_s,
+                            cw,
+                            egui::FontId::proportional((z.th - 0.5).max(10.5)),
+                            tot_c,
+                            align,
+                        );
+                    }
+                    // Sort arrow, drawn (the UI font has no triangle glyphs).
                     let r = if active {
                         let c = egui::pos2(r.max.x + 8.0, r.center().y);
                         let (a, b, t) = if self.sort_asc {
@@ -721,14 +862,47 @@ impl FluxApp {
                             let sub = if has_path { super::private_path(&a.exe_path) } else { "Protected system process".to_string() };
                             clipped(&p, egui::pos2(tx, cy + 9.0), sub, name_w, egui::FontId::proportional(z.path), muted2());
                             let speed = |v: f64| if etw { format_speed(v, bits) } else { "\u{2014}".to_string() };
+                            let paint_heat = |cx: f32, cw: f32, val: f64, total: f64, col: Color32| {
+                                if total > 0.0 && val > 0.0 {
+                                    let share = (val / total).clamp(0.0, 1.0);
+                                    let alpha = if share >= 0.55 {
+                                        48
+                                    } else if share >= 0.30 {
+                                        34
+                                    } else if share >= 0.12 {
+                                        22
+                                    } else if share >= 0.03 {
+                                        12
+                                    } else {
+                                        0
+                                    };
+                                    if alpha > 0 {
+                                        let hr = egui::Rect::from_min_max(
+                                            egui::pos2(cx + 2.0, rect.min.y + 5.0),
+                                            egui::pos2(cx + cw - 2.0, rect.max.y - 5.0),
+                                        );
+                                        p.rect_filled(
+                                            hr,
+                                            5.0,
+                                            Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), alpha),
+                                        );
+                                    }
+                                }
+                            };
                             for (k, &ci) in vis.iter().enumerate() {
                                 let (cx, cw) = cols[k];
                                 let font = egui::FontId::proportional(z.fs);
                                 match ci {
                                     0 => {
+                                        if etw {
+                                            paint_heat(cx, cw, a.down_rate, tot_down, down_col());
+                                        }
                                         clipped_at(&p, egui::pos2(cx + cw / 2.0, cy), speed(a.down_rate), cw, font, down_col(), egui::Align::Center);
                                     }
                                     1 => {
+                                        if etw {
+                                            paint_heat(cx, cw, a.up_rate, tot_up, up_text());
+                                        }
                                         clipped_at(&p, egui::pos2(cx + cw / 2.0, cy), speed(a.up_rate), cw, font, up_text(), egui::Align::Center);
                                     }
                                     2 | 3 => {
@@ -788,6 +962,9 @@ impl FluxApp {
                                         });
                                     }
                                     4 => {
+                                        if let Some(t) = row.today {
+                                            paint_heat(cx, cw, t as f64, tot_today as f64, tone("blue"));
+                                        }
                                         let today = row.today.map(format_bytes).unwrap_or_else(|| "\u{2014}".to_string());
                                         clipped_at(&p, egui::pos2(cx + cw / 2.0, cy), today, cw, font, text2(), egui::Align::Center);
                                     }
@@ -914,6 +1091,16 @@ impl FluxApp {
         let tex = if has_path { self.app_icon(ui.ctx(), &a.exe_path) } else { None };
         let bits = self.use_bits;
         let etw = self.snap.etw_active;
+        // Sync inline speed limit inputs when the selected app changes.
+        if self.panel_lim_key != key {
+            self.panel_lim_key = key.clone();
+            self.panel_lim_down = rule.limit_down_kbps.map(|v| v.to_string()).unwrap_or_default();
+            self.panel_lim_up = rule.limit_up_kbps.map(|v| v.to_string()).unwrap_or_default();
+        }
+        let mut lim_down_str = self.panel_lim_down.clone();
+        let mut lim_up_str = self.panel_lim_up.clone();
+        let mut apply_inline: Option<(Option<u64>, Option<u64>)> = None;
+        let mut clear_inline = false;
         let mut close = false;
         let mut act: Option<&'static str> = None;
         let section_line = |ui: &mut egui::Ui| {
@@ -948,6 +1135,25 @@ impl FluxApp {
                     });
                     let path = if has_path { super::private_path(&a.exe_path) } else { "Protected system process".to_string() };
                     ui.add(egui::Label::new(RichText::new(path).size(11.0).color(muted2())).wrap());
+                    if has_path {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            if ui
+                                .add(egui::Label::new(RichText::new("Copy path").size(11.5).color(link_col())).sense(egui::Sense::click()))
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                ui.ctx().copy_text(a.exe_path.clone());
+                            }
+                            if ui
+                                .add(egui::Label::new(RichText::new("Open folder").size(11.5).color(link_col())).sense(egui::Sense::click()))
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                act = Some("folder");
+                            }
+                        });
+                    }
                     // Status and live speeds.
                     ui.horizontal(|ui| {
                         let (fill, fg) = st.colors();
@@ -985,33 +1191,90 @@ impl FluxApp {
                         }
                     });
                 });
-                // Rules: access and limits, In and Out.
+                // Inline Speed limits with live validation (Main.dc.html / NotRunning.dc.html).
                 if has_path {
-                    panel_section(ui, "app-sec-rules", "Rules", &section_line, |ui| {
-                        egui::Grid::new("app-rules-grid").num_columns(3).spacing(Vec2::new(8.0, 6.0)).min_col_width(64.0).show(ui, |ui| {
-                            ui.label("");
-                            ui.label(RichText::new("In").size(11.0).color(muted2()));
-                            ui.label(RichText::new("Out").size(11.0).color(muted2()));
-                            ui.end_row();
-                            ui.label(RichText::new("Access").size(12.0).strong().color(text2()));
-                            for _ in 0..2 {
-                                let (t, fill, fg) = if rule.blocked { ("Blocked", danger_bg(), danger_text()) } else { ("Allowed", pal().tile_green.0, ok_text()) };
-                                if rule_cell(ui, t, fill, Color32::TRANSPARENT, fg).clicked() {
-                                    act = Some("block");
+                    panel_section(ui, "app-sec-rules", "Speed limits", &section_line, |ui| {
+                        let parse_field = |s: &str| -> Result<Option<u64>, ()> {
+                            let t = s.trim();
+                            if t.is_empty() {
+                                return Ok(None);
+                            }
+                            match t.parse::<u64>() {
+                                Ok(v) if v > 0 => Ok(Some(v)),
+                                _ => Err(()),
+                            }
+                        };
+                        let d_res = parse_field(&lim_down_str);
+                        let u_res = parse_field(&lim_up_str);
+                        let d_bad = d_res.is_err();
+                        let u_bad = u_res.is_err();
+                        ui.columns(2, |c| {
+                            c[0].spacing_mut().item_spacing.y = 4.0;
+                            c[0].label(RichText::new("Download (KB/s)").size(11.5).color(pal().muted));
+                            egui::Frame::none()
+                                .fill(pal().card_inner)
+                                .stroke(Stroke::new(1.0_f32, if d_bad { danger_text() } else { ctrlb() }))
+                                .rounding(6.0)
+                                .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                                .show(&mut c[0], |ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut lim_down_str)
+                                            .hint_text("Unlimited")
+                                            .frame(false)
+                                            .desired_width(f32::INFINITY),
+                                    );
+                                });
+                            c[1].spacing_mut().item_spacing.y = 4.0;
+                            c[1].label(RichText::new("Upload (KB/s)").size(11.5).color(pal().muted));
+                            egui::Frame::none()
+                                .fill(pal().card_inner)
+                                .stroke(Stroke::new(1.0_f32, if u_bad { danger_text() } else { ctrlb() }))
+                                .rounding(6.0)
+                                .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                                .show(&mut c[1], |ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut lim_up_str)
+                                            .hint_text("Unlimited")
+                                            .frame(false)
+                                            .desired_width(f32::INFINITY),
+                                    );
+                                });
+                        });
+                        if d_bad || u_bad {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Enter a whole number above 0, or leave blank for unlimited.")
+                                    .size(11.5)
+                                    .color(danger_text()),
+                            );
+                        }
+                        ui.add_space(8.0);
+                        let same = matches!((d_res, u_res), (Ok(dv), Ok(uv)) if dv == rule.limit_down_kbps && uv == rule.limit_up_kbps);
+                        let can_apply = !d_bad && !u_bad && !same;
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(can_apply, egui::Button::new(RichText::new("Apply").size(12.5).strong().color(Color32::WHITE)).fill(MID_BLUE).rounding(6.0).min_size(Vec2::new(72.0, 30.0)))
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                if let (Ok(dv), Ok(uv)) = (d_res, u_res) {
+                                    apply_inline = Some((dv, uv));
                                 }
                             }
-                            ui.end_row();
-                            ui.label(RichText::new("Limit").size(12.0).strong().color(text2()));
-                            for v in [rule.limit_down_kbps, rule.limit_up_kbps] {
-                                let (t, fill, line, fg) = match v {
-                                    Some(_) => (limit_label(v), warn_bg(), warn_line(), warn_text()),
-                                    None => ("Not set".to_string(), Color32::TRANSPARENT, ctrlb(), pal().muted),
-                                };
-                                if rule_cell(ui, &t, fill, line, fg).on_hover_text("Change the limit").clicked() {
-                                    act = Some("limit");
-                                }
+                            if rule.has_limit()
+                                && ui
+                                    .add(
+                                        egui::Button::new(RichText::new("Remove limits").size(12.5).color(pal().text))
+                                            .fill(pal().tile)
+                                            .stroke(Stroke::new(1.0_f32, ctrlb()))
+                                            .rounding(6.0)
+                                            .min_size(Vec2::new(0.0, 30.0)),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                            {
+                                clear_inline = true;
                             }
-                            ui.end_row();
                         });
                     });
                 }
@@ -1053,6 +1316,25 @@ impl FluxApp {
                     });
                 });
             });
+        self.panel_lim_down = lim_down_str;
+        self.panel_lim_up = lim_up_str;
+        if clear_inline && has_path {
+            let mut r = self.rules.get_or_default(&a.exe_path, &a.name);
+            let prev = r.blocked;
+            r.limit_down_kbps = None;
+            r.limit_up_kbps = None;
+            self.commit_rule(r, prev);
+            self.panel_lim_down.clear();
+            self.panel_lim_up.clear();
+        } else if let Some((dv, uv)) = apply_inline {
+            if has_path {
+                let mut r = self.rules.get_or_default(&a.exe_path, &a.name);
+                let prev = r.blocked;
+                r.limit_down_kbps = dv;
+                r.limit_up_kbps = uv;
+                self.commit_rule(r, prev);
+            }
+        }
         if close {
             self.detail_open = false;
             self.persist_settings();
@@ -1158,36 +1440,8 @@ fn panel_section(ui: &mut egui::Ui, id: &str, title: &str, line: &dyn Fn(&mut eg
     });
 }
 
-/// A 26 px value box in the panel's Rules grid.
-fn rule_cell(ui: &mut egui::Ui, text: &str, fill: Color32, line: Color32, fg: Color32) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(104.0, 26.0), egui::Sense::click());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let p = ui.painter();
-    p.rect_filled(r, 6.0, fill);
-    if line != Color32::TRANSPARENT {
-        p.rect_stroke(r, 6.0, Stroke::new(1.0_f32, line));
-    }
-    clipped(p, egui::pos2(r.min.x + 8.0, r.center().y), text.to_string(), r.width() - 12.0, egui::FontId::proportional(12.0), fg);
-    resp
-}
 
-/// A KPI card: small muted label over its content.
-fn kpi(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::none()
-        .fill(pal().card)
-        .stroke(Stroke::new(1.0_f32, pal().border))
-        .rounding(8.0)
-        .inner_margin(egui::Margin::symmetric(14.0, 12.0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.set_min_height(74.0);
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.label(RichText::new(label).size(12.0).color(pal().muted));
-            add(ui);
-        });
-}
-
-/// A 24 px sparkline of the last samples (no fill, 2 px).
+/// A 24 px area sparkline of the last samples (soft fill + 1.8 px line).
 fn spark(ui: &mut egui::Ui, history: &[(f32, f32)], idx: usize, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), egui::Sense::hover());
     if history.len() < 2 {
@@ -1195,34 +1449,30 @@ fn spark(ui: &mut egui::Ui, history: &[(f32, f32)], idx: usize, color: Color32) 
     }
     let peak = history.iter().map(|s| if idx == 0 { s.0 } else { s.1 }).fold(1.0_f32, f32::max);
     let n = history.len();
-    let pts: Vec<egui::Pos2> = history
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let v = if idx == 0 { s.0 } else { s.1 };
-            egui::pos2(
-                rect.min.x + rect.width() * i as f32 / (n - 1) as f32,
-                rect.max.y - 2.0 - (v / peak) * (rect.height() - 4.0),
-            )
-        })
-        .collect();
-    ui.painter().add(egui::Shape::line(pts, Stroke::new(2.0_f32, color)));
-}
-
-/// The concept's 8 px progress bar.
-fn bar8(ui: &mut egui::Ui, frac: f32, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 4.0, pal().bar_track);
-    if frac > 0.0 {
-        let fill = egui::Rect::from_min_size(rect.min, Vec2::new((rect.width() * frac).max(8.0), 8.0));
-        ui.painter().rect_filled(fill, 4.0, color);
+    let step = rect.width() / (n - 1) as f32;
+    let fill_col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34);
+    let mut pts = Vec::with_capacity(n);
+    for (i, s) in history.iter().enumerate() {
+        let v = if idx == 0 { s.0 } else { s.1 };
+        let x = rect.min.x + step * i as f32;
+        let y = rect.max.y - 2.0 - (v / peak) * (rect.height() - 4.0);
+        pts.push(egui::pos2(x, y));
+        ui.painter().line_segment(
+            [egui::pos2(x, y), egui::pos2(x, rect.max.y)],
+            Stroke::new((step + 0.6).max(1.0), fill_col),
+        );
     }
+    ui.painter().add(egui::Shape::line(pts, Stroke::new(1.8_f32, color)));
 }
 
-/// A 1 px vertical separator between toolbar groups.
-pub(super) fn vsep(ui: &mut egui::Ui) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(13.0, 40.0), egui::Sense::hover());
-    ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0_f32, ctrlb()));
+/// The concept's 6 px progress bar.
+fn bar8(ui: &mut egui::Ui, frac: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 3.0, pal().bar_track);
+    if frac > 0.0 {
+        let fill = egui::Rect::from_min_size(rect.min, Vec2::new((rect.width() * frac).max(6.0), 6.0));
+        ui.painter().rect_filled(fill, 3.0, color);
+    }
 }
 
 /// The concept's search field: icon + borderless input in a

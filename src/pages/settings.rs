@@ -61,17 +61,17 @@ impl FluxApp {
                 match tab {
                     0 => {
                         group(ui, "Taskbar", |ui| {
-                            setrow(ui, "Taskbar speed strip", "Live download and upload speeds docked next to the tray clock", |ui| {
+                            setrow_icon(ui, "stats", "blue", "Taskbar speed strip", "Live download and upload speeds docked next to the tray clock", |ui| {
                                 Self::toggle_switch(ui, &mut self.show_strip);
                             });
-                            setrow(ui, "Font", "The typeface of the speed text", |ui| {
+                            setrow_icon(ui, "opts", "muted", "Font", "The typeface of the speed text", |ui| {
                                 egui::ComboBox::from_id_salt("dock-face").width(200.0).selected_text(self.dock_font.face.as_str()).show_ui(ui, |ui| {
                                     for f in DOCK_FACES {
                                         ui.selectable_value(&mut self.dock_font.face, f.to_string(), f);
                                     }
                                 });
                             });
-                            setrow(ui, "Text size", "Relative to the taskbar's height", |ui| {
+                            setrow_icon(ui, "opts", "muted", "Text size", "Relative to the taskbar's height", |ui| {
                                 let opts = [("Small", 46u8), ("Medium", 56), ("Large", 66), ("Huge", 76)];
                                 let cur = opts.iter().position(|o| o.1 == self.dock_font.size_pct).unwrap_or(1);
                                 let names: Vec<&str> = opts.iter().map(|o| o.0).collect();
@@ -79,7 +79,7 @@ impl FluxApp {
                                     self.dock_font.size_pct = opts[i].1;
                                 }
                             });
-                            setrow(ui, "Style", "Bold and italic", |ui| {
+                            setrow_icon(ui, "opts", "muted", "Style", "Bold and italic", |ui| {
                                 // Right-to-left: reads "Bold [ ]  Italic [ ]".
                                 Self::toggle_switch(ui, &mut self.dock_font.italic);
                                 ui.label(RichText::new("Italic").color(text2()));
@@ -89,7 +89,7 @@ impl FluxApp {
                             });
                         });
                         group(ui, "Units", |ui| {
-                            setrow(ui, "Speed units", "How rates are shown everywhere", |ui| {
+                            setrow_icon(ui, "conn", "teal", "Speed units", "How rates are shown everywhere", |ui| {
                                 if let Some(i) = segmented(ui, &["KB/s", "Kbit/s"], if self.use_bits { 1 } else { 0 }, true) {
                                     self.use_bits = i == 1;
                                 }
@@ -99,13 +99,13 @@ impl FluxApp {
                     }
                     1 => {
                         group(ui, "Monthly quota", |ui| {
-                            setrow(ui, "Quota size", "Your data cap for one cycle", |ui| {
+                            setrow_icon(ui, "quota", "orange", "Quota size", "Your data cap for one cycle", |ui| {
                                 if cbutton(ui, "Edit\u{2026}", false, false).clicked() {
                                     edit_quota = true;
                                 }
                                 ui.label(RichText::new(quota_label(self.monthly_limit_gb)).strong().color(pal().text));
                             });
-                            setrow(ui, "Cycle start", "The day of the month the counter resets", |ui| {
+                            setrow_icon(ui, "stats", "blue", "Cycle start", "The day of the month the counter resets", |ui| {
                                 ui.label(RichText::new(format!("Day {}", self.cycle_day)).strong().color(pal().text));
                             });
                         });
@@ -115,16 +115,20 @@ impl FluxApp {
                         let mut over_prof = self.quota_alerts.over_quota_profile_id();
                         let prev_prof = over_prof;
                         group(ui, "Quota alerts & auto-actions", |ui| {
-                            setrow(
+                            setrow_icon(
                                 ui,
+                                "info",
+                                "orange",
                                 "Windows alert notifications",
                                 "Show a one-time notification per billing cycle when usage crosses your thresholds.",
                                 |ui| {
                                     Self::toggle_switch(ui, &mut alerts_on);
                                 },
                             );
-                            setrow(
+                            setrow_icon(
                                 ui,
+                                "limit",
+                                "orange",
                                 "Warning threshold",
                                 "Alert when monthly usage reaches this percentage of your cap.",
                                 |ui| {
@@ -149,8 +153,10 @@ impl FluxApp {
                                         });
                                 },
                             );
-                            setrow(
+                            setrow_icon(
                                 ui,
+                                "prof",
+                                "purple",
                                 "When 100% quota is reached",
                                 "Optionally switch to a stricter profile automatically once you hit your monthly cap.",
                                 |ui| {
@@ -194,7 +200,7 @@ impl FluxApp {
                     }
                     2 => {
                         group(ui, "Theme", |ui| {
-                            setrow(ui, "Theme", "Changes the whole app right away", |ui| {
+                            setrow_icon(ui, "sun", "purple", "Theme", "Changes the whole app right away", |ui| {
                                 if let Some(i) = segmented(ui, &["Light", "Dark"], if self.light_mode { 0 } else { 1 }, true) {
                                     self.light_mode = i == 0;
                                     self.theme_dirty = true;
@@ -202,12 +208,12 @@ impl FluxApp {
                             });
                         });
                         group(ui, "Background animation", |ui| {
-                            setrow(ui, "Idle animation", "Faint demo numbers, words and icons on a grid in the empty part of the sidebar and the toolbar. Decoration only, not measurements. Stops when Windows animations are off.", |ui| {
+                            setrow_icon(ui, "all", "blue", "Idle animation", "Faint demo numbers, words and icons on a grid in the empty part of the sidebar and the toolbar. Decoration only, not measurements. Stops when Windows animations are off.", |ui| {
                                 if super::about_page::onoff(ui, &mut self.decor_on) {
                                     self.persist_settings();
                                 }
                             });
-                            setrow(ui, "Grid", "Halo shows the grid only around each element", |ui| {
+                            setrow_icon(ui, "opts", "muted", "Grid", "Halo shows the grid only around each element", |ui| {
                                 let cur = super::decor::GridStyle::ALL.iter().position(|g| *g == self.decor_grid).unwrap_or(0);
                                 let labels: Vec<&str> = super::decor::GridStyle::ALL.iter().map(|g| g.label()).collect();
                                 if let Some(i) = segmented(ui, &labels, cur, true) {
@@ -220,7 +226,7 @@ impl FluxApp {
                     _ => {
                         self.about_section(ui);
                         group(ui, "Data", |ui| {
-                            setrow(ui, "Data folder", &format!("Rules and usage statistics: {}", private_path(&self.data_dir.display().to_string())), |ui| {
+                            setrow_icon(ui, "opts", "teal", "Data folder", &format!("Rules and usage statistics: {}", private_path(&self.data_dir.display().to_string())), |ui| {
                                 if cbutton(ui, "Open folder", false, false).clicked() {
                                     fluxlimiter::shell_actions::open_folder(&self.data_dir);
                                 }
