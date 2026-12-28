@@ -239,7 +239,7 @@ impl FluxApp {
 
     /// True when at least one speed limit (per-app or default cap) is configured.
     fn has_any_speed_limits(&self) -> bool {
-        self.rules.default_cap().is_active()
+        self.rules.default_cap(self.rules.active_profile()).is_active()
             || self.rules.all().iter().any(|r| r.has_limit())
     }
 
@@ -377,7 +377,8 @@ impl FluxApp {
                     ui.set_width(ui.available_width());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if super::pages::cbutton(ui, "Try again", false, false).clicked() {
-                            self.sync_engine();
+                            self.engine_sent.clear();
+                            self.engine_sync_at = Instant::now() - std::time::Duration::from_secs(2);
                         }
                         ui.add_space(12.0);
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -483,6 +484,7 @@ impl FluxApp {
         }
         let history = self.history.clone();
         let bits = self.use_bits;
+        let panel_open = self.detail_open;
         let (down, up) = (self.snap.down_bps, self.snap.up_bps);
         let peak_down = history.iter().map(|s| s.0 as f64).fold(down, f64::max);
         let peak_up = history.iter().map(|s| s.1 as f64).fold(up, f64::max);
@@ -510,7 +512,7 @@ impl FluxApp {
                         Box::new(|ui| {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("\u{2193} Download").size(12.0).color(pal().muted));
-                                if !z.panel && peak_down > 0.0 {
+                                if !panel_open && peak_down > 0.0 {
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         ui.label(
                                             RichText::new(format!("Peak {}", format_speed(peak_down, bits)))
@@ -529,7 +531,7 @@ impl FluxApp {
                         Box::new(|ui| {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("\u{2191} Upload").size(12.0).color(pal().muted));
-                                if !z.panel && peak_up > 0.0 {
+                                if !panel_open && peak_up > 0.0 {
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         ui.label(
                                             RichText::new(format!("Peak {}", format_speed(peak_up, bits)))
@@ -1099,7 +1101,7 @@ impl FluxApp {
         }
         let mut lim_down_str = self.panel_lim_down.clone();
         let mut lim_up_str = self.panel_lim_up.clone();
-        let mut apply_inline: Option<(Option<u64>, Option<u64>)> = None;
+        let mut apply_inline: Option<(Option<u32>, Option<u32>)> = None;
         let mut clear_inline = false;
         let mut close = false;
         let mut act: Option<&'static str> = None;
@@ -1194,12 +1196,12 @@ impl FluxApp {
                 // Inline Speed limits with live validation (Main.dc.html / NotRunning.dc.html).
                 if has_path {
                     panel_section(ui, "app-sec-rules", "Speed limits", &section_line, |ui| {
-                        let parse_field = |s: &str| -> Result<Option<u64>, ()> {
+                        let parse_field = |s: &str| -> Result<Option<u32>, ()> {
                             let t = s.trim();
                             if t.is_empty() {
                                 return Ok(None);
                             }
-                            match t.parse::<u64>() {
+                            match t.parse::<u32>() {
                                 Ok(v) if v > 0 => Ok(Some(v)),
                                 _ => Err(()),
                             }
