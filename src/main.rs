@@ -1814,6 +1814,12 @@ impl FluxApp {
                     }
                 })
                 .unwrap_or_else(|_| ("Limits not running".to_string(), 2u8));
+            let month_used_full = format_bytes(month_used);
+            let month_cap_str = quota_label(self.monthly_limit_gb);
+            let month_used_str = match (month_used_full.rsplit_once(' '), month_cap_str.rsplit_once(' ')) {
+                (Some((val, u1)), Some((_, u2))) if u1.eq_ignore_ascii_case(u2) => val.to_string(),
+                _ => month_used_full,
+            };
             *c = taskbar_dock::HoverCard {
                 status_text,
                 status_tone,
@@ -1822,8 +1828,8 @@ impl FluxApp {
                 up_val: uv,
                 up_unit: uu,
                 today_str: format_bytes(t_down + t_up),
-                month_used_str: format_bytes(month_used),
-                month_cap_str: quota_label(self.monthly_limit_gb),
+                month_used_str,
+                month_cap_str,
                 quota_frac,
             };
         }
@@ -2084,14 +2090,16 @@ impl FluxApp {
                     .color(pal().muted),
                 );
                 ui.add_space(14.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if ui.add_enabled_ui(valid, |ui| pages::cbutton(ui, "Save", true, false)).inner.clicked() {
-                        save = true;
-                    }
-                    if pages::cbutton(ui, "Cancel", false, false).clicked() {
-                        close = true;
-                    }
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if ui.add_enabled_ui(valid, |ui| pages::cbutton(ui, "Save", true, false)).inner.clicked() {
+                            save = true;
+                        }
+                        if pages::cbutton(ui, "Cancel", false, false).clicked() {
+                            close = true;
+                        }
+                    });
                 });
             });
         if save && valid {
@@ -2242,17 +2250,19 @@ impl FluxApp {
                     ui.add_space(12.0);
 
                     // Footer: the concept's Cancel / primary pair.
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let valid = [&q.down_text, &q.up_text].into_iter().all(|t| parse_limit(t) != LimitText::Invalid);
-                        ui.add_enabled_ui(valid, |ui| {
-                            if pages::cbutton(ui, "Apply", true, false).clicked() {
-                                apply = true;
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let valid = [&q.down_text, &q.up_text].into_iter().all(|t| parse_limit(t) != LimitText::Invalid);
+                            ui.add_enabled_ui(valid, |ui| {
+                                if pages::cbutton(ui, "Apply", true, false).clicked() {
+                                    apply = true;
+                                }
+                            });
+                            if pages::cbutton(ui, "Cancel", false, false).clicked() {
+                                cancel = true;
                             }
                         });
-                        if pages::cbutton(ui, "Cancel", false, false).clicked() {
-                            cancel = true;
-                        }
                     });
                 });
             if apply {

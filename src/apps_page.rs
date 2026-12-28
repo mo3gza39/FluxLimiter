@@ -375,24 +375,32 @@ impl FluxApp {
                 .inner_margin(egui::Margin::symmetric(14.0, 9.0))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if super::pages::cbutton(ui, "Try again", false, false).clicked() {
-                            self.engine_sent.clear();
-                            self.engine_sync_at = Instant::now() - std::time::Duration::from_secs(2);
-                        }
-                        ui.add_space(12.0);
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
-                            icons::paint(ui.painter(), "info", ir, warn_text(), 2.0);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(
-                                        "Limits are saved, but the traffic engine isn't running \u{2014} speed limits are not being applied right now.",
-                                    )
-                                    .color(warn_text())
-                                    .size(12.5),
-                                )
-                                .wrap(),
+                    ui.horizontal(|ui| {
+                        ui.set_width(ui.available_width());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if super::pages::cbutton(ui, "Try again", false, false).clicked() {
+                                self.engine_sent.clear();
+                                self.engine_sync_at = Instant::now() - std::time::Duration::from_secs(2);
+                            }
+                            ui.add_space(12.0);
+                            let left_w = ui.available_width().max(120.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(left_w, 0.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+                                    icons::paint(ui.painter(), "info", ir, warn_text(), 2.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(
+                                                "Limits are saved, but the traffic engine isn't running \u{2014} speed limits are not being applied right now.",
+                                            )
+                                            .color(warn_text())
+                                            .size(12.5),
+                                        )
+                                        .wrap(),
+                                    );
+                                },
                             );
                         });
                     });
@@ -510,14 +518,18 @@ impl FluxApp {
                     cell_pad(
                         &mut cols[0],
                         Box::new(|ui| {
+                            let show_peak = !panel_open && peak_down > 0.0 && ui.available_width() >= 190.0;
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("\u{2193} Download").size(12.0).color(pal().muted));
-                                if !panel_open && peak_down > 0.0 {
+                                if show_peak {
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new(format!("Peak {}", format_speed(peak_down, bits)))
-                                                .size(11.0)
-                                                .color(muted2()),
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("Peak {}", format_speed(peak_down, bits)))
+                                                    .size(11.0)
+                                                    .color(muted2()),
+                                            )
+                                            .truncate(),
                                         );
                                     });
                                 }
@@ -529,14 +541,18 @@ impl FluxApp {
                     cell_pad(
                         &mut cols[1],
                         Box::new(|ui| {
+                            let show_peak = !panel_open && peak_up > 0.0 && ui.available_width() >= 190.0;
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("\u{2191} Upload").size(12.0).color(pal().muted));
-                                if !panel_open && peak_up > 0.0 {
+                                if show_peak {
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new(format!("Peak {}", format_speed(peak_up, bits)))
-                                                .size(11.0)
-                                                .color(muted2()),
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("Peak {}", format_speed(peak_up, bits)))
+                                                    .size(11.0)
+                                                    .color(muted2()),
+                                            )
+                                            .truncate(),
                                         );
                                     });
                                 }
@@ -552,10 +568,13 @@ impl FluxApp {
                             ui.label(RichText::new(format_bytes(today_d + today_u)).size(kf).strong().color(pal().text));
                             let frac = if quota > 0 { (month as f64 / quota as f64).min(1.0) as f32 } else { 0.0 };
                             bar8(ui, frac, if frac >= 0.9 { tone("red") } else { tone("blue") });
-                            ui.label(
-                                RichText::new(format!("Month {} of {}", format_bytes(month), quota_label(self.monthly_limit_gb)))
-                                    .size(11.5)
-                                    .color(pal().muted),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("Month {} of {}", format_bytes(month), quota_label(self.monthly_limit_gb)))
+                                        .size(11.5)
+                                        .color(pal().muted),
+                                )
+                                .truncate(),
                             );
                         }),
                     );
@@ -564,10 +583,13 @@ impl FluxApp {
                         Box::new(|ui| {
                             ui.label(RichText::new("Connections").size(12.0).color(pal().muted));
                             ui.label(RichText::new(conns.to_string()).size(kf).strong().color(tone("blue")));
-                            ui.label(
-                                RichText::new(format!("{n_lim} limited \u{00b7} {n_blk} blocked"))
-                                    .size(12.0)
-                                    .color(pal().muted),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("{n_lim} limited \u{00b7} {n_blk} blocked"))
+                                        .size(12.0)
+                                        .color(pal().muted),
+                                )
+                                .truncate(),
                             );
                         }),
                     );
@@ -864,46 +886,44 @@ impl FluxApp {
                             let sub = if has_path { super::private_path(&a.exe_path) } else { "Protected system process".to_string() };
                             clipped(&p, egui::pos2(tx, cy + 9.0), sub, name_w, egui::FontId::proportional(z.path), muted2());
                             let speed = |v: f64| if etw { format_speed(v, bits) } else { "\u{2014}".to_string() };
-                            let paint_heat = |cx: f32, cw: f32, val: f64, total: f64, col: Color32| {
-                                if total > 0.0 && val > 0.0 {
+                            let paint_heat = |cx: f32, cw: f32, val: f64, total: f64, min_floor: f64, col: Color32| {
+                                if total >= min_floor && val >= min_floor {
                                     let share = (val / total).clamp(0.0, 1.0);
-                                    let alpha = if share >= 0.55 {
-                                        48
+                                    let strength = if share >= 0.55 {
+                                        0.16
                                     } else if share >= 0.30 {
-                                        34
+                                        0.12
                                     } else if share >= 0.12 {
-                                        22
+                                        0.08
                                     } else if share >= 0.03 {
-                                        12
+                                        0.05
                                     } else {
-                                        0
+                                        0.0
                                     };
-                                    if alpha > 0 {
+                                    if strength > 0.0 {
                                         let hr = egui::Rect::from_min_max(
-                                            egui::pos2(cx + 2.0, rect.min.y + 5.0),
-                                            egui::pos2(cx + cw - 2.0, rect.max.y - 5.0),
+                                            egui::pos2(cx + 3.0, rect.min.y + 7.0),
+                                            egui::pos2(cx + cw - 3.0, rect.max.y - 7.0),
                                         );
-                                        p.rect_filled(
-                                            hr,
-                                            5.0,
-                                            Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), alpha),
-                                        );
+                                        p.rect_filled(hr, 5.0, col.gamma_multiply(strength));
                                     }
                                 }
                             };
+                            const SPEED_HEAT_FLOOR: f64 = 10_240.0; // 10 KB/s
+                            const TODAY_HEAT_FLOOR: f64 = 10.0 * 1024.0 * 1024.0; // 10 MB
                             for (k, &ci) in vis.iter().enumerate() {
                                 let (cx, cw) = cols[k];
                                 let font = egui::FontId::proportional(z.fs);
                                 match ci {
                                     0 => {
                                         if etw {
-                                            paint_heat(cx, cw, a.down_rate, tot_down, down_col());
+                                            paint_heat(cx, cw, a.down_rate, tot_down, SPEED_HEAT_FLOOR, down_col());
                                         }
                                         clipped_at(&p, egui::pos2(cx + cw / 2.0, cy), speed(a.down_rate), cw, font, down_col(), egui::Align::Center);
                                     }
                                     1 => {
                                         if etw {
-                                            paint_heat(cx, cw, a.up_rate, tot_up, up_text());
+                                            paint_heat(cx, cw, a.up_rate, tot_up, SPEED_HEAT_FLOOR, up_text());
                                         }
                                         clipped_at(&p, egui::pos2(cx + cw / 2.0, cy), speed(a.up_rate), cw, font, up_text(), egui::Align::Center);
                                     }
@@ -965,7 +985,7 @@ impl FluxApp {
                                     }
                                     4 => {
                                         if let Some(t) = row.today {
-                                            paint_heat(cx, cw, t as f64, tot_today as f64, tone("blue"));
+                                            paint_heat(cx, cw, t as f64, tot_today as f64, TODAY_HEAT_FLOOR, tone("blue"));
                                         }
                                         let today = row.today.map(format_bytes).unwrap_or_else(|| "\u{2014}".to_string());
                                         clipped_at(&p, egui::pos2(cx + cw / 2.0, cy), today, cw, font, text2(), egui::Align::Center);
@@ -1443,7 +1463,7 @@ fn panel_section(ui: &mut egui::Ui, id: &str, title: &str, line: &dyn Fn(&mut eg
 }
 
 
-/// A 24 px area sparkline of the last samples (soft fill + 1.8 px line).
+/// A 24 px smooth area sparkline of the last samples (gradient fill + 1.8 px line).
 fn spark(ui: &mut egui::Ui, history: &[(f32, f32)], idx: usize, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), egui::Sense::hover());
     if history.len() < 2 {
@@ -1452,18 +1472,34 @@ fn spark(ui: &mut egui::Ui, history: &[(f32, f32)], idx: usize, color: Color32) 
     let peak = history.iter().map(|s| if idx == 0 { s.0 } else { s.1 }).fold(1.0_f32, f32::max);
     let n = history.len();
     let step = rect.width() / (n - 1) as f32;
-    let fill_col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34);
+    let top_col = color.gamma_multiply(0.24);
+    let bot_col = Color32::TRANSPARENT;
+    let base_y = rect.max.y;
     let mut pts = Vec::with_capacity(n);
+    let mut mesh = egui::Mesh::default();
     for (i, s) in history.iter().enumerate() {
         let v = if idx == 0 { s.0 } else { s.1 };
         let x = rect.min.x + step * i as f32;
-        let y = rect.max.y - 2.0 - (v / peak) * (rect.height() - 4.0);
+        let y = base_y - 2.0 - (v / peak).clamp(0.0, 1.0) * (rect.height() - 4.0);
         pts.push(egui::pos2(x, y));
-        ui.painter().line_segment(
-            [egui::pos2(x, y), egui::pos2(x, rect.max.y)],
-            Stroke::new((step + 0.6).max(1.0), fill_col),
-        );
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: egui::pos2(x, y),
+            uv: egui::epaint::WHITE_UV,
+            color: top_col,
+        });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: egui::pos2(x, base_y),
+            uv: egui::epaint::WHITE_UV,
+            color: bot_col,
+        });
+        if i > 0 {
+            let prev = ((i - 1) * 2) as u32;
+            let curr = (i * 2) as u32;
+            mesh.add_triangle(prev, prev + 1, curr);
+            mesh.add_triangle(curr, prev + 1, curr + 1);
+        }
     }
+    ui.painter().add(egui::Shape::mesh(mesh));
     ui.painter().add(egui::Shape::line(pts, Stroke::new(1.8_f32, color)));
 }
 

@@ -41,27 +41,42 @@ fn paint_spark_card(
         pal().text,
     );
 
-    // Mini area sparkline along the bottom 28 px
+    // Mini smooth area sparkline along the bottom 28 px
     if samples.len() >= 2 {
         let peak = samples.iter().copied().fold(1.0_f32, f32::max);
         let chart_h = 26.0_f32;
         let base_y = rect.max.y - 1.0;
-        let x0 = rect.min.x + 1.0;
-        let w = (rect.width() - 2.0).max(1.0);
+        let x0 = rect.min.x + 2.0;
+        let w = (rect.width() - 4.0).max(1.0);
         let n = samples.len();
         let step = w / (n - 1) as f32;
-        let fill_col = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 38);
+        let top_col = accent.gamma_multiply(0.24);
+        let bot_col = Color32::TRANSPARENT;
         let mut pts = Vec::with_capacity(n);
+        let mut mesh = egui::Mesh::default();
         for (i, &v) in samples.iter().enumerate() {
             let x = x0 + i as f32 * step;
             let frac = (v / peak).clamp(0.0, 1.0);
             let y = base_y - 2.0 - frac * (chart_h - 4.0);
             pts.push(egui::pos2(x, y));
-            p.line_segment(
-                [egui::pos2(x, y), egui::pos2(x, base_y)],
-                Stroke::new((step + 0.6).max(1.0), fill_col),
-            );
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: egui::pos2(x, y),
+                uv: egui::epaint::WHITE_UV,
+                color: top_col,
+            });
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: egui::pos2(x, base_y),
+                uv: egui::epaint::WHITE_UV,
+                color: bot_col,
+            });
+            if i > 0 {
+                let prev = ((i - 1) * 2) as u32;
+                let curr = (i * 2) as u32;
+                mesh.add_triangle(prev, prev + 1, curr);
+                mesh.add_triangle(curr, prev + 1, curr + 1);
+            }
         }
+        p.add(egui::Shape::mesh(mesh));
         p.add(egui::Shape::line(pts, Stroke::new(1.6_f32, accent)));
     }
 }

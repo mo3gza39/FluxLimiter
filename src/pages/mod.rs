@@ -194,22 +194,25 @@ pub(crate) fn group(ui: &mut egui::Ui, caption: &str, add: impl FnOnce(&mut egui
 pub(crate) fn setrow(ui: &mut egui::Ui, title: &str, hint: &str, control: impl FnOnce(&mut egui::Ui)) {
     let r = egui::Frame::none().inner_margin(egui::Margin::symmetric(16.0, 12.0)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            control(ui);
-            ui.add_space(16.0);
-            let left_w = ui.available_width().max(120.0);
-            ui.allocate_ui_with_layout(
-                Vec2::new(left_w, 0.0),
-                egui::Layout::top_down(egui::Align::LEFT),
-                |ui| {
-                    ui.set_max_width(left_w);
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new(title).strong().color(pal().text).size(13.5));
-                    if !hint.is_empty() {
-                        ui.add(egui::Label::new(RichText::new(hint).color(pal().muted).size(12.0)).wrap());
-                    }
-                },
-            );
+        ui.horizontal(|ui| {
+            ui.set_width(ui.available_width());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                control(ui);
+                ui.add_space(16.0);
+                let left_w = ui.available_width().max(120.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(left_w, 0.0),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        ui.set_max_width(left_w);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(RichText::new(title).strong().color(pal().text).size(13.5));
+                        if !hint.is_empty() {
+                            ui.add(egui::Label::new(RichText::new(hint).color(pal().muted).size(12.0)).wrap());
+                        }
+                    },
+                );
+            });
         });
     });
     ui.painter().hline(r.response.rect.x_range(), r.response.rect.max.y, Stroke::new(1.0_f32, pal().row_line));
@@ -226,32 +229,35 @@ pub(crate) fn setrow_icon(
 ) {
     let r = egui::Frame::none().inner_margin(egui::Margin::symmetric(16.0, 12.0)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            control(ui);
-            ui.add_space(16.0);
-            let left_w = ui.available_width().max(140.0);
-            ui.allocate_ui_with_layout(
-                Vec2::new(left_w, 0.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
-                    icons::paint(ui.painter(), icon, ir, tone(tone_name), 1.8);
-                    ui.add_space(10.0);
-                    let text_w = (left_w - 30.0).max(100.0);
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(text_w, 0.0),
-                        egui::Layout::top_down(egui::Align::LEFT),
-                        |ui| {
-                            ui.set_max_width(text_w);
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.label(RichText::new(title).strong().color(pal().text).size(13.5));
-                            if !hint.is_empty() {
-                                ui.add(egui::Label::new(RichText::new(hint).color(pal().muted).size(12.0)).wrap());
-                            }
-                        },
-                    );
-                },
-            );
+        ui.horizontal(|ui| {
+            ui.set_width(ui.available_width());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                control(ui);
+                ui.add_space(16.0);
+                let left_w = ui.available_width().max(140.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(left_w, 0.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
+                        icons::paint(ui.painter(), icon, ir, tone(tone_name), 1.8);
+                        ui.add_space(10.0);
+                        let text_w = (left_w - 30.0).max(100.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(text_w, 0.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.set_max_width(text_w);
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.label(RichText::new(title).strong().color(pal().text).size(13.5));
+                                if !hint.is_empty() {
+                                    ui.add(egui::Label::new(RichText::new(hint).color(pal().muted).size(12.0)).wrap());
+                                }
+                            },
+                        );
+                    },
+                );
+            });
         });
     });
     ui.painter().hline(r.response.rect.x_range(), r.response.rect.max.y, Stroke::new(1.0_f32, pal().row_line));

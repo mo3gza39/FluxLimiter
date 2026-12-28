@@ -1229,9 +1229,9 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
     use windows::Win32::Foundation::{COLORREF, POINT, SIZE};
     use windows::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, GdiFlush, GetDC,
-        GetTextExtentPoint32W, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TextOutW,
-        BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, AC_SRC_ALPHA, AC_SRC_OVER,
-        DIB_RGB_COLORS, FW_BOLD, FW_SEMIBOLD, TRANSPARENT,
+        GetDeviceCaps, GetTextExtentPoint32W, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+        TextOutW, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, AC_SRC_ALPHA, AC_SRC_OVER,
+        DIB_RGB_COLORS, FW_BOLD, LOGPIXELSY, TRANSPARENT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, UpdateLayeredWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -1259,22 +1259,24 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         return;
     }
 
-    let (w, h): (i32, i32) = (292, 214);
-    let pad = 16i32;
+    let dpi = GetDeviceCaps(screen, LOGPIXELSY).clamp(96, 288);
+    let scale = dpi as f32 / 96.0;
+    let sc = |v: i32| (v as f32 * scale).round() as i32;
 
+    let pad = sc(18);
     let face = wide("Segoe UI");
+    // Quality 4 = ANTIALIASED_QUALITY (clean grayscale AA without ClearType fringes on dark cards)
     let mk_font = |hgt: i32, wgt: i32| {
         CreateFontW(
-            hgt, 0, 0, 0, wgt, 0, 0, 0, 0, 0, 0, 0, 0,
+            -sc(hgt), 0, 0, 0, wgt, 0, 0, 0, 0, 0, 0, 4, 0,
             windows::core::PCWSTR(face.as_ptr()),
         )
     };
-    let f_title = mk_font(-16, FW_BOLD.0 as i32);
-    let f_small = mk_font(-13, 400);
-    let f_body = mk_font(-14, 400);
-    let f_body_b = mk_font(-14, FW_BOLD.0 as i32);
-    let f_speed = mk_font(-21, FW_BOLD.0 as i32);
-    let f_arrow = mk_font(-19, FW_SEMIBOLD.0 as i32);
+    let f_title = mk_font(16, FW_BOLD.0 as i32);
+    let f_small = mk_font(13, 400);
+    let f_body = mk_font(14, 400);
+    let f_body_b = mk_font(14, FW_BOLD.0 as i32);
+    let f_speed = mk_font(22, FW_BOLD.0 as i32);
 
     let measure = |font: windows::Win32::Graphics::Gdi::HFONT, s: &str| -> i32 {
         let old = SelectObject(mem, font);
@@ -1284,6 +1286,20 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         let _ = SelectObject(mem, old);
         sz.cx
     };
+
+    // Measure speed columns so large values never collide between Download and Upload.
+    let arrow_slot = sc(18);
+    let val_gap = sc(5);
+    let down_val_w = measure(f_speed, &card.down_val);
+    let down_unit_w = measure(f_small, &card.down_unit);
+    let down_total_w = arrow_slot + down_val_w + val_gap + down_unit_w;
+    let up_val_w = measure(f_speed, &card.up_val);
+    let up_unit_w = measure(f_small, &card.up_unit);
+    let up_total_w = arrow_slot + up_val_w + val_gap + up_unit_w;
+
+    let col2 = (pad + sc(136)).max(pad + down_total_w + sc(16));
+    let w = sc(298).max(col2 + up_total_w + pad);
+    let h = sc(222);
 
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -1302,7 +1318,7 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         Ok(d) if !bits.is_null() => d,
         Ok(d) => {
             let _ = DeleteObject(d);
-            for f in [f_title, f_small, f_body, f_body_b, f_speed, f_arrow] {
+            for f in [f_title, f_small, f_body, f_body_b, f_speed] {
                 let _ = DeleteObject(f);
             }
             let _ = DeleteDC(mem);
@@ -1310,7 +1326,7 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
             return;
         }
         Err(_) => {
-            for f in [f_title, f_small, f_body, f_body_b, f_speed, f_arrow] {
+            for f in [f_title, f_small, f_body, f_body_b, f_speed] {
                 let _ = DeleteObject(f);
             }
             let _ = DeleteDC(mem);
@@ -1324,7 +1340,22 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
     let rgb = |r: u8, g: u8, b: u8| -> COLORREF {
         COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
     };
-    let (bg, border, divider, track, bar_blue, bar_warn, bar_red, fg, fg2, muted, c_down, c_up) = if light {
+    let (
+        bg,
+        border,
+        divider,
+        track,
+        bar_blue,
+        bar_warn,
+        bar_red,
+        arrow_down,
+        arrow_up,
+        fg,
+        fg2,
+        muted,
+        c_down,
+        c_up,
+    ) = if light {
         (
             [255u8, 255, 255],
             [205u8, 210, 216],
@@ -1333,6 +1364,8 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
             [26u8, 98, 186],
             [180u8, 100, 12],
             [183u8, 47, 40],
+            [25u8, 115, 62],
+            [154u8, 82, 8],
             rgb(29, 32, 37),
             rgb(61, 67, 75),
             rgb(95, 102, 112),
@@ -1341,14 +1374,16 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         )
     } else {
         (
-            [21u8, 23, 26],
+            [20u8, 22, 25],
             [48u8, 53, 60],
-            [34u8, 37, 42],
-            [42u8, 46, 53],
+            [36u8, 40, 46],
+            [44u8, 48, 56],
             [90u8, 165, 255],
             [232u8, 154, 70],
             [240u8, 113, 106],
-            rgb(230, 232, 235),
+            [76u8, 196, 122],
+            [232u8, 154, 70],
+            rgb(235, 237, 240),
             rgb(201, 205, 211),
             rgb(141, 147, 155),
             rgb(76, 196, 122),
@@ -1396,12 +1431,63 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         }
     };
 
-    // 2. Progress bar (6px tall, y = 144..150)
-    let bar_w = w - pad * 2;
-    fill_pill(px, pad, 144, bar_w, 6, track);
+    // Helper: draw an anti-aliased line segment into the BGRA buffer
+    let draw_seg = |px: &mut [u8], x0: f32, y0: f32, x1: f32, y1: f32, thick: f32, col: [u8; 3]| {
+        let half = thick * 0.5;
+        let min_x = (x0.min(x1) - half - 1.5).floor().max(0.0) as i32;
+        let max_x = (x0.max(x1) + half + 1.5).ceil().min((w - 1) as f32) as i32;
+        let min_y = (y0.min(y1) - half - 1.5).floor().max(0.0) as i32;
+        let max_y = (y0.max(y1) + half + 1.5).ceil().min((h - 1) as f32) as i32;
+        let vx = x1 - x0;
+        let vy = y1 - y0;
+        let len2 = vx * vx + vy * vy;
+        for yy in min_y..=max_y {
+            for xx in min_x..=max_x {
+                let fx = xx as f32 + 0.5;
+                let fy = yy as f32 + 0.5;
+                let t = if len2 > 0.0 {
+                    (((fx - x0) * vx + (fy - y0) * vy) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let dx = fx - (x0 + t * vx);
+                let dy = fy - (y0 + t * vy);
+                let d = (dx * dx + dy * dy).sqrt();
+                let a = (half + 0.6 - d).clamp(0.0, 1.0);
+                if a > 0.0 {
+                    let idx = ((yy * w + xx) * 4) as usize;
+                    px[idx] = (px[idx] as f32 * (1.0 - a) + col[2] as f32 * a) as u8;
+                    px[idx + 1] = (px[idx + 1] as f32 * (1.0 - a) + col[1] as f32 * a) as u8;
+                    px[idx + 2] = (px[idx + 2] as f32 * (1.0 - a) + col[0] as f32 * a) as u8;
+                }
+            }
+        }
+    };
+
+    // Crisp geometric ↓ and ↑ arrows aligned vertically with the bold speed numbers
+    let arrow_cy = sc(78) as f32;
+    let arrow_half = 6.2 * scale;
+    let arrow_wing = 4.6 * scale;
+    let arrow_thick = 1.9 * scale;
+    // Down arrow (green)
+    let dax = (pad + sc(6)) as f32;
+    draw_seg(px, dax, arrow_cy - arrow_half, dax, arrow_cy + arrow_half, arrow_thick, arrow_down);
+    draw_seg(px, dax - arrow_wing, arrow_cy + arrow_half - arrow_wing, dax, arrow_cy + arrow_half, arrow_thick, arrow_down);
+    draw_seg(px, dax + arrow_wing, arrow_cy + arrow_half - arrow_wing, dax, arrow_cy + arrow_half, arrow_thick, arrow_down);
+    // Up arrow (orange)
+    let uax = (col2 + sc(6)) as f32;
+    draw_seg(px, uax, arrow_cy - arrow_half, uax, arrow_cy + arrow_half, arrow_thick, arrow_up);
+    draw_seg(px, uax - arrow_wing, arrow_cy - arrow_half + arrow_wing, uax, arrow_cy - arrow_half, arrow_thick, arrow_up);
+    draw_seg(px, uax + arrow_wing, arrow_cy - arrow_half + arrow_wing, uax, arrow_cy - arrow_half, arrow_thick, arrow_up);
+
+    // 2. Progress bar (6px tall)
+    let bar_w = (w - pad * 2).max(1);
+    let bar_y = sc(150);
+    let bar_h = sc(6).clamp(4, bar_w);
+    fill_pill(px, pad, bar_y, bar_w, bar_h, track);
     let frac = card.quota_frac.clamp(0.0, 1.0);
     if frac > 0.0 {
-        let fill_w = ((bar_w as f32 * frac).round() as i32).max(6).min(bar_w);
+        let fill_w = ((bar_w as f32 * frac).round() as i32).clamp(bar_h, bar_w);
         let bar_col = if card.quota_frac >= 1.0 {
             bar_red
         } else if card.quota_frac >= 0.8 {
@@ -1409,17 +1495,19 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         } else {
             bar_blue
         };
-        fill_pill(px, pad, 144, fill_w, 6, bar_col);
+        fill_pill(px, pad, bar_y, fill_w, bar_h, bar_col);
     }
 
-    // 3. 1px horizontal divider at y = 161
-    let div_y = 161;
-    for xx in pad..(w - pad) {
-        let idx = ((div_y * w + xx) * 4) as usize;
-        px[idx] = divider[2];
-        px[idx + 1] = divider[1];
-        px[idx + 2] = divider[0];
-        px[idx + 3] = 255;
+    // 3. 1px horizontal divider
+    let div_y = sc(168);
+    if (0..h).contains(&div_y) {
+        for xx in pad..(w - pad) {
+            let idx = ((div_y * w + xx) * 4) as usize;
+            px[idx] = divider[2];
+            px[idx + 1] = divider[1];
+            px[idx + 2] = divider[0];
+            px[idx + 3] = 255;
+        }
     }
 
     // 4. Draw all text with GDI
@@ -1434,7 +1522,7 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
     };
 
     // Header row: "FluxLimiter" left, status right
-    draw(f_title, pad, 14, fg, "FluxLimiter");
+    draw(f_title, pad, sc(16), fg, "FluxLimiter");
     if !card.status_text.is_empty() {
         let st_col = match card.status_tone {
             1 => c_down,
@@ -1442,44 +1530,37 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
             _ => muted,
         };
         let sw = measure(f_small, &card.status_text);
-        draw(f_small, (w - pad - sw).max(pad + 95), 16, st_col, &card.status_text);
+        draw(f_small, (w - pad - sw).max(pad + sc(96)), sc(18), st_col, &card.status_text);
     }
 
     // Speed labels row
-    let col2 = pad + 132;
-    draw(f_small, pad, 44, muted, "Download");
-    draw(f_small, col2, 44, muted, "Upload");
+    draw(f_small, pad, sc(47), muted, "Download");
+    draw(f_small, col2, sc(47), muted, "Upload");
 
-    // Download value row: ↓ + value + unit
-    draw(f_arrow, pad, 62, c_down, "\u{2193}");
-    let aw = measure(f_arrow, "\u{2193}") + 5;
-    draw(f_speed, pad + aw, 60, fg, &card.down_val);
-    let dw = measure(f_speed, &card.down_val) + 5;
-    draw(f_small, pad + aw + dw, 66, muted, &card.down_unit);
+    // Download value row: [vector ↓] + value + unit
+    draw(f_speed, pad + arrow_slot, sc(64), fg, &card.down_val);
+    draw(f_small, pad + arrow_slot + down_val_w + val_gap, sc(71), muted, &card.down_unit);
 
-    // Upload value row: ↑ + value + unit
-    draw(f_arrow, col2, 62, c_up, "\u{2191}");
-    let uaw = measure(f_arrow, "\u{2191}") + 5;
-    draw(f_speed, col2 + uaw, 60, fg, &card.up_val);
-    let uw = measure(f_speed, &card.up_val) + 5;
-    draw(f_small, col2 + uaw + uw, 66, muted, &card.up_unit);
+    // Upload value row: [vector ↑] + value + unit
+    draw(f_speed, col2 + arrow_slot, sc(64), fg, &card.up_val);
+    draw(f_small, col2 + arrow_slot + up_val_w + val_gap, sc(71), muted, &card.up_unit);
 
     // Today row
-    draw(f_body, pad, 97, fg2, "Today");
+    draw(f_body, pad, sc(102), fg2, "Today");
     let tw = measure(f_body_b, &card.today_str);
-    draw(f_body_b, w - pad - tw, 97, fg, &card.today_str);
+    draw(f_body_b, w - pad - tw, sc(102), fg, &card.today_str);
 
     // This month row
-    draw(f_body, pad, 119, fg2, "This month");
+    draw(f_body, pad, sc(124), fg2, "This month");
     let cap_txt = format!(" of {}", card.month_cap_str);
     let cap_w = measure(f_body, &cap_txt);
     let used_w = measure(f_body_b, &card.month_used_str);
-    draw(f_body_b, w - pad - cap_w - used_w, 119, fg, &card.month_used_str);
-    draw(f_body, w - pad - cap_w, 119, muted, &cap_txt);
+    draw(f_body_b, w - pad - cap_w - used_w, sc(124), fg, &card.month_used_str);
+    draw(f_body, w - pad - cap_w, sc(124), muted, &cap_txt);
 
     // Footer hints
-    draw(f_small, pad, 170, muted, "Click: open FluxLimiter");
-    draw(f_small, pad, 188, muted, "Right-click: quick panel");
+    draw(f_small, pad, sc(177), muted, "Click: open FluxLimiter");
+    draw(f_small, pad, sc(195), muted, "Right-click: quick panel");
 
     // GDI TextOutW zeroes alpha on 32bpp DIBs: flush and restore alpha=255
     // BEFORE the rounded-corner & rounded-border pass.
@@ -1489,7 +1570,7 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
     }
 
     // 5. Rounded-corner cut + crisp 1px rounded border using signed distance field
-    let radius = 10.0f32;
+    let radius = 10.0 * scale;
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
     for yy in 0..h {
         for xx in 0..w {
@@ -1516,8 +1597,8 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         }
     }
 
-    let above = tray_rect.top - h - 6;
-    let y = if tray_rect.top <= 0 { tray_rect.bottom + 6 } else { above };
+    let above = tray_rect.top - h - sc(6);
+    let y = if tray_rect.top <= 0 { tray_rect.bottom + sc(6) } else { above };
     let dst = POINT { x: (dock_rect.right - w).max(0), y };
     let size = SIZE { cx: w, cy: h };
     let src_pt = POINT { x: 0, y: 0 };
@@ -1544,7 +1625,7 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         log_line("hover balloon shown");
     }
     let _ = SelectObject(mem, old_bmp);
-    for f in [f_title, f_small, f_body, f_body_b, f_speed, f_arrow] {
+    for f in [f_title, f_small, f_body, f_body_b, f_speed] {
         let _ = DeleteObject(f);
     }
     let _ = DeleteObject(dib);
