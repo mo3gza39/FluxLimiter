@@ -1780,6 +1780,53 @@ impl FluxApp {
             }
             *s = text;
         }
+        if let Ok(mut c) = dock.card.lock() {
+            let split_sp = |s: String| -> (String, String) {
+                match s.split_once(' ') {
+                    Some((v, u)) => (v.to_string(), u.to_string()),
+                    None => (s, String::new()),
+                }
+            };
+            let (dv, du) = split_sp(format_speed(self.snap.down_bps, self.use_bits));
+            let (uv, uu) = split_sp(format_speed(self.snap.up_bps, self.use_bits));
+            let (t_down, t_up) = self.stats.today();
+            let month_used = self.cycle_month_total();
+            let quota_bytes = (self.monthly_limit_gb * 1024.0 * 1024.0 * 1024.0) as u64;
+            let quota_frac = if quota_bytes > 0 {
+                (month_used as f32 / quota_bytes as f32).clamp(0.0, 2.0)
+            } else {
+                0.0
+            };
+            let (status_text, status_tone) = self
+                .engine_view
+                .lock()
+                .map(|v| {
+                    if v.connected && v.running && !v.apps.is_empty() {
+                        let n = v.apps.len();
+                        (
+                            format!("{n} {} running", if n == 1 { "limit" } else { "limits" }),
+                            1u8,
+                        )
+                    } else if v.connected {
+                        ("Engine ready".to_string(), 0u8)
+                    } else {
+                        ("Limits not running".to_string(), 2u8)
+                    }
+                })
+                .unwrap_or_else(|_| ("Limits not running".to_string(), 2u8));
+            *c = taskbar_dock::HoverCard {
+                status_text,
+                status_tone,
+                down_val: dv,
+                down_unit: du,
+                up_val: uv,
+                up_unit: uu,
+                today_str: format_bytes(t_down + t_up),
+                month_used_str: format_bytes(month_used),
+                month_cap_str: quota_label(self.monthly_limit_gb),
+                quota_frac,
+            };
+        }
         dock.pressure.store(
             fluxlimiter::pressure::dock_pressure_level(gate.active, gate.max_queued, gate.recent_drop),
             Ordering::Relaxed,

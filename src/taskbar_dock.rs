@@ -47,10 +47,26 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{HWND, RECT};
 
+#[derive(Clone, Default)]
+pub struct HoverCard {
+    pub status_text: String,
+    /// 0 = muted (ready), 1 = green (limits running), 2 = amber (limits not running)
+    pub status_tone: u8,
+    pub down_val: String,
+    pub down_unit: String,
+    pub up_val: String,
+    pub up_unit: String,
+    pub today_str: String,
+    pub month_used_str: String,
+    pub month_cap_str: String,
+    pub quota_frac: f32,
+}
+
 pub struct DockShared {
     pub down: Mutex<String>,
     pub up: Mutex<String>,
     pub hover: Mutex<String>,
+    pub card: Mutex<HoverCard>,
     pub visible: AtomicBool,
     pub active: AtomicBool,
     pub use_bits: AtomicBool,
@@ -76,6 +92,7 @@ impl DockShared {
             down: Mutex::new(String::new()),
             up: Mutex::new(String::new()),
             hover: Mutex::new(String::new()),
+            card: Mutex::new(HoverCard::default()),
             visible: AtomicBool::new(true),
             active: AtomicBool::new(false),
             use_bits: AtomicBool::new(false),
@@ -1214,7 +1231,7 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, GdiFlush, GetDC,
         GetTextExtentPoint32W, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TextOutW,
         BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, AC_SRC_ALPHA, AC_SRC_OVER,
-        DIB_RGB_COLORS, FW_BOLD, TRANSPARENT,
+        DIB_RGB_COLORS, FW_BOLD, FW_SEMIBOLD, TRANSPARENT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, UpdateLayeredWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -1224,16 +1241,14 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
     if b.0.is_null() {
         return;
     }
-    let text = shared.hover.lock().map(|s| s.clone()).unwrap_or_default();
-    if text.is_empty() {
+    let card = shared.card.lock().map(|c| c.clone()).unwrap_or_default();
+    if card.down_val.is_empty() && card.today_str.is_empty() {
         return;
     }
     let Some(dock_rect) = win_rect(dock) else { return };
     let Some(tray) = find_tray() else { return };
     let Some(tray_rect) = win_rect(tray) else { return };
 
-    let lines: Vec<&str> = text.lines().collect();
-    let title = "FluxLimiter";
     let screen = GetDC(None);
     if screen.is_invalid() {
         return;
@@ -1243,6 +1258,10 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         let _ = ReleaseDC(None, screen);
         return;
     }
+
+    let (w, h): (i32, i32) = (292, 214);
+    let pad = 16i32;
+
     let face = wide("Segoe UI");
     let mk_font = |hgt: i32, wgt: i32| {
         CreateFontW(
@@ -1250,8 +1269,13 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
             windows::core::PCWSTR(face.as_ptr()),
         )
     };
-    let title_font = mk_font(-17, FW_BOLD.0 as i32);
-    let body_font = mk_font(-15, 400);
+    let f_title = mk_font(-16, FW_BOLD.0 as i32);
+    let f_small = mk_font(-13, 400);
+    let f_body = mk_font(-14, 400);
+    let f_body_b = mk_font(-14, FW_BOLD.0 as i32);
+    let f_speed = mk_font(-21, FW_BOLD.0 as i32);
+    let f_arrow = mk_font(-19, FW_SEMIBOLD.0 as i32);
+
     let measure = |font: windows::Win32::Graphics::Gdi::HFONT, s: &str| -> i32 {
         let old = SelectObject(mem, font);
         let wtext = wide(s);
@@ -1260,11 +1284,6 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         let _ = SelectObject(mem, old);
         sz.cx
     };
-    let mut content_w = measure(title_font, title);
-    for l in &lines {
-        content_w = content_w.max(measure(body_font, l));
-    }
-    let (w, h) = (content_w + 26, 12 + 21 + lines.len() as i32 * 20 + 10);
 
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -1283,64 +1302,194 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         Ok(d) if !bits.is_null() => d,
         Ok(d) => {
             let _ = DeleteObject(d);
-            let _ = DeleteObject(title_font);
-            let _ = DeleteObject(body_font);
+            for f in [f_title, f_small, f_body, f_body_b, f_speed, f_arrow] {
+                let _ = DeleteObject(f);
+            }
             let _ = DeleteDC(mem);
             let _ = ReleaseDC(None, screen);
             return;
         }
         Err(_) => {
-            let _ = DeleteObject(title_font);
-            let _ = DeleteObject(body_font);
+            for f in [f_title, f_small, f_body, f_body_b, f_speed, f_arrow] {
+                let _ = DeleteObject(f);
+            }
             let _ = DeleteDC(mem);
             let _ = ReleaseDC(None, screen);
             return;
         }
     };
+
     let px = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-    // The balloon follows the app's own theme toggle (`Tray.dc.html` palette).
     let light = shared.light.load(Ordering::Relaxed);
-    let (bg, border, fg, muted): ([u8; 3], [u8; 3], COLORREF, COLORREF) = if light {
-        ([255, 255, 255], [205, 210, 216], COLORREF(0x0025_201D), COLORREF(0x0070_665F))
-    } else {
-        ([21, 23, 26], [48, 53, 60], COLORREF(0x00EB_E8E6), COLORREF(0x009B_938D))
+    let rgb = |r: u8, g: u8, b: u8| -> COLORREF {
+        COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
     };
-    // DIB pixels are BGRA; the fill is opaque (alpha 255) with a 1px card border.
-    for yy in 0..h {
-        for xx in 0..w {
-            let is_edge = xx == 0 || yy == 0 || xx == w - 1 || yy == h - 1;
-            let c = if is_edge { border } else { bg };
-            let idx = ((yy * w + xx) * 4) as usize;
-            px[idx] = c[2];
-            px[idx + 1] = c[1];
-            px[idx + 2] = c[0];
-            px[idx + 3] = 255;
-        }
+    let (bg, border, divider, track, bar_blue, bar_warn, bar_red, fg, fg2, muted, c_down, c_up) = if light {
+        (
+            [255u8, 255, 255],
+            [205u8, 210, 216],
+            [225u8, 228, 232],
+            [232u8, 234, 237],
+            [26u8, 98, 186],
+            [180u8, 100, 12],
+            [183u8, 47, 40],
+            rgb(29, 32, 37),
+            rgb(61, 67, 75),
+            rgb(95, 102, 112),
+            rgb(25, 115, 62),
+            rgb(154, 82, 8),
+        )
+    } else {
+        (
+            [21u8, 23, 26],
+            [48u8, 53, 60],
+            [34u8, 37, 42],
+            [42u8, 46, 53],
+            [90u8, 165, 255],
+            [232u8, 154, 70],
+            [240u8, 113, 106],
+            rgb(230, 232, 235),
+            rgb(201, 205, 211),
+            rgb(141, 147, 155),
+            rgb(76, 196, 122),
+            rgb(232, 154, 70),
+        )
+    };
+
+    // 1. Fill opaque card background
+    for chunk in px.chunks_exact_mut(4) {
+        chunk[0] = bg[2];
+        chunk[1] = bg[1];
+        chunk[2] = bg[0];
+        chunk[3] = 255;
     }
+
+    // Helper: fill a pill-rounded rectangle directly into BGRA buffer
+    let fill_pill = |px: &mut [u8], x0: i32, y0: i32, rw: i32, rh: i32, col: [u8; 3]| {
+        if rw <= 0 || rh <= 0 {
+            return;
+        }
+        let rad = (rh as f32) / 2.0;
+        let cx0 = x0 as f32 + rad;
+        let cx1 = (x0 + rw) as f32 - rad;
+        let cy = y0 as f32 + rad;
+        for yy in y0.max(0)..(y0 + rh).min(h) {
+            for xx in x0.max(0)..(x0 + rw).min(w) {
+                let fx = xx as f32 + 0.5;
+                let fy = yy as f32 + 0.5;
+                let inside = if fx >= cx0 && fx <= cx1 {
+                    true
+                } else {
+                    let cx = if fx < cx0 { cx0 } else { cx1 };
+                    let dx = fx - cx;
+                    let dy = fy - cy;
+                    dx * dx + dy * dy <= rad * rad
+                };
+                if inside {
+                    let idx = ((yy * w + xx) * 4) as usize;
+                    px[idx] = col[2];
+                    px[idx + 1] = col[1];
+                    px[idx + 2] = col[0];
+                    px[idx + 3] = 255;
+                }
+            }
+        }
+    };
+
+    // 2. Progress bar (6px tall, y = 144..150)
+    let bar_w = w - pad * 2;
+    fill_pill(px, pad, 144, bar_w, 6, track);
+    let frac = card.quota_frac.clamp(0.0, 1.0);
+    if frac > 0.0 {
+        let fill_w = ((bar_w as f32 * frac).round() as i32).max(6).min(bar_w);
+        let bar_col = if card.quota_frac >= 1.0 {
+            bar_red
+        } else if card.quota_frac >= 0.8 {
+            bar_warn
+        } else {
+            bar_blue
+        };
+        fill_pill(px, pad, 144, fill_w, 6, bar_col);
+    }
+
+    // 3. 1px horizontal divider at y = 161
+    let div_y = 161;
+    for xx in pad..(w - pad) {
+        let idx = ((div_y * w + xx) * 4) as usize;
+        px[idx] = divider[2];
+        px[idx + 1] = divider[1];
+        px[idx + 2] = divider[0];
+        px[idx + 3] = 255;
+    }
+
+    // 4. Draw all text with GDI
     let old_bmp = SelectObject(mem, dib);
     let _ = SetBkMode(mem, TRANSPARENT);
-    let _ = SetTextColor(mem, fg);
-    let old_font = SelectObject(mem, title_font);
-    let wt = wide(title);
-    let _ = TextOutW(mem, 13, 9, &wt[..wt.len().saturating_sub(1)]);
-    let _ = SelectObject(mem, body_font);
-    for (i, l) in lines.iter().enumerate() {
-        let is_hint = i + 1 == lines.len() && l.starts_with("Click:");
-        let _ = SetTextColor(mem, if is_hint { muted } else { fg });
-        let wl = wide(l);
-        let _ = TextOutW(mem, 13, 9 + 23 + i as i32 * 20, &wl[..wl.len().saturating_sub(1)]);
+    let draw = |font: windows::Win32::Graphics::Gdi::HFONT, x: i32, y: i32, col: COLORREF, s: &str| {
+        let old = SelectObject(mem, font);
+        let _ = SetTextColor(mem, col);
+        let wt = wide(s);
+        let _ = TextOutW(mem, x, y, &wt[..wt.len().saturating_sub(1)]);
+        let _ = SelectObject(mem, old);
+    };
+
+    // Header row: "FluxLimiter" left, status right
+    draw(f_title, pad, 14, fg, "FluxLimiter");
+    if !card.status_text.is_empty() {
+        let st_col = match card.status_tone {
+            1 => c_down,
+            2 => c_up,
+            _ => muted,
+        };
+        let sw = measure(f_small, &card.status_text);
+        draw(f_small, (w - pad - sw).max(pad + 95), 16, st_col, &card.status_text);
     }
-    let _ = SelectObject(mem, old_font);
-    // GDI TextOutW zeroes the alpha byte of the pixels it draws on a
-    // 32bpp DIB. Flush GDI and restore opaque alpha before the
-    // rounded-corner pass so light-mode dark text isn't transparent.
+
+    // Speed labels row
+    let col2 = pad + 132;
+    draw(f_small, pad, 44, muted, "Download");
+    draw(f_small, col2, 44, muted, "Upload");
+
+    // Download value row: ↓ + value + unit
+    draw(f_arrow, pad, 62, c_down, "\u{2193}");
+    let aw = measure(f_arrow, "\u{2193}") + 5;
+    draw(f_speed, pad + aw, 60, fg, &card.down_val);
+    let dw = measure(f_speed, &card.down_val) + 5;
+    draw(f_small, pad + aw + dw, 66, muted, &card.down_unit);
+
+    // Upload value row: ↑ + value + unit
+    draw(f_arrow, col2, 62, c_up, "\u{2191}");
+    let uaw = measure(f_arrow, "\u{2191}") + 5;
+    draw(f_speed, col2 + uaw, 60, fg, &card.up_val);
+    let uw = measure(f_speed, &card.up_val) + 5;
+    draw(f_small, col2 + uaw + uw, 66, muted, &card.up_unit);
+
+    // Today row
+    draw(f_body, pad, 97, fg2, "Today");
+    let tw = measure(f_body_b, &card.today_str);
+    draw(f_body_b, w - pad - tw, 97, fg, &card.today_str);
+
+    // This month row
+    draw(f_body, pad, 119, fg2, "This month");
+    let cap_txt = format!(" of {}", card.month_cap_str);
+    let cap_w = measure(f_body, &cap_txt);
+    let used_w = measure(f_body_b, &card.month_used_str);
+    draw(f_body_b, w - pad - cap_w - used_w, 119, fg, &card.month_used_str);
+    draw(f_body, w - pad - cap_w, 119, muted, &cap_txt);
+
+    // Footer hints
+    draw(f_small, pad, 170, muted, "Click: open FluxLimiter");
+    draw(f_small, pad, 188, muted, "Right-click: quick panel");
+
+    // GDI TextOutW zeroes alpha on 32bpp DIBs: flush and restore alpha=255
+    // BEFORE the rounded-corner & rounded-border pass.
     let _ = GdiFlush();
     for chunk in px.chunks_exact_mut(4) {
         chunk[3] = 255;
     }
-    // Rounded-corner cut: fade the alpha across the corner
-    // radius using the rounded-box distance field.
-    let radius = 9.0f32;
+
+    // 5. Rounded-corner cut + crisp 1px rounded border using signed distance field
+    let radius = 10.0f32;
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
     for yy in 0..h {
         for xx in 0..w {
@@ -1349,9 +1498,16 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
             let dx = qx.max(0.0);
             let dy = qy.max(0.0);
             let dist = (dx * dx + dy * dy).sqrt() + qx.max(qy).min(0.0) - radius;
+            let idx = ((yy * w + xx) * 4) as usize;
+            // Crisp 1px border inside the rounded edge
+            if dist > -1.35 && dist <= 0.5 {
+                let b_blend = ((dist + 1.35) / 0.85).clamp(0.0, 1.0);
+                px[idx] = (px[idx] as f32 * (1.0 - b_blend) + border[2] as f32 * b_blend) as u8;
+                px[idx + 1] = (px[idx + 1] as f32 * (1.0 - b_blend) + border[1] as f32 * b_blend) as u8;
+                px[idx + 2] = (px[idx + 2] as f32 * (1.0 - b_blend) + border[0] as f32 * b_blend) as u8;
+            }
             let a = (-dist + 0.5).clamp(0.0, 1.0);
             if a < 1.0 {
-                let idx = ((yy * w + xx) * 4) as usize;
                 px[idx] = (px[idx] as f32 * a) as u8;
                 px[idx + 1] = (px[idx + 1] as f32 * a) as u8;
                 px[idx + 2] = (px[idx + 2] as f32 * a) as u8;
@@ -1359,10 +1515,9 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
             }
         }
     }
-    // Above the taskbar, or below it when the bar is at the top
-    // of the screen (above would be off the screen).
-    let above = tray_rect.top - h - 4;
-    let y = if tray_rect.top <= 0 { tray_rect.bottom + 4 } else { above };
+
+    let above = tray_rect.top - h - 6;
+    let y = if tray_rect.top <= 0 { tray_rect.bottom + 6 } else { above };
     let dst = POINT { x: (dock_rect.right - w).max(0), y };
     let size = SIZE { cx: w, cy: h };
     let src_pt = POINT { x: 0, y: 0 };
@@ -1383,16 +1538,15 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         Some(&blend),
         ULW_ALPHA,
     );
-    // Show it on top of the other always-on-top windows too: the
-    // taskbar and the dock put themselves in front regularly.
     let up = drawn.is_ok()
         && SetWindowPos(b, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW).is_ok();
     if up && RT.with(|rt| !std::mem::replace(&mut rt.borrow_mut().hover_shown, true)) {
         log_line("hover balloon shown");
     }
     let _ = SelectObject(mem, old_bmp);
-    let _ = DeleteObject(title_font);
-    let _ = DeleteObject(body_font);
+    for f in [f_title, f_small, f_body, f_body_b, f_speed, f_arrow] {
+        let _ = DeleteObject(f);
+    }
     let _ = DeleteObject(dib);
     let _ = DeleteDC(mem);
     let _ = ReleaseDC(None, screen);
