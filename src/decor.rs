@@ -5,6 +5,7 @@
 
 use super::*;
 use fluxlimiter::idle_decor::{envelope, Kind, Rng, Tone, Zone, ARROW_EM, ICONS, NUMS, PAIR_GAP, R, WORDS};
+use serde::{Deserialize, Serialize};
 
 /// How the grid is drawn (Options > Appearance).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]

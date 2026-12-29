@@ -2,6 +2,7 @@
 
 mod chrome;
 mod connections;
+mod dialogs;
 mod firewall;
 pub(crate) mod issues;
 mod profiles;
