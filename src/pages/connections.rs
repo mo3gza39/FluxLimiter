@@ -235,7 +235,13 @@ impl FluxApp {
                             egui::Sense::click(),
                         );
                         if row_resp.double_clicked() {
-                            let target = if c.exe.is_empty() { c.name.clone() } else { c.exe.clone() };
+                            let target = if !c.exe.is_empty() {
+                                c.exe.clone()
+                            } else if c.name == "System" {
+                                "System".to_string()
+                            } else {
+                                format!("name:{}", c.name)
+                            };
                             jump_to_app = Some(target);
                         }
                         let indent = if self.conn_grouped { 16.0 } else { 0.0 };
@@ -313,6 +319,7 @@ impl FluxApp {
             }
         }
         if let Some(target) = jump_to_app {
+            self.search.clear();
             self.selected_app = Some(target);
             self.detail_open = true;
             let now = ui.ctx().input(|i| i.time);

@@ -65,7 +65,6 @@ pub struct HoverCard {
 pub struct DockShared {
     pub down: Mutex<String>,
     pub up: Mutex<String>,
-    pub hover: Mutex<String>,
     pub card: Mutex<HoverCard>,
     pub visible: AtomicBool,
     pub active: AtomicBool,
@@ -91,7 +90,6 @@ impl DockShared {
         Self {
             down: Mutex::new(String::new()),
             up: Mutex::new(String::new()),
-            hover: Mutex::new(String::new()),
             card: Mutex::new(HoverCard::default()),
             visible: AtomicBool::new(true),
             active: AtomicBool::new(false),
@@ -1597,9 +1595,15 @@ unsafe fn render_balloon(dock: HWND, shared: &DockShared) {
         }
     }
 
-    let above = tray_rect.top - h - sc(6);
-    let y = if tray_rect.top <= 0 { tray_rect.bottom + sc(6) } else { above };
-    let dst = POINT { x: (dock_rect.right - w).max(0), y };
+    let min_x = tray_rect.left + sc(4);
+    let max_x = (tray_rect.right - w - sc(4)).max(min_x);
+    let x = (dock_rect.right - w).clamp(min_x, max_x);
+    let y = if tray_rect.top < h + sc(12) {
+        tray_rect.bottom + sc(6)
+    } else {
+        tray_rect.top - h - sc(6)
+    };
+    let dst = POINT { x, y };
     let size = SIZE { cx: w, cy: h };
     let src_pt = POINT { x: 0, y: 0 };
     let blend = BLENDFUNCTION {

@@ -95,11 +95,11 @@ impl FluxApp {
     /// and data folder write access) with concrete suggested fixes.
     pub(crate) fn run_diagnostics(&mut self) {
         let mut checks = Vec::new();
-        let own_ver = env!("CARGO_PKG_VERSION");
 
         // 1. Background service
         #[cfg(windows)]
         {
+            let own_ver = env!("CARGO_PKG_VERSION");
             self.svc_state = winsvc::query();
             match self.svc_state {
                 winsvc::SvcState::Running => checks.push(DiagCheck {

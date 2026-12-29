@@ -862,8 +862,10 @@ struct FluxApp {
     quick_panel_open: bool,
     /// Tracks whether the Quick Panel received focus once (so click-outside closes it).
     quick_panel_seen_focus: bool,
-    /// Inline speed limit editor state in the Applications Details panel.
-    panel_lim_key: String,
+    /// Inline speed limit editor state in the Applications Details panel:
+    /// tracks `(app_key, limit_down_kbps, limit_up_kbps)` so external changes
+    /// (table pill, toolbar, profile switch, Rules page) resync the text inputs.
+    panel_lim_synced: (String, Option<u32>, Option<u32>),
     panel_lim_down: String,
     panel_lim_up: String,
     /// Connections page view mode (`true` = By app grouped, `false` = Flat list) and filters.
@@ -1058,7 +1060,7 @@ impl Default for FluxApp {
             export_note: None,
             quick_panel_open: false,
             quick_panel_seen_focus: false,
-            panel_lim_key: String::new(),
+            panel_lim_synced: (String::new(), None, None),
             panel_lim_down: String::new(),
             panel_lim_up: String::new(),
             conn_grouped: true,
@@ -1761,6 +1763,27 @@ impl FluxApp {
         )
     }
 
+    /// Shared engine status summary `(label, tone)` used by both the taskbar
+    /// Hover Card and the Tray Quick Panel (`0 = muted`, `1 = ok`, `2 = warn`).
+    pub(crate) fn engine_status_badge(&self) -> (String, u8) {
+        self.engine_view
+            .lock()
+            .map(|v| {
+                if v.connected && v.running && !v.apps.is_empty() {
+                    let n = v.apps.len();
+                    (
+                        format!("{n} {} running", if n == 1 { "limit" } else { "limits" }),
+                        1u8,
+                    )
+                } else if v.connected {
+                    ("Engine ready".to_string(), 0u8)
+                } else {
+                    ("Limits not running".to_string(), 2u8)
+                }
+            })
+            .unwrap_or_else(|_| ("Limits not running".to_string(), 2u8))
+    }
+
     fn sync_dock(&self) {
         use std::sync::atomic::Ordering;
         let Some(dock) = &self.dock else { return };
@@ -1770,16 +1793,7 @@ impl FluxApp {
         if let Ok(mut s) = dock.up.lock() {
             *s = format_speed(self.snap.up_bps, self.use_bits);
         }
-        // Limiter queue: one extra balloon line and the pressure dot.
         let gate = self.gate_pressure();
-        if let Ok(mut s) = dock.hover.lock() {
-            let mut text = self.hover_text();
-            if let Some(line) = gate.hover_line() {
-                text.push('\n');
-                text.push_str(&line);
-            }
-            *s = text;
-        }
         if let Ok(mut c) = dock.card.lock() {
             let split_sp = |s: String| -> (String, String) {
                 match s.split_once(' ') {
@@ -1797,23 +1811,7 @@ impl FluxApp {
             } else {
                 0.0
             };
-            let (status_text, status_tone) = self
-                .engine_view
-                .lock()
-                .map(|v| {
-                    if v.connected && v.running && !v.apps.is_empty() {
-                        let n = v.apps.len();
-                        (
-                            format!("{n} {} running", if n == 1 { "limit" } else { "limits" }),
-                            1u8,
-                        )
-                    } else if v.connected {
-                        ("Engine ready".to_string(), 0u8)
-                    } else {
-                        ("Limits not running".to_string(), 2u8)
-                    }
-                })
-                .unwrap_or_else(|_| ("Limits not running".to_string(), 2u8));
+            let (status_text, status_tone) = self.engine_status_badge();
             let month_used_full = format_bytes(month_used);
             let month_cap_str = quota_label(self.monthly_limit_gb);
             let month_used_str = match (month_used_full.rsplit_once(' '), month_cap_str.rsplit_once(' ')) {

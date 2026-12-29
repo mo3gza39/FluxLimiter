@@ -562,3 +562,50 @@ fn menu_row_inner(
     }
     enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
+
+/// Paint a smooth gradient area sparkline (`Mesh` + anti-aliased line) inside `rect`.
+pub(crate) fn paint_sparkline_mesh(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    samples: &[f32],
+    color: Color32,
+    stroke_width: f32,
+) {
+    if samples.len() < 2 {
+        return;
+    }
+    let peak = samples.iter().copied().fold(1.0_f32, f32::max);
+    let n = samples.len();
+    let w = rect.width().max(1.0);
+    let h = rect.height().max(4.0);
+    let step = w / (n - 1) as f32;
+    let base_y = rect.max.y;
+    let top_col = color.gamma_multiply(0.24);
+    let bot_col = Color32::TRANSPARENT;
+    let mut pts = Vec::with_capacity(n);
+    let mut mesh = egui::Mesh::default();
+    for (i, &v) in samples.iter().enumerate() {
+        let x = rect.min.x + step * i as f32;
+        let frac = (v / peak).clamp(0.0, 1.0);
+        let y = base_y - 2.0 - frac * (h - 4.0);
+        pts.push(egui::pos2(x, y));
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: egui::pos2(x, y),
+            uv: egui::epaint::WHITE_UV,
+            color: top_col,
+        });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: egui::pos2(x, base_y),
+            uv: egui::epaint::WHITE_UV,
+            color: bot_col,
+        });
+        if i > 0 {
+            let prev = ((i - 1) * 2) as u32;
+            let curr = (i * 2) as u32;
+            mesh.add_triangle(prev, prev + 1, curr);
+            mesh.add_triangle(curr, prev + 1, curr + 1);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    painter.add(egui::Shape::line(pts, Stroke::new(stroke_width, color)));
+}

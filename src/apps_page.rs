@@ -1113,9 +1113,10 @@ impl FluxApp {
         let tex = if has_path { self.app_icon(ui.ctx(), &a.exe_path) } else { None };
         let bits = self.use_bits;
         let etw = self.snap.etw_active;
-        // Sync inline speed limit inputs when the selected app changes.
-        if self.panel_lim_key != key {
-            self.panel_lim_key = key.clone();
+        // Sync inline speed limit inputs when the selected app or its saved limits change.
+        let sync_sig = (key.clone(), rule.limit_down_kbps, rule.limit_up_kbps);
+        if self.panel_lim_synced != sync_sig {
+            self.panel_lim_synced = sync_sig;
             self.panel_lim_down = rule.limit_down_kbps.map(|v| v.to_string()).unwrap_or_default();
             self.panel_lim_up = rule.limit_up_kbps.map(|v| v.to_string()).unwrap_or_default();
         }
@@ -1469,38 +1470,8 @@ fn spark(ui: &mut egui::Ui, history: &[(f32, f32)], idx: usize, color: Color32) 
     if history.len() < 2 {
         return;
     }
-    let peak = history.iter().map(|s| if idx == 0 { s.0 } else { s.1 }).fold(1.0_f32, f32::max);
-    let n = history.len();
-    let step = rect.width() / (n - 1) as f32;
-    let top_col = color.gamma_multiply(0.24);
-    let bot_col = Color32::TRANSPARENT;
-    let base_y = rect.max.y;
-    let mut pts = Vec::with_capacity(n);
-    let mut mesh = egui::Mesh::default();
-    for (i, s) in history.iter().enumerate() {
-        let v = if idx == 0 { s.0 } else { s.1 };
-        let x = rect.min.x + step * i as f32;
-        let y = base_y - 2.0 - (v / peak).clamp(0.0, 1.0) * (rect.height() - 4.0);
-        pts.push(egui::pos2(x, y));
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos: egui::pos2(x, y),
-            uv: egui::epaint::WHITE_UV,
-            color: top_col,
-        });
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos: egui::pos2(x, base_y),
-            uv: egui::epaint::WHITE_UV,
-            color: bot_col,
-        });
-        if i > 0 {
-            let prev = ((i - 1) * 2) as u32;
-            let curr = (i * 2) as u32;
-            mesh.add_triangle(prev, prev + 1, curr);
-            mesh.add_triangle(curr, prev + 1, curr + 1);
-        }
-    }
-    ui.painter().add(egui::Shape::mesh(mesh));
-    ui.painter().add(egui::Shape::line(pts, Stroke::new(1.8_f32, color)));
+    let samples: Vec<f32> = history.iter().map(|s| if idx == 0 { s.0 } else { s.1 }).collect();
+    super::pages::paint_sparkline_mesh(ui.painter(), rect, &samples, color, 1.8);
 }
 
 /// The concept's 6 px progress bar.

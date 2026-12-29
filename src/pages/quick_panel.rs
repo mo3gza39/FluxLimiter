@@ -41,44 +41,12 @@ fn paint_spark_card(
         pal().text,
     );
 
-    // Mini smooth area sparkline along the bottom 28 px
-    if samples.len() >= 2 {
-        let peak = samples.iter().copied().fold(1.0_f32, f32::max);
-        let chart_h = 26.0_f32;
-        let base_y = rect.max.y - 1.0;
-        let x0 = rect.min.x + 2.0;
-        let w = (rect.width() - 4.0).max(1.0);
-        let n = samples.len();
-        let step = w / (n - 1) as f32;
-        let top_col = accent.gamma_multiply(0.24);
-        let bot_col = Color32::TRANSPARENT;
-        let mut pts = Vec::with_capacity(n);
-        let mut mesh = egui::Mesh::default();
-        for (i, &v) in samples.iter().enumerate() {
-            let x = x0 + i as f32 * step;
-            let frac = (v / peak).clamp(0.0, 1.0);
-            let y = base_y - 2.0 - frac * (chart_h - 4.0);
-            pts.push(egui::pos2(x, y));
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: egui::pos2(x, y),
-                uv: egui::epaint::WHITE_UV,
-                color: top_col,
-            });
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: egui::pos2(x, base_y),
-                uv: egui::epaint::WHITE_UV,
-                color: bot_col,
-            });
-            if i > 0 {
-                let prev = ((i - 1) * 2) as u32;
-                let curr = (i * 2) as u32;
-                mesh.add_triangle(prev, prev + 1, curr);
-                mesh.add_triangle(curr, prev + 1, curr + 1);
-            }
-        }
-        p.add(egui::Shape::mesh(mesh));
-        p.add(egui::Shape::line(pts, Stroke::new(1.6_f32, accent)));
-    }
+    // Mini smooth area sparkline along the bottom 26 px
+    let spark_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.min.x + 2.0, rect.max.y - 27.0),
+        egui::pos2(rect.max.x - 2.0, rect.max.y - 1.0),
+    );
+    paint_sparkline_mesh(p, spark_rect, samples, accent, 1.6);
 }
 
 fn footer_icon_btn(ui: &mut egui::Ui, tip: &str, draw: impl FnOnce(&egui::Painter, egui::Rect, Color32)) -> egui::Response {
@@ -119,23 +87,12 @@ impl FluxApp {
             format!("{} left of {}", format_bytes(quota_bytes.saturating_sub(month_used)), quota_label(self.monthly_limit_gb))
         };
 
-        let (eng_label, eng_col) = self
-            .engine_view
-            .lock()
-            .map(|v| {
-                if v.connected && v.running && !v.apps.is_empty() {
-                    let n = v.apps.len();
-                    (
-                        format!("{n} {} running", if n == 1 { "limit" } else { "limits" }),
-                        ok_text(),
-                    )
-                } else if v.connected {
-                    ("Engine ready".to_string(), pal().muted)
-                } else {
-                    ("Limits not running".to_string(), warn_text())
-                }
-            })
-            .unwrap_or_else(|_| ("Limits not running".to_string(), warn_text()));
+        let (eng_label, eng_tone) = self.engine_status_badge();
+        let eng_col = match eng_tone {
+            1 => ok_text(),
+            2 => warn_text(),
+            _ => pal().muted,
+        };
 
         let mut ranked: Vec<(String, String, String, u64, u64)> = self
             .snap
@@ -427,10 +384,13 @@ impl FluxApp {
         if active_prof != prev_prof {
             self.activate_profile(active_prof);
         }
-        if let Some(exe) = pick_app {
+        if let Some(key) = pick_app {
             self.quick_panel_open = false;
-            self.page = Page::Applications;
-            self.selected_app = Some(exe);
+            self.search.clear();
+            self.selected_app = Some(key);
+            self.detail_open = true;
+            let now = ctx.input(|i| i.time);
+            self.navigate(NavTarget::Page(Page::Applications), now);
             tray::show_main();
         } else if open_main {
             self.quick_panel_open = false;
