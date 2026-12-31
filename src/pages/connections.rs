@@ -206,7 +206,7 @@ impl FluxApp {
                 ("PID", 0.82),
                 ("Endpoint", 0.89),
             ];
-            let h = (ui.available_height() - 26.0).max(160.0);
+            let h = (ui.available_height() - 64.0).max(160.0);
             table(ui, "conn-table", &cols, items.len(), 32.0, h, "No connection matches the filter.", |ui, i, rect, x| {
                 match &items[i] {
                     ConnItem::Group { key, name, exe, count, collapsed } => {
@@ -215,8 +215,13 @@ impl FluxApp {
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             toggle_group = Some(key.clone());
                         }
-                        let chev = if *collapsed { "\u{25b8}" } else { "\u{25be}" };
-                        cell(ui, x(0), rect, 14.0, chev, pal().muted, 12.5);
+                        let c = egui::pos2(x(0) + 5.0, rect.center().y);
+                        let pts = if *collapsed {
+                            vec![egui::pos2(c.x - 2.0, c.y - 4.0), egui::pos2(c.x + 2.0, c.y), egui::pos2(c.x - 2.0, c.y + 4.0)]
+                        } else {
+                            vec![egui::pos2(c.x - 4.0, c.y - 2.0), egui::pos2(c.x, c.y + 2.0), egui::pos2(c.x + 4.0, c.y - 2.0)]
+                        };
+                        ui.painter().add(egui::Shape::line(pts, Stroke::new(1.6_f32, pal().muted)));
                         let tile = egui::Rect::from_center_size(egui::pos2(x(0) + 24.0, rect.center().y), Vec2::splat(16.0));
                         match icons_.get(exe).cloned().flatten() {
                             Some(t) => {
