@@ -1,52 +1,90 @@
-//! The concept icon set (24-unit stroke icons, round caps and
-//! joins), drawn as vectors with the egui painter so they stay
-//! sharp at every size and in both themes. Each icon is the
-//! same SVG path data the design concept uses; a tiny parser
-//! flattens it once into polylines (cached), and painting
-//! scales those into the target rect.
+//! Phosphor Icons (Regular weight, MIT License — https://github.com/phosphor-icons/core),
+//! drawn as crisp 256x256 vector stroke icons with the egui painter so they stay sharp at
+//! every size and in both themes. Each icon's SVG path data is flattened once into polylines
+//! (cached), and painting scales those into the target rect.
 
 use eframe::egui::{self, Color32, Pos2, Stroke};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-/// Icon name -> SVG path data (24x24 viewBox).
+/// Icon name -> Phosphor Regular SVG path data (256x256 viewBox).
 const PATHS: &[(&str, &str)] = &[
-    ("limit", "M4 16a8 8 0 1 1 16 0M12 16l4.5-4.5"),
-    ("block", "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM6.5 6.5l11 11"),
-    ("allow", "M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2 2 4-4"),
-    ("rules", "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"),
-    ("quota", "M12 3a9 9 0 1 0 9 9h-9z"),
-    ("stats", "M5 20V11M12 20V4M19 20v-7"),
-    ("fw", "M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"),
-    // A cog: eight teeth around a hub (the old "sun" rays
-    // read as brightness, not settings).
-    ("opts", "M19.02 9.99L21.9 10.61L21.9 13.39L19.02 14.01L18.38 15.54L19.99 18.02L18.02 19.99L15.54 18.38L14.01 19.02L13.39 21.9L10.61 21.9L9.99 19.02L8.46 18.38L5.98 19.99L4.01 18.02L5.62 15.54L4.98 14.01L2.1 13.39L2.1 10.61L4.98 9.99L5.62 8.46L4.01 5.98L5.98 4.01L8.46 5.62L9.99 4.98L10.61 2.1L13.39 2.1L14.01 4.98L15.54 5.62L18.02 4.01L19.99 5.98L18.38 8.46zM12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z"),
-    ("conn", "M5 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5zM19 2.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5zM19 16.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5zM7.3 11l9.4-4.8M7.3 13l9.4 4.8"),
-    ("prof", "M12 4a4 4 0 1 0 0 8a4 4 0 1 0 0-8zM4 20c1-4 4-6 8-6s7 2 8 6"),
-    ("all", "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"),
-    ("sys", "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"),
-    ("idle", "M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"),
-    ("search", "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14zM20 20l-4-4"),
-    ("sun", "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"),
-    ("moon", "M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"),
-    ("info", "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 11v6M12 7.5h.01"),
-    ("wifi", "M2 9c6-5.5 14-5.5 20 0M5 12.5c4-3.5 10-3.5 14 0M8.5 16c2-1.7 5-1.7 7 0M12 19.5h.01"),
-    ("cal", "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"),
-    ("edit", "M4 20h4L19 9l-4-4L4 16z"),
-    ("user", "M12 4a4 4 0 1 0 0 8a4 4 0 1 0 0-8zM4 20c1-4 4-6 8-6s7 2 8 6"),
-    // Profiles: gamepad, briefcase, balance scale, infinity,
-    // and sliders for "Manage profiles".
-    ("game", "M7 8h10a4 4 0 0 1 4 4v3a3 3 0 0 1-5.2 2L14 15h-4l-1.8 2A3 3 0 0 1 3 15v-3a4 4 0 0 1 4-4zM7.5 10.5v3M6 12h3M15.5 11.5h.01M17.5 13h.01"),
-    ("work", "M4 8h16v11H4zM9 8V5h6v3M4 13h16"),
-    ("bal", "M12 4v16M8 20h8M4 7h16M12 4h.01M4 7l-2.5 6M4 7l2.5 6M1.5 13a2.5 2.5 0 0 0 5 0zM20 7l-2.5 6M20 7l2.5 6M17.5 13a2.5 2.5 0 0 0 5 0z"),
-    ("free", "M12 12c-2-2.7-3.6-4-5.5-4a4 4 0 0 0 0 8c1.9 0 3.5-1.3 5.5-4s3.6-4 5.5-4a4 4 0 0 1 0 8c-1.9 0-3.5-1.3-5.5-4z"),
-    ("manage", "M4 7h9M17 7h3M15 5v4M4 12h3M11 12h9M9 10v4M4 17h11M19 17h1M17 15v4"),
-    ("pc", "M3 5h18v11H3zM8 20h8M12 16v4"),
-    ("update", "M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14"),
-    ("close", "M6 6l12 12M18 6L6 18"),
-    ("check", "M5 12l5 5 9-10"),
-    ("folder", "M3 6h6l2 2h10v11H3z"),
-    ("issue", "M12 3L2 20h20L12 3zM12 9v5M12 17h.01"),
+    // phosphor: gauge
+    ("limit", "M24,176V153.13C24,95.65,70.15,48.2,127.63,48A104,104,0,0,1,232,152v24a8,8,0,0,1-8,8H32A8,8,0,0,1,24,176ZM128 48L128 80M104 184L168 96M200 136L230.78 136M25.39 136L56 136"),
+    // phosphor: prohibit
+    ("block", "M195.88 195.88L60.12 60.12M32 128A96 96 0 1 0 224 128A96 96 0 1 0 32 128Z"),
+    // custom: shield with check + bottom-right check-circle badge (Phosphor stroke style)
+    ("allow", "M138 202C129 211 121 218 112 224C64 200 36 168 36 118L36 62C62 58 86 50 112 28C138 50 162 58 188 62L188 133M78 122L102 146L146 98M224 178A46 46 0 1 0 132 178A46 46 0 1 0 224 178ZM158 178L172 192L199 164"),
+    // phosphor: list-bullets
+    ("rules", "M88 64L216 64M88 128L216 128M88 192L216 192M44 64h0.01M44 128h0.01M44 192h0.01"),
+    // phosphor: chart-pie-slice
+    ("quota", "M33.6,145.5A96,96,0,0,1,96,37.5v72ZM128,128.42V32A96,96,0,1,1,45.22,176.64Z"),
+    // phosphor: chart-bar
+    ("stats", "M48 208L48 136L96 136M224 208L32 208M96 208L96 88L152 88M152 208L152 40L208 40L208 208"),
+    // custom: pointed shield with circle-check (Phosphor stroke style)
+    ("fw", "M128 24C156 48 180 56 208 60L208 120C208 176 176 208 128 232C80 208 48 176 48 120L48 60C76 56 100 48 128 24ZM164 128A36 36 0 1 0 92 128A36 36 0 1 0 164 128ZM111 128L123 140L146 116"),
+    // phosphor: gear-six
+    ("opts", "M88 128A40 40 0 1 0 168 128A40 40 0 1 0 88 128ZM130.05,206.11c-1.34,0-2.69,0-4,0L94,224a104.61,104.61,0,0,1-34.11-19.2l-.12-36c-.71-1.12-1.38-2.25-2-3.41L25.9,147.24a99.15,99.15,0,0,1,0-38.46l31.84-18.1c.65-1.15,1.32-2.29,2-3.41l.16-36A104.58,104.58,0,0,1,94,32l32,17.89c1.34,0,2.69,0,4,0L162,32a104.61,104.61,0,0,1,34.11,19.2l.12,36c.71,1.12,1.38,2.25,2,3.41l31.85,18.14a99.15,99.15,0,0,1,0,38.46l-31.84,18.1c-.65,1.15-1.32,2.29-2,3.41l-.16,36A104.58,104.58,0,0,1,162,224Z"),
+    // phosphor: share-network
+    ("conn", "M32 128A32 32 0 1 0 96 128A32 32 0 1 0 32 128ZM144 200A32 32 0 1 0 208 200A32 32 0 1 0 144 200ZM144 56A32 32 0 1 0 208 56A32 32 0 1 0 144 56ZM149.09 73.3L90.91 110.7M90.91 145.3L149.09 182.7"),
+    // phosphor: user-circle
+    ("prof", "M32 128A96 96 0 1 0 224 128A96 96 0 1 0 32 128ZM88 120A40 40 0 1 0 168 120A40 40 0 1 0 88 120ZM63.8,199.37a72,72,0,0,1,128.4,0"),
+    // phosphor: squares-four
+    ("all", "M56 48H104A8 8 0 0 1 112 56V104A8 8 0 0 1 104 112H56A8 8 0 0 1 48 104V56A8 8 0 0 1 56 48ZM152 48H200A8 8 0 0 1 208 56V104A8 8 0 0 1 200 112H152A8 8 0 0 1 144 104V56A8 8 0 0 1 152 48ZM56 144H104A8 8 0 0 1 112 152V200A8 8 0 0 1 104 208H56A8 8 0 0 1 48 200V152A8 8 0 0 1 56 144ZM152 144H200A8 8 0 0 1 208 152V200A8 8 0 0 1 200 208H152A8 8 0 0 1 144 200V152A8 8 0 0 1 152 144Z"),
+    // phosphor: cpu
+    ("sys", "M104 104H152V152H104ZM56 48H200A8 8 0 0 1 208 56V200A8 8 0 0 1 200 208H56A8 8 0 0 1 48 200V56A8 8 0 0 1 56 48ZM208 104L232 104M208 152L232 152M24 104L48 104M24 152L48 152M152 208L152 232M104 208L104 232M152 24L152 48M104 24L104 48"),
+    // phosphor: moon
+    ("idle", "M108.11,28.11A96.09,96.09,0,0,0,227.89,147.89,96,96,0,1,1,108.11,28.11Z"),
+    // phosphor: magnifying-glass
+    ("search", "M32 112A80 80 0 1 0 192 112A80 80 0 1 0 32 112ZM168.57 168.57L224 224"),
+    // phosphor: sun
+    ("sun", "M128 40L128 16M72 128A56 56 0 1 0 184 128A56 56 0 1 0 72 128ZM64 64L48 48M64 192L48 208M192 64L208 48M192 192L208 208M40 128L16 128M128 216L128 240M216 128L240 128"),
+    // phosphor: moon
+    ("moon", "M108.11,28.11A96.09,96.09,0,0,0,227.89,147.89,96,96,0,1,1,108.11,28.11Z"),
+    // phosphor: info
+    ("info", "M32 128A96 96 0 1 0 224 128A96 96 0 1 0 32 128ZM120,120a8,8,0,0,1,8,8v40a8,8,0,0,0,8,8M124 84h0.01"),
+    // phosphor: wifi-high
+    ("wifi", "M128 204h0.01M232,93.19a164,164,0,0,0-208,0M200,129a116,116,0,0,0-144,0M168,165a68,68,0,0,0-80,0"),
+    // phosphor: calendar-blank
+    ("cal", "M48 40H208A8 8 0 0 1 216 48V208A8 8 0 0 1 208 216H48A8 8 0 0 1 40 208V48A8 8 0 0 1 48 40ZM176 24L176 56M80 24L80 56M40 88L216 88"),
+    // phosphor: pencil-simple
+    ("edit", "M92.69,216H48a8,8,0,0,1-8-8V163.31a8,8,0,0,1,2.34-5.65L165.66,34.34a8,8,0,0,1,11.31,0L221.66,79a8,8,0,0,1,0,11.31L98.34,213.66A8,8,0,0,1,92.69,216ZM136 64L192 120"),
+    // phosphor: user
+    ("user", "M64 96A64 64 0 1 0 192 96A64 64 0 1 0 64 96ZM32,216c19.37-33.47,54.55-56,96-56s76.63,22.53,96,56"),
+    // phosphor: game-controller
+    ("game", "M152 104L176 104M72 104L104 104M88 88L88 120M105.91,152,63.8,199.8a28,28,0,0,1-47.37-24.66L32.79,91a52,52,0,0,1,51.1-43H172a52,52,0,1,1,0,104ZM150.09,152l42.11,47.8a28,28,0,0,0,47.37-24.66L223.21,91"),
+    // phosphor: briefcase
+    ("work", "M40 64H216A8 8 0 0 1 224 72V200A8 8 0 0 1 216 208H40A8 8 0 0 1 32 200V72A8 8 0 0 1 40 64ZM168,64V48a16,16,0,0,0-16-16H104A16,16,0,0,0,88,48V64M224,118.31A191.09,191.09,0,0,1,128,144a191.14,191.14,0,0,1-96-25.68M112 112L144 112"),
+    // phosphor: scales
+    ("bal", "M128 40L128 216M104 216L152 216M56 88L200 56M24,168c0,17.67,20,24,32,24s32-6.33,32-24L56,88ZM168,136c0,17.67,20,24,32,24s32-6.33,32-24L200,56Z"),
+    // phosphor: infinity
+    ("free", "M106.63,152.13l-8.69,9.81a48,48,0,1,1,0-67.88l60.12,67.88a48,48,0,1,0,0-67.88l-8.69,9.81"),
+    // phosphor: sliders-horizontal
+    ("manage", "M80 80A24 24 0 1 0 128 80A24 24 0 1 0 80 80ZM144 176A24 24 0 1 0 192 176A24 24 0 1 0 144 176ZM128 80L216 80M40 80L80 80M192 176L216 176M40 176L144 176"),
+    // phosphor: desktop
+    ("pc", "M48 48H208A16 16 0 0 1 224 64V176A16 16 0 0 1 208 192H48A16 16 0 0 1 32 176V64A16 16 0 0 1 48 48ZM160 224L96 224M32 152L224 152M128 192L128 224"),
+    // phosphor: download-simple
+    ("update", "M128 144L128 32M216 144L216 208L40 208L40 144M168 104L128 144L88 104"),
+    // phosphor: x
+    ("close", "M200 56L56 200M200 200L56 56"),
+    // phosphor: check
+    ("check", "M40 144L96 200L224 72"),
+    // phosphor: folder
+    ("folder", "M216.89,208H39.38A7.4,7.4,0,0,1,32,200.62V80H216a8,8,0,0,1,8,8V200.89A7.11,7.11,0,0,1,216.89,208ZM32,80V56a8,8,0,0,1,8-8H92.69a8,8,0,0,1,5.65,2.34L128,80"),
+    // phosphor: warning
+    ("issue", "M142.41,40.22l87.46,151.87C236,202.79,228.08,216,215.46,216H40.54C27.92,216,20,202.79,26.13,192.09L113.59,40.22C119.89,29.26,136.11,29.26,142.41,40.22ZM128 144L128 104M128 180h0.01"),
+    // phosphor: text-aa
+    ("font", "M144 192L80 56L16 192M168 164A32 28 0 1 0 232 164A32 28 0 1 0 168 164ZM232,192V132c0-15.46-14.33-28-32-28-9.56,0-18.14,2.18-24,8M125.18 152L34.82 152"),
+    // phosphor: text-t
+    ("text_size", "M128 56L128 200M56 88L56 56L200 56L200 88M96 200L160 200"),
+    // phosphor: text-b
+    ("text_style", "M80,120h80a40,40,0,0,1,0,80H80V48h68a36,36,0,0,1,0,72"),
+    // phosphor: grid-four
+    ("grid", "M56 48H200A8 8 0 0 1 208 56V200A8 8 0 0 1 200 208H56A8 8 0 0 1 48 200V56A8 8 0 0 1 56 48ZM128 48L128 208M48 128L208 128"),
+    // phosphor: bell
+    ("bell", "M96,192a32,32,0,0,0,64,0M56,104a72,72,0,0,1,144,0c0,35.82,8.3,64.6,14.9,76A8,8,0,0,1,208,192H48a8,8,0,0,1-6.88-12C47.71,168.6,56,139.81,56,104Z"),
+    // phosphor: sign-out
+    ("exit", "M112 40L48 40L48 216L112 216M112 128L224 128M184 88L224 128L184 168"),
 ];
 
 type Poly = Vec<Pos2>;
@@ -56,15 +94,15 @@ fn cache() -> &'static HashMap<&'static str, Vec<Poly>> {
     C.get_or_init(|| PATHS.iter().map(|(n, d)| (*n, parse(d))).collect())
 }
 
-/// Paint icon `name` centred in `rect` (its 24-unit box fills
+/// Paint icon `name` centred in `rect` (its 256-unit box fills
 /// the rect's smaller side), stroked at `width` in 24-unit
 /// space (the concept uses 2). Unknown names draw nothing.
 pub fn paint(p: &egui::Painter, name: &str, rect: egui::Rect, color: Color32, width: f32) {
     let Some(polys) = cache().get(name) else { return };
     let side = rect.width().min(rect.height());
-    let k = side / 24.0;
-    let o = rect.center() - egui::vec2(12.0 * k, 12.0 * k);
-    let w = (width * k).max(1.0);
+    let k = side / 256.0;
+    let o = rect.center() - egui::vec2(128.0 * k, 128.0 * k);
+    let w = (width * (side / 24.0)).max(1.0);
     let stroke = Stroke::new(w, color);
     for poly in polys {
         // Drop near-duplicate points: overlapping anti-aliased
@@ -339,7 +377,7 @@ mod tests {
             for poly in &polys {
                 for q in poly {
                     assert!(q.x.is_finite() && q.y.is_finite(), "{n} has a non-finite point");
-                    assert!(q.x > -2.0 && q.x < 26.0 && q.y > -2.0 && q.y < 26.0, "{n} leaves its box: {q:?}");
+                    assert!(q.x > -2.0 && q.x < 258.0 && q.y > -2.0 && q.y < 258.0, "{n} leaves its box: {q:?}");
                 }
             }
         }

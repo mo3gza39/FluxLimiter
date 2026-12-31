@@ -180,14 +180,7 @@ impl FluxApp {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 if footer_icon_btn(ui, "Exit FluxLimiter", |p, r, c| {
-                                    let s = Stroke::new(1.6_f32, c);
-                                    let mid_y = r.center().y;
-                                    p.line_segment([egui::pos2(r.min.x + 2.0, r.min.y + 1.0), egui::pos2(r.min.x + 2.0, r.max.y - 1.0)], s);
-                                    p.line_segment([egui::pos2(r.min.x + 2.0, r.min.y + 1.0), egui::pos2(r.center().x, r.min.y + 1.0)], s);
-                                    p.line_segment([egui::pos2(r.min.x + 2.0, r.max.y - 1.0), egui::pos2(r.center().x, r.max.y - 1.0)], s);
-                                    p.line_segment([egui::pos2(r.center().x - 1.0, mid_y), egui::pos2(r.max.x - 1.0, mid_y)], s);
-                                    p.line_segment([egui::pos2(r.max.x - 5.0, mid_y - 3.5), egui::pos2(r.max.x - 1.0, mid_y)], s);
-                                    p.line_segment([egui::pos2(r.max.x - 5.0, mid_y + 3.5), egui::pos2(r.max.x - 1.0, mid_y)], s);
+                                    icons::paint(p, "exit", r, c, 1.8);
                                 })
                                 .clicked()
                                 {

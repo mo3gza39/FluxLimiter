@@ -64,14 +64,14 @@ impl FluxApp {
                             setrow_icon(ui, "stats", "blue", "Taskbar speed strip", "Live download and upload speeds docked next to the tray clock", |ui| {
                                 Self::toggle_switch(ui, &mut self.show_strip);
                             });
-                            setrow_icon(ui, "opts", "muted", "Font", "The typeface of the speed text", |ui| {
+                            setrow_icon(ui, "font", "muted", "Font", "The typeface of the speed text", |ui| {
                                 egui::ComboBox::from_id_salt("dock-face").width(200.0).selected_text(self.dock_font.face.as_str()).show_ui(ui, |ui| {
                                     for f in DOCK_FACES {
                                         ui.selectable_value(&mut self.dock_font.face, f.to_string(), f);
                                     }
                                 });
                             });
-                            setrow_icon(ui, "opts", "muted", "Text size", "Relative to the taskbar's height", |ui| {
+                            setrow_icon(ui, "text_size", "muted", "Text size", "Relative to the taskbar's height", |ui| {
                                 let opts = [("Small", 46u8), ("Medium", 56), ("Large", 66), ("Huge", 76)];
                                 let cur = opts.iter().position(|o| o.1 == self.dock_font.size_pct).unwrap_or(1);
                                 let names: Vec<&str> = opts.iter().map(|o| o.0).collect();
@@ -79,7 +79,7 @@ impl FluxApp {
                                     self.dock_font.size_pct = opts[i].1;
                                 }
                             });
-                            setrow_icon(ui, "opts", "muted", "Style", "Bold and italic", |ui| {
+                            setrow_icon(ui, "text_style", "muted", "Style", "Bold and italic", |ui| {
                                 // Right-to-left: reads "Bold [ ]  Italic [ ]".
                                 Self::toggle_switch(ui, &mut self.dock_font.italic);
                                 ui.label(RichText::new("Italic").color(text2()));
@@ -105,7 +105,7 @@ impl FluxApp {
                                 }
                                 ui.label(RichText::new(quota_label(self.monthly_limit_gb)).strong().color(pal().text));
                             });
-                            setrow_icon(ui, "stats", "blue", "Cycle start", "The day of the month the counter resets", |ui| {
+                            setrow_icon(ui, "cal", "blue", "Cycle start", "The day of the month the counter resets", |ui| {
                                 ui.label(RichText::new(format!("Day {}", self.cycle_day)).strong().color(pal().text));
                             });
                         });
@@ -117,7 +117,7 @@ impl FluxApp {
                         group(ui, "Quota alerts & auto-actions", |ui| {
                             setrow_icon(
                                 ui,
-                                "info",
+                                "bell",
                                 "orange",
                                 "Windows alert notifications",
                                 "Show a one-time notification per billing cycle when usage crosses your thresholds.",
@@ -213,7 +213,7 @@ impl FluxApp {
                                     self.persist_settings();
                                 }
                             });
-                            setrow_icon(ui, "opts", "muted", "Grid", "Halo shows the grid only around each element", |ui| {
+                            setrow_icon(ui, "grid", "muted", "Grid", "Halo shows the grid only around each element", |ui| {
                                 let cur = super::decor::GridStyle::ALL.iter().position(|g| *g == self.decor_grid).unwrap_or(0);
                                 let labels: Vec<&str> = super::decor::GridStyle::ALL.iter().map(|g| g.label()).collect();
                                 if let Some(i) = segmented(ui, &labels, cur, true) {
@@ -226,7 +226,7 @@ impl FluxApp {
                     _ => {
                         self.about_section(ui);
                         group(ui, "Data", |ui| {
-                            setrow_icon(ui, "opts", "teal", "Data folder", &format!("Rules and usage statistics: {}", private_path(&self.data_dir.display().to_string())), |ui| {
+                            setrow_icon(ui, "folder", "teal", "Data folder", &format!("Rules and usage statistics: {}", private_path(&self.data_dir.display().to_string())), |ui| {
                                 if cbutton(ui, "Open folder", false, false).clicked() {
                                     fluxlimiter::shell_actions::open_folder(&self.data_dir);
                                 }
